@@ -47,6 +47,51 @@ reports `value === undefined`, `selectedIndex === -1`, so `Properties.createSetV
 threw. → `render()` now carries form values across renders and marks the first option selected; selects are read via
 `fieldValue()`; property values are coerced to strings. After the fix: "Current: Song A Master for Demo Song A".
 
+## Panel steps before C–H
+
+- Reference: "Use Active Sequence as Reference" → `Current: Song A Master for Demo Song A`
+  (after the `<select>` fix above). Sequence property `stylecut.role = reference` reads back.
+- Lyrics: "Import .lrc…" for both songs (macOS Open dialog) → "4 lyric lines imported" each, all `high`.
+- Analyze All Songs: see E. Sync All Takes: see E.
+
+## C. Snapshot reading — PASS with findings
+
+Snapshots taken from the UDT console with `takeSnapshot([activeSequence])`, written to
+`<root>/.backend/snapshot-*.json`. Keyframes, transition, marker and masks were tested on **"C Test"**, a clone of
+the reference (`createCloneAction`), so "Song A Master" stayed untouched.
+
+- **Clip start/end/in/out:** correct for all 13 video items and 11 audio items (e.g. Close 6–10 s, in 6 out 10;
+  song 2–39 s, in 0 out 37). The Type-tool graphic reads start 6, end 11 (default 5 s), **in 3600 / out 3605**: graphics
+  media starts at 01:00:00:00.
+- **Component chain** (order as returned): video `AE.ADBE Opacity` ("Opacity": Opacity, Blend Mode ×2), then
+  `AE.ADBE Motion` ("Motion": Position, Scale, Scale Width, uniform flag, Rotation, Anchor Point, Anti-flicker,
+  Crop L/T/R/B). Gaussian Blur is **`AE.ADBE Gaussian Blur 2`** (display "Gaussian Blur (Legacy)"; Blurriness 25,
+  Blur Dimensions 0, a bool). Audio clips: `Internal Volume Mono`. Graphic: `AE.ADBE Graphic Group` ("Vector Motion")
+  + `AE.ADBE Text` ("Text").
+- **Param values:** numbers, bools and points read; Position/Anchor are **normalised** ([0.5, 0.5]); no
+  `readable:false` except below. No colour param in this edit.
+- **Keyframes:** Scale keyframes added by hand on the graphic (sequence 7 s = 100 %, 9 s = 150 %) read back as ticks
+  **3601 s and 3603 s → media-relative** (in point 3600 + offset). Interpolation 0. Open question 1 answered.
+  → `generator.keyframeTime()` now always maps media time to media time (the old "inside the clip's sequence range
+  means sequence time" guess would misfire for every take here, because in point = start).
+- **Transitions:** `getTrackItems(TRANSITION)` is unreliable: called directly from the console it threw
+  `Cannot convert undefined or null to object` with a transition on V1; inside a snapshot it returned one item
+  whose match name, name, start and end are all unreadable. Track items have no transition getter
+  (`createAdd/RemoveVideoTransitionAction` only). Open question 5: **no**. → the snapshot now lists such tracks
+  under `completeness.unreadable` ("recreate by hand") instead of silently returning nothing.
+- **Marker** (M at 6 s): reads `startTicks` = 6 s, duration 0, empty name/comment, colour 0.
+- **Object Mask:** `hasObjectMask(sequence)` and `hasObjectMask(project)` were `false`, then `true` after adding an
+  Object Mask with the toolbar Object Mask tool on C Test. The clip's component chain and params did **not** change,
+  so the mask cannot be attributed to a clip from the API. In 27.0 masks live in a new "Unassigned Masks" group in
+  Effect Controls (Tracker row, Sharpness, Feather, Opacity, Expansion, Inverted, Blend Mode "Add"); Opacity no longer
+  shows mask buttons. First use shows a one-time "Object Mask Data Storage" notice (masks stored in a folder next to
+  the project file).
+- **Pen mask on Opacity:** not possible as described: 27.0 has no mask buttons under Opacity; other mask tools are
+  on the Object Mask tool's long-press menu. Not tested further.
+- **Text layer:** Source Text is **not readable** (see H).
+- **Speed:** 43 ms for the 13-clip reference (≈3 ms/clip → ≈0.2 s estimated for 60 clips); 39 ms for C Test, but
+  **645 ms once the sequence contained an Object Mask and a transition**. A real 3-minute edit was not timed.
+
 ## Backend / apps on the Mac
 
 - Backend: 37/37 pytest pass (needed `pytest<9`: pytest 9.2 crashes on Python 3.10.0).
