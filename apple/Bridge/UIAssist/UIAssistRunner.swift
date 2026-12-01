@@ -175,8 +175,16 @@ final class UIAssistRunner: ObservableObject {
     }
 
     private func setSpeed(_ req: UIAssistRequest) async -> UIAssistResult {
-        // Clip is selected by the panel. Speed/Duration dialog: Cmd-R (default shortcut).
-        Input.pressShortcut("cmd+r")
+        // Clip is selected by the panel. Open Clip › Speed/Duration… through the menu bar (Accessibility), which
+        // doesn't depend on panel focus. Live: Cmd-R toggled the Program Monitor's rulers when that panel had focus.
+        // Fallback: focus the Timeline (Shift-3, default "Timelines") and press Cmd-R.
+        if let app = premiereApp(), Input.pressMenu(of: app, path: ["Clip", "Speed/Duration"]) {
+            // pressed via the menu
+        } else {
+            Input.pressShortcut("shift+3")
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            Input.pressShortcut("cmd+r")
+        }
         try? await Task.sleep(nanoseconds: 800_000_000)
         guard let shot = await captureScreen() else {
             return .init(requestId: req.requestId, status: .needsUser,
@@ -276,6 +284,28 @@ enum Input {
         }
     }
 
+    /// Press a menu-bar item of `app` by title path (prefix match, ignoring "..."/"…"). Needs Accessibility.
+    static func pressMenu(of app: NSRunningApplication, path: [String]) -> Bool {
+        func attr(_ e: AXUIElement, _ name: String) -> AnyObject? {
+            var v: AnyObject?
+            return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+        }
+        func children(_ e: AXUIElement) -> [AXUIElement] { (attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? [] }
+        func title(_ e: AXUIElement) -> String { (attr(e, kAXTitleAttribute) as? String) ?? "" }
+        let norm = { (t: String) in t.replacingOccurrences(of: "...", with: "").replacingOccurrences(of: "…", with: "") }
+        guard let barObj = attr(AXUIElementCreateApplication(app.processIdentifier), kAXMenuBarAttribute) else { return false }
+        var level: [AXUIElement] = children(barObj as! AXUIElement)
+        var target: AXUIElement?
+        for (i, name) in path.enumerated() {
+            guard let hit = level.first(where: { norm(title($0)).hasPrefix(norm(name)) }) else { return false }
+            if i == path.count - 1 { target = hit; break }
+            level = children(hit).flatMap { children($0) }   // menu bar item -> AXMenu -> items
+        }
+        guard let t = target else { return false }
+        if let enabled = attr(t, kAXEnabledAttribute) as? Bool, !enabled { return false }
+        return AXUIElementPerformAction(t, kAXPressAction as CFString) == .success
+    }
+
     static func typeText(_ s: String) {
         for ch in s.unicodeScalars {
             var u = UniChar(ch.value)
@@ -292,5 +322,6 @@ enum Input {
         "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
         "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45,
         "m": 46, "return": 36, "tab": 48, "space": 49, "escape": 53,
+        "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25, "0": 29,
     ]
 }
