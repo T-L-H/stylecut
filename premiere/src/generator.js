@@ -24,7 +24,10 @@ class Report {
     this.uiAssist = [];   // actions the API cannot do (Object Mask): for the UI assist (phase 16) or by hand
     this.warnings = [...(plan.warnings || [])];
   }
-  fail(slot, why) { this.failed.push({ slotId: slot.slotId, name: slot.name, error: why }); }
+  fail(slot, why, err = null) {
+    const where = err && err.stack ? String(err.stack).split("\n").slice(1, 4).map((l) => l.trim()) : undefined;
+    this.failed.push({ slotId: slot.slotId, name: slot.name, error: why || "unknown error", where });
+  }
   unsup(slot, what, why) { this.unsupported.push({ slotId: slot.slotId, property: what, reason: why }); }
   toJSON() {
     return { placed: this.placed, failed: this.failed, unsupported: this.unsupported, warnings: this.warnings,
@@ -92,9 +95,9 @@ async function placeRange(proj, seq, projectItem, { inSec, outSec, atSec, vIdx, 
   const endOk = async (it) => Math.abs((await it.getEndTime()).seconds - (atSec + dur)) < EPS * 4;
   let method = "inout";
   for (const it of [main, linked].filter(Boolean)) {
-    const acts = [];
-    if (!(await inOk(it))) { acts.push(it.createSetInPointAction(P.secs(inSec))); method = "trackitem"; }
-    if (acts.length) P.transactWith(proj, "StyleCut: source in", () => acts);
+    // Actions are created inside transactWith: creating them outside lockedAccess throws
+    // "Requires locked access" (live 27.0).
+    if (!(await inOk(it))) { P.transactWith(proj, "StyleCut: source in", () => [it.createSetInPointAction(P.secs(inSec))]); method = "trackitem"; }
     if (!(await endOk(it))) P.transactWith(proj, "StyleCut: trim", () => [it.createSetEndAction(P.secs(atSec + dur))]);
   }
   if (!(await inOk(main)) || !(await endOk(main))) method = "unverified";
@@ -380,7 +383,7 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal } =
     try {
       await placeOne(proj, seq, pl, items, report, { cameraAudioTrack });
     } catch (e) {
-      report.fail(pl, e.message);
+      report.fail(pl, e.message, e);
     }
     if (onProgress) onProgress((i + 1) / (total + 1));
   }

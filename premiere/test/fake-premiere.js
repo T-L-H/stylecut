@@ -24,7 +24,12 @@ class Guid { constructor(s) { this.s = s; } toString() { return this.s; } static
 class PointF { constructor(x = 0, y = 0) { this.x = x; this.y = y; } }
 class Color { constructor(r = 0, g = 0, b = 0, a = 1) { this.red = r; this.green = g; this.blue = b; this.alpha = a; } }
 class RectF { constructor() { this.width = 0; this.height = 0; } }
-const action = (apply) => ({ __apply: apply });
+// Like Premiere 27.0: creating an action outside Project.lockedAccess throws "Requires locked access".
+let LOCKED = 0;
+const action = (apply) => {
+  if (!LOCKED) throw new Error("Requires locked access");
+  return { __apply: apply };
+};
 class MogrtText {
   constructor(text = "", uniform = true) { this._t = text; this._u = uniform; }
   getText() { return this._t; }
@@ -267,7 +272,7 @@ class Project {
     }
     return true;
   }
-  lockedAccess(cb) { this.inLock = true; try { cb(); } finally { this.inLock = false; } }
+  lockedAccess(cb) { this.inLock = true; LOCKED++; try { cb(); } finally { this.inLock = false; LOCKED--; } }
   executeTransaction(cb, label) {
     if (!this.inLock) throw new Error("executeTransaction outside lockedAccess");
     const actions = [];
