@@ -21,6 +21,7 @@
 | 14 | Batch generation | **Built** (sequential, cancellable, per-song report) | panel "Replicate" |
 | 15 | End-to-end with real media | Pending hardware | |
 | 16 | UI assist (Object Mask + speed via on-screen automation) | **Built**: attribution (backend, tested), geometry + messages (StyleCutKit, tested in CI), Bridge runner + settings (builds in CI), panel round trip with API verification (tested vs fake Bridge). **Not run against real Premiere** — VALIDATION §G | `StyleCutKit/UIAssist.swift`, `apple/Bridge/UIAssist/`, `premiere/src/uiassist.js` |
+| 17 | Advanced Beat Editing Intelligence | **Planned** (future update; not started). Extends existing systems, no rebuild — see section below | `music.py`, `blueprint.py`, `plan.py`, `learning.py`, `techniques.py` |
 
 ## Recommended order on the Mac (laptop session)
 
@@ -79,6 +80,49 @@ with Esc; every step is a normal Premiere edit and can be undone.
 
 **Acceptance:** on a 2-song test, Object Masks are applied to the right clips on the performer, verified via
 `hasObjectMask`; deliberately moved/resized panels still work; failures are reported, never silent.
+
+## Phase 17 (future) — Advanced Beat Editing Intelligence
+
+_Requested 2026-12-01 as a note for a future update; not scheduled. Extend what exists; do not rebuild._
+
+**Goal.** Learn *how this editor relates editing decisions to musical events*, not just BPM or the reference's
+timestamps, and reproduce that relationship on a new song analysed on its own. Example: a flash on a snare hit in
+the reference lands on the equivalent accent in the target song, not at the same time.
+
+**What to learn** (from the final reference and the Learning Session):
+- Which musical event each cut sits on: downbeat, beat, bar or phrase boundary, kick, snare, bass hit, other strong
+  accents. Also where a cut sits on none of them.
+- Which effects, transitions, flashes, zooms, glitches and keyframe animations are synced to which kind of event.
+- Cut rate per section, and how pace changes through buildups, verses, choruses, breakdowns and outros.
+- Intentional holds: strong events *without* a cut, held across bars/phrases.
+- Signed timing offset: cutting slightly early or late, deliberate off-beat and syncopated cuts. Preserve these;
+  never "correct" them onto the grid.
+- Shot length relative to bars and phrases (e.g. "holds 2 bars in verses, 1 beat in the last chorus bar").
+
+**Where it fits (what Version 2 already has):**
+| Existing | Already there | Extension |
+|---|---|---|
+| `music.py` | beats, downbeats (+confidence), onsets, RMS energy, novelty sections, refined tempo, user corrections | an **event layer**: onset classification (kick / snare / bass / other accent via band energy + spectral shape), accent strength, phrase boundaries, buildup detection (energy/density slope); confidence per event; user add/move/delete of events, persisted like section corrections |
+| `blueprint.py` slot anchors | `absSec`, `songSec`, section label/occurrence, `beatInSection`, `globalBeat` | per cut and per effect/keyframe: **nearest event type + signed offset (beats and ms)**, position in bar/phrase, "on event" / "hold" / "syncopated" |
+| Style Profile | `cutsOnBeatShare`, shot length by section, cuts/min | event-type histogram per section, offset distribution, hold rate on strong accents, pace curve across sections |
+| `learning.py` history/experiments | timed effect/param/keyframe changes, kept vs abandoned | link kept decisions to the event under the playhead or clip/keyframe time, so "tried a flash on snares, kept it on chorus snares only" is learnable |
+| `techniques.py` | effect chains, reproducibility, approve/reject | **event-triggered techniques** (e.g. "flash on snare in chorus, 2 frames before") with confidence and approve/reject like today |
+| `plan.py` anchor mapping | section + `beatInSection` → global beat → time-scale fallback | first try **event-equivalence**: same section role, same event type, nearest by bar position and strength; then the existing fallbacks. Report the method and confidence per placement |
+| Panel Music / Mapping / Replicate | section label editing, plan review | show detected events with confidence on a song strip; manual event edits; per-placement "matched snare at 1:02.3 (medium)" with override |
+
+**Principles.** Keep intentional decisions (holds, off-beat cuts) as first-class choices, not noise. Show
+confidence for every detected event and every match. Let the user correct events and matches. Everything stays
+alongside the Blueprint, Style Profile, Learning Session and Music Analysis, as added fields and versions with no
+breaking schema changes.
+
+**Known limits from live validation (Premiere 27.0)** that shape this: transitions cannot be read through the API
+(type and position come back empty), so "transition on accent" can only be learned from bookmarks or hand-marked
+slots. Keyframe times are media-relative, so map them through the clip's in point before relating them to song
+time. Object Mask presence only. Speed has no setter. Real songs are needed for event-detection accuracy; the
+synthetic demo gives every section the same loudness.
+
+**First step when this starts:** inspect the current `music.py` / `blueprint.py` / `plan.py` outputs on a real
+reference, measure how far plain beat/downbeat anchors already explain the cuts, and add only what the gap needs.
 
 ## Risk register
 
