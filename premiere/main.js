@@ -63,9 +63,12 @@ async function backend() {
   }
   return S.backend;
 }
+// StyleCut root: <root>/Productions/<name> when a production is open, else ~/StyleCut (Bridge default).
 function deriveRoot(dir) {
   const i = dir ? dir.indexOf("/Productions/") : -1;
-  return i > 0 ? dir.slice(0, i) : dir;
+  if (i > 0) return dir.slice(0, i);
+  if (dir) return dir;
+  try { return `${require("os").homedir()}/StyleCut`; } catch (e) { return ""; }
 }
 
 // ---------------------------------------------------------------- data loading
