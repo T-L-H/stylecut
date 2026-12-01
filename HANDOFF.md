@@ -53,7 +53,11 @@ and unsigned builds of both apps (macOS). macOS minutes on a private repo count 
      plugin: test whether its effect and settings can be read and recreated.
    - **Type-tool word graphics** ("OK", "Break", …) with a textured fill, the Exclusion blend mode, Vector Motion
      and Time Remapping. The words can't be read or written through the API; decide between templates and the
-     Bridge typing them.
+     Bridge typing them. **Fit to size (user requirement):** in the example the words all line up in size, so a
+     new, longer or shorter word must be scaled (Motion Scale) and/or cropped (Motion crop) to take the same space
+     as the reference word. The API can't report text size: measure the reference and the new word's on-screen box
+     from a captured frame (Bridge capture plus macOS text detection), set scale/crop to match the width, height or
+     both (whichever the style keeps constant), check with a fresh capture, and flag any that are off for approval.
    - **Overlay and sound effects:** red overlay items on V3, sound-effect hits on A3 (use the reused role).
    - **Reference render:** short2.mp4 sits after the nest in the timeline.
 2. **Remaining computer checks:**
