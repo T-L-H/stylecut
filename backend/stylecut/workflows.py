@@ -1,0 +1,321 @@
+"""File-based workflows used by the job server. Each takes paths, reads and writes
+the production folder, and returns a JSON-serialisable result.
+
+Production folder layout (generated, never hard-coded sizes):
+  Production.json
+  Songs/<Song>/Audio, Songs/<Song>/<Angle>/...
+  Shared/<category>/...
+  Metadata/MusicAnalysis/<songId>.json
+  Metadata/LearningSessions/<sessionId>/{session.json, events.jsonl, bookmarks.jsonl, snapshots/*.json, analysis.json}
+  Metadata/Blueprints/<blueprintId>/v<N>.json
+  Metadata/StyleProfiles/<profileId>/v<N>.json
+  Metadata/Techniques.json
+  Metadata/Plans/<planId>.json
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from . import blueprint as bp
+from . import learning, mapping, media, music, plan, sync, techniques
+from .production import Production
+from .util import atomic_write_json, now_iso, read_json, sha256_file
+
+
+class Cancelled(Exception):
+    pass
+
+
+def _check(cancel):
+    if cancel is not None and cancel.is_set():
+        raise Cancelled()
+
+
+def _abs(prod_dir: Path, rel: str | None) -> Path | None:
+    return (prod_dir / rel) if rel else None
+
+
+def _read_jsonl(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            # a crash can leave a torn last line; keep everything before it
+            continue
+    return out
+
+
+def _latest(folder: Path) -> tuple[dict | None, Path | None]:
+    if not folder.exists():
+        return None, None
+    files = sorted(folder.glob("v*.json"), key=lambda p: int(p.stem[1:]))
+    return (read_json(files[-1]), files[-1]) if files else (None, None)
+
+
+# ------------------------------------------------------------------ media
+
+def probe_media(params, progress=None, cancel=None):
+    return media.probe(params["path"])
+
+
+def hash_file(params, progress=None, cancel=None):
+    return {"sha256": sha256_file(params["path"], progress=progress)}
+
+
+# ------------------------------------------------------------------ music
+
+def analyze_music(params, progress=None, cancel=None):
+    """params: productionDir, songId [, force]. Caches by audio hash."""
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    song = prod.song(params["songId"])
+    asset = prod.asset_or_none(song.get("audioAssetId"))
+    if not asset or not asset.get("relativePath"):
+        raise ValueError(f"Song '{song['name']}' has no transferred audio file")
+    audio_path = prod_dir / asset["relativePath"]
+    out_path = prod_dir / "Metadata" / "MusicAnalysis" / f"{song['songId']}.json"
+    digest = sha256_file(audio_path)
+    if out_path.exists() and not params.get("force"):
+        cached = read_json(out_path)
+        if cached.get("audioSha256") == digest:
+            return {"path": str(out_path), "cached": True, "analysis": cached}
+    _check(cancel)
+    y = media.decode_audio(audio_path, sr=music.DEFAULT_SR)
+    result = music.analyze(y, music.DEFAULT_SR, progress=progress)
+    result["audioSha256"] = digest
+    if out_path.exists():  # keep user corrections across re-analysis
+        old = read_json(out_path)
+        if old.get("manualCorrections"):
+            result = music.apply_corrections(result, old["manualCorrections"])
+    atomic_write_json(out_path, result)
+    song["durationSec"] = result["durationSec"]
+    song["bpm"] = result["tempoBpm"]
+    prod.save(prod_dir)
+    return {"path": str(out_path), "cached": False, "analysis": result}
+
+
+def correct_music(params, progress=None, cancel=None):
+    prod_dir = Path(params["productionDir"])
+    path = prod_dir / "Metadata" / "MusicAnalysis" / f"{params['songId']}.json"
+    a = music.apply_corrections(read_json(path), params["corrections"])
+    atomic_write_json(path, a)
+    return {"path": str(path), "analysis": a}
+
+
+def load_music(prod_dir: Path, song_id: str) -> dict | None:
+    p = prod_dir / "Metadata" / "MusicAnalysis" / f"{song_id}.json"
+    return read_json(p) if p.exists() else None
+
+
+# ------------------------------------------------------------------ sync
+
+def sync_take(params, progress=None, cancel=None):
+    """params: productionDir, takeId [, manualOffsetSec]. Writes the decision into the take's sync metadata."""
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    take = prod.take(params["takeId"])
+    s = take.setdefault("sync", {})
+    if "manualOffsetSec" in params:
+        s["manualOffsetSec"] = params["manualOffsetSec"]
+    song = prod.song(take["songId"])
+    song_asset = prod.asset_or_none(song.get("audioAssetId"))
+    take_asset = prod.asset_or_none(take.get("assetId"))
+    estimate = None
+    errors = []
+    if song_asset and song_asset.get("relativePath") and take_asset and take_asset.get("relativePath"):
+        try:
+            if progress:
+                progress(0.1)
+            y_song = media.decode_audio(prod_dir / song_asset["relativePath"], sr=sync.SR)
+            _check(cancel)
+            y_mic = media.decode_audio(prod_dir / take_asset["relativePath"], sr=sync.SR)
+            _check(cancel)
+            if progress:
+                progress(0.4)
+            prior = sync.metadata_offset(s)
+            estimate = sync.estimate_offset(y_song, y_mic, sync.SR, prior_offset=prior,
+                                            search_radius=1.5 if prior is not None else None)
+        except media.MediaError as e:
+            errors.append(str(e))
+    else:
+        errors.append("song audio or take video not transferred yet")
+    decision = sync.decide(s, estimate)
+    s["measured"] = estimate
+    s["metadataOffsetSec"] = decision.get("metadataOffsetSec")
+    s["appliedOffsetSec"] = decision["appliedOffsetSec"]
+    s["appliedSource"] = decision["appliedSource"]
+    s["decision"] = {k: v for k, v in decision.items() if k not in ("appliedOffsetSec", "appliedSource")}
+    s["decidedAt"] = now_iso()
+    prod.save(prod_dir)
+    return {"takeId": take["takeId"], "decision": decision, "estimate": estimate, "errors": errors}
+
+
+# ------------------------------------------------------------------ learning session
+
+def session_dir(prod_dir: Path, session_id: str) -> Path:
+    return prod_dir / "Metadata" / "LearningSessions" / session_id
+
+
+def analyze_session(params, progress=None, cancel=None):
+    """params: productionDir, sessionId"""
+    prod_dir = Path(params["productionDir"])
+    sdir = session_dir(prod_dir, params["sessionId"])
+    session = read_json(sdir / "session.json")
+    snaps = []
+    for p in sorted((sdir / "snapshots").glob("*.json")):
+        try:
+            snaps.append(read_json(p))
+        except json.JSONDecodeError:
+            continue  # torn write from a crash: skip, reported via count
+    events = _read_jsonl(sdir / "events.jsonl")
+    bookmarks = _read_jsonl(sdir / "bookmarks.jsonl")
+    _check(cancel)
+    result = learning.analyze_session(session, snaps, events, bookmarks)
+    atomic_write_json(sdir / "analysis.json", result)
+    return {"path": str(sdir / "analysis.json"), "summary": result["summary"], "warnings": result["warnings"]}
+
+
+# ------------------------------------------------------------------ reference analysis
+
+def analyze_reference(params, progress=None, cancel=None):
+    """params: productionDir, songId, and either sessionId (uses the session's final snapshot)
+    or snapshotPath (a one-off snapshot taken by the panel), plus sequenceId."""
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    song_id = params["songId"]
+    analysis = None
+    if params.get("sessionId"):
+        ap = session_dir(prod_dir, params["sessionId"]) / "analysis.json"
+        if not ap.exists():
+            analyze_session({"productionDir": str(prod_dir), "sessionId": params["sessionId"]})
+        analysis = read_json(ap)
+        final_seq = analysis.get("finalSequence")
+        if params.get("snapshotPath"):
+            snap = read_json(params["snapshotPath"])
+            final_seq = _pick_seq(snap, params.get("sequenceId")) or final_seq
+            # carry refs from the session so experiments line up with clips
+            if analysis.get("finalSequence"):
+                from .snapshot import match
+                match(analysis["finalSequence"], final_seq)
+    else:
+        snap = read_json(params["snapshotPath"])
+        final_seq = _pick_seq(snap, params.get("sequenceId"))
+        from .snapshot import assign_refs
+        assign_refs(final_seq)
+    if final_seq is None:
+        raise ValueError("Reference sequence not found in snapshot")
+    music_a = load_music(prod_dir, song_id)
+    meta = prod_dir / "Metadata"
+    tech_path = meta / "Techniques.json"
+    existing = read_json(tech_path)["techniques"] if tech_path.exists() else []
+    tech = techniques.extract(final_seq, session_analysis=analysis, existing=existing,
+                              explicit_intrinsic=params.get("intrinsicMatchNames"))
+    atomic_write_json(tech_path, {"techniques": tech["techniques"], "updatedAt": now_iso()})
+    prev_bp, _ = _latest(meta / "Blueprints" / params["blueprintId"]) if params.get("blueprintId") else (None, None)
+    blue = bp.build_blueprint(final_seq, prod, song_id, music_a, previous=prev_bp,
+                              explicit_intrinsic=params.get("intrinsicMatchNames"))
+    blue["warnings"] = tech["warnings"] + blue["warnings"]
+    bp_path = meta / "Blueprints" / blue["blueprintId"] / f"v{blue['version']}.json"
+    atomic_write_json(bp_path, blue)
+    prev_prof, _ = _latest(meta / "StyleProfiles" / params["profileId"]) if params.get("profileId") else (None, None)
+    prof = bp.build_style_profile(blue, music_a, session_analysis=analysis, techniques=tech["techniques"],
+                                  previous=prev_prof)
+    prof_path = meta / "StyleProfiles" / prof["profileId"] / f"v{prof['version']}.json"
+    atomic_write_json(prof_path, prof)
+    song = prod.song(song_id)
+    song["referenceStatus"] = "reference"
+    prod.save(prod_dir)
+    return {"blueprintPath": str(bp_path), "profilePath": str(prof_path), "techniquesPath": str(tech_path),
+            "blueprintId": blue["blueprintId"], "profileId": prof["profileId"], "warnings": blue["warnings"],
+            "unsupported": blue["unsupported"], "metrics": prof["metrics"]}
+
+
+def _pick_seq(snap: dict, seq_id: str | None) -> dict | None:
+    seqs = snap.get("sequences", [])
+    if seq_id:
+        return next((s for s in seqs if s["sequenceId"] == seq_id), None)
+    return seqs[0] if seqs else None
+
+
+def update_technique(params, progress=None, cancel=None):
+    """params: productionDir, techniqueId, changes{name, description, userApproved, rejected, favorite}"""
+    path = Path(params["productionDir"]) / "Metadata" / "Techniques.json"
+    doc = read_json(path)
+    allowed = {"name", "description", "userApproved", "rejected", "favorite"}
+    for t in doc["techniques"]:
+        if t["techniqueId"] == params["techniqueId"]:
+            t.update({k: v for k, v in params["changes"].items() if k in allowed})
+            atomic_write_json(path, doc)
+            return t
+    raise ValueError("Unknown technique")
+
+
+# ------------------------------------------------------------------ mapping + planning
+
+def plan_generation(params, progress=None, cancel=None):
+    """params: productionDir, blueprintPath, targetSongIds[], overrides{songId: {slotId: {...}}},
+    aspectRatio?, fillUnmatchedSections?"""
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    blue = read_json(params["blueprintPath"])
+    ref_music = load_music(prod_dir, blue["referenceSongId"])
+    results = []
+    targets = params["targetSongIds"]
+    for n, song_id in enumerate(targets):
+        _check(cancel)
+        if song_id == blue["referenceSongId"]:
+            results.append({"songId": song_id, "skipped": "reference song"})
+            continue
+        tgt_music = load_music(prod_dir, song_id)
+        m = mapping.auto_map(blue, prod, song_id, (params.get("overrides") or {}).get(song_id))
+        p = plan.build_plan(blue, m, prod, song_id, ref_music, tgt_music,
+                            aspect_ratio=params.get("aspectRatio"),
+                            fill_unmatched_sections=bool(params.get("fillUnmatchedSections")))
+        if tgt_music is None:
+            p["warnings"].insert(0, "Target song has no music analysis; timing scaled without beats (low confidence).")
+        p["mapping"] = m
+        path = prod_dir / "Metadata" / "Plans" / f"{p['planId']}.json"
+        atomic_write_json(path, p)
+        results.append({"songId": song_id, "planPath": str(path), "planId": p["planId"],
+                        "confidence": p["confidence"], "mappingSummary": m["summary"], "warnings": p["warnings"]})
+        if progress:
+            progress((n + 1) / len(targets))
+    return {"plans": results}
+
+
+def record_generation(params, progress=None, cancel=None):
+    """Panel reports what it actually built. params: productionDir, planId, result{...}"""
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    plan_doc = read_json(prod_dir / "Metadata" / "Plans" / f"{params['planId']}.json")
+    res = params["result"]
+    rec = {"generatedId": res.get("generatedId"), "planId": params["planId"], "targetSongId": plan_doc["targetSongId"],
+           "sequenceId": res.get("sequenceId"), "sequenceName": res.get("sequenceName"), "createdAt": now_iso(),
+           "status": res.get("status", "partial"), "report": res.get("report", {})}
+    path = prod_dir / "Metadata" / "Generated" / f"{params['planId']}.json"
+    atomic_write_json(path, rec)
+    song = prod.song(plan_doc["targetSongId"])
+    song["replicationStatus"] = "generated" if rec["status"] == "succeeded" else "failed" if rec["status"] == "failed" else "generated"
+    prod.save(prod_dir)
+    return rec
+
+
+REGISTRY = {
+    "probe_media": probe_media,
+    "hash_file": hash_file,
+    "analyze_music": analyze_music,
+    "correct_music": correct_music,
+    "sync_take": sync_take,
+    "analyze_session": analyze_session,
+    "analyze_reference": analyze_reference,
+    "update_technique": update_technique,
+    "plan_generation": plan_generation,
+    "record_generation": record_generation,
+}

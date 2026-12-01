@@ -1,0 +1,248 @@
+"""Editing Blueprint + Style Profile from the final reference sequence.
+
+The blueprint stores, for every clip of the reference edit, what role its media
+plays (performance of angle X, shared asset Y, song audio, adjustment layer),
+where it sits both absolutely and relative to the music, how its source timing
+relates to the song (lip-sync lock), and its full readable effect stack.
+"""
+from __future__ import annotations
+
+import statistics
+from collections import Counter, defaultdict
+from pathlib import PurePosixPath
+
+from . import SCHEMA_VERSION
+from .production import Production
+from .snapshot import _clips
+from .techniques import chain_of, chain_signature, intrinsic_match_names
+from .timing import anchor
+from .util import new_id, now_iso, ticks_to_sec
+
+LOCK_TOLERANCE_SEC = 0.05
+
+
+def resolve_asset(clip: dict, production: Production) -> dict | None:
+    """Find the production asset behind a clip: explicit assetId, Premiere item id, then path suffix."""
+    if clip.get("assetId"):
+        return production.asset_or_none(clip["assetId"])
+    pid = clip.get("projectItemId")
+    if pid:
+        for a in production.assets:
+            if pid in (a.get("premiereProjectItemIds") or []):
+                return a
+    path = clip.get("mediaPath")
+    if path:
+        norm = path.replace("\\", "/")
+        best = None
+        for a in production.assets:
+            rel = a.get("relativePath")
+            if rel and norm.endswith("/" + rel.lstrip("/")):
+                if best is None or len(rel) > len(best["relativePath"]):
+                    best = a
+        if best:
+            return best
+    return None
+
+
+def _take_for_asset(production: Production, asset_id: str) -> dict | None:
+    return next((t for t in production.takes if t.get("assetId") == asset_id), None)
+
+
+def song_time_mapping(final_seq: dict, production: Production, song_id: str) -> tuple[float, float, list[str]]:
+    """Return (seq_start_of_song_audio, song_in_point, warnings): song_t = seq_t - start + in."""
+    song = production.song(song_id)
+    for c in _clips(final_seq):
+        if c["trackKind"] != "audio":
+            continue
+        a = resolve_asset(c, production)
+        if a and a["assetId"] == song.get("audioAssetId"):
+            return ticks_to_sec(c["startTicks"]), ticks_to_sec(c.get("inTicks")) or 0.0, []
+    return 0.0, 0.0, ["Reference song audio clip not found on any audio track; assuming the song starts at "
+                      "sequence time 0. Music-relative anchors may be wrong."]
+
+
+def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, music: dict | None, *,
+                    previous: dict | None = None, explicit_intrinsic: list[str] | None = None) -> dict:
+    warnings: list[str] = []
+    unsupported: list[dict] = []
+    song_start, song_in, w = song_time_mapping(final_seq, production, ref_song_id)
+    warnings += w
+    if music is None:
+        warnings.append("No music analysis for the reference song; slots have absolute timing only.")
+    intrinsic = {k: intrinsic_match_names(final_seq, k, explicit_intrinsic) for k in ("video", "audio")}
+    fps = _fps(final_seq)
+    slots = []
+    for c in sorted(_clips(final_seq), key=lambda c: (c["trackKind"], c["trackIndex"], int(c["startTicks"]))):
+        start, end = ticks_to_sec(c["startTicks"]), ticks_to_sec(c["endTicks"])
+        src_in = ticks_to_sec(c.get("inTicks"))
+        asset = resolve_asset(c, production)
+        role, angle_id, shared_id, take = "unmapped", None, None, None
+        if c.get("isAdjustmentLayer"):
+            role = "adjustment_layer"
+        elif asset is None:
+            role = "unmapped"
+        elif asset["kind"] == "performance":
+            take = _take_for_asset(production, asset["assetId"])
+            role, angle_id = "performance", take["angleId"] if take else None
+            if take and take["songId"] != ref_song_id:
+                warnings.append(f"Clip {c.get('name')} uses a take from another song in the reference edit.")
+        elif asset["kind"] == "shared":
+            role, shared_id = "shared", asset["assetId"]
+        elif asset["kind"] == "song_audio":
+            role = "song_audio"
+        song_s, song_e = start - song_start + song_in, end - song_start + song_in
+        timing, slip = "absolute", None
+        speed = c.get("speed")
+        if role == "performance" and take and src_in is not None:
+            off = (take.get("sync") or {}).get("appliedOffsetSec")
+            if off is None:
+                warnings.append(f"Take {take['takeId']} has no applied sync offset; slot keeps absolute source timing.")
+            elif speed not in (None, 1, 1.0):
+                warnings.append(f"Clip {c.get('name')} has speed {speed}; lip-sync lock not applied.")
+            else:
+                expected_in = song_s - off  # video time = song time - offset
+                slip = src_in - expected_in
+                timing = "song_locked"
+                if abs(slip) <= LOCK_TOLERANCE_SEC:
+                    slip = 0.0
+        elif role == "song_audio":
+            timing = "song_locked"
+            slip = 0.0
+        chain = chain_of(c, intrinsic[c["trackKind"]])
+        for comp in c.get("components") or []:
+            for p in comp.get("params") or []:
+                if p.get("readable") is False:
+                    unsupported.append({"property": f"{comp.get('displayName') or comp['matchName']}.{p.get('displayName') or p['index']}",
+                                        "reason": "parameter value not readable through UXP", "clipRef": c.get("ref")})
+        slots.append({
+            "slotId": c.get("ref") or new_id()[:8],
+            "clipRef": c.get("ref"),
+            "name": c.get("name"),
+            "trackKind": c["trackKind"], "trackIndex": c["trackIndex"],
+            "role": role, "angleId": angle_id, "sharedAssetId": shared_id,
+            "sourceAssetId": asset["assetId"] if asset else None,
+            "sourceTakeId": take["takeId"] if take else None,
+            "projectItemId": c.get("projectItemId"), "mediaPath": c.get("mediaPath"),
+            "start": anchor(music, song_s, start), "end": anchor(music, song_e, end),
+            "sourceInSec": src_in, "sourceTiming": timing, "slipSec": slip,
+            "speed": speed, "disabled": c.get("disabled"),
+            "components": c.get("components") or [],
+            "techniqueSignature": chain_signature(chain) if chain else None,
+        })
+    if final_seq.get("hasObjectMask"):
+        unsupported.append({"property": "object_mask", "clipRef": None,
+                            "reason": "ObjectMaskUtils.hasObjectMask reports presence only; masks must be recreated manually."})
+    transitions = []
+    for kind in ("videoTracks", "audioTracks"):
+        for tr in final_seq.get(kind, []):
+            for t in tr.get("transitions") or []:
+                s, e = ticks_to_sec(t.get("startTicks")), ticks_to_sec(t.get("endTicks"))
+                transitions.append({"trackKind": kind[:5], "trackIndex": tr.get("index"), "matchName": t.get("matchName"),
+                                    "name": t.get("name"),
+                                    "start": anchor(music, s - song_start + song_in, s),
+                                    "end": anchor(music, e - song_start + song_in, e),
+                                    "durationSec": e - s})
+    return {
+        "schemaVersion": SCHEMA_VERSION,
+        "blueprintId": (previous or {}).get("blueprintId", new_id()),
+        "version": (previous or {}).get("version", 0) + 1,
+        "createdAt": now_iso(),
+        "referenceSequenceId": final_seq.get("sequenceId"),
+        "referenceSequenceName": final_seq.get("name"),
+        "referenceSongId": ref_song_id,
+        "frameWidth": final_seq.get("frameWidth"), "frameHeight": final_seq.get("frameHeight"),
+        "timebase": final_seq.get("timebase"), "fps": fps,
+        "songStartSec": song_start, "songInSec": song_in,
+        "trackCounts": {"video": len(final_seq.get("videoTracks", [])), "audio": len(final_seq.get("audioTracks", []))},
+        "trackNames": {"video": [t.get("name") for t in final_seq.get("videoTracks", [])],
+                       "audio": [t.get("name") for t in final_seq.get("audioTracks", [])]},
+        "intrinsicComponents": {k: sorted(v) for k, v in intrinsic.items()},
+        "slots": slots,
+        "transitions": transitions,
+        "markers": final_seq.get("markers") or [],
+        "unsupported": unsupported,
+        "warnings": warnings,
+    }
+
+
+def _fps(seq: dict) -> float | None:
+    tb = seq.get("timebase")
+    try:
+        ticks_per_frame = int(tb)
+        return 254_016_000_000 / ticks_per_frame if ticks_per_frame > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def build_style_profile(blueprint: dict, music: dict | None, *, session_analysis: dict | None = None,
+                        techniques: list[dict] | None = None, previous: dict | None = None) -> dict:
+    """Descriptive statistics of the reference edit + categorised decisions. One reference = low generality."""
+    video = [s for s in blueprint["slots"] if s["trackKind"] == "video" and s["role"] not in ("adjustment_layer",)]
+    primary = [s for s in video if s["trackIndex"] == min((v["trackIndex"] for v in video), default=0)]
+    durs = [s["end"]["absSec"] - s["start"]["absSec"] for s in primary]
+    total = (max((s["end"]["absSec"] for s in blueprint["slots"]), default=0)
+             - min((s["start"]["absSec"] for s in blueprint["slots"]), default=0))
+    beat_period = 60.0 / music["tempoBpm"] if music and music.get("tempoBpm") else None
+    roles = Counter(s["role"] for s in video)
+    angles = Counter(s["angleId"] for s in video if s["role"] == "performance")
+    cut_beats = [s["start"]["globalBeat"] for s in primary if s["start"].get("globalBeat") is not None]
+    on_beat = [abs(b - round(b)) < 0.1 for b in cut_beats]
+    by_section = defaultdict(list)
+    for s in primary:
+        lab = s["start"].get("sectionLabel") or s["start"].get("sectionCluster") or "unknown"
+        by_section[lab].append(s["end"]["absSec"] - s["start"]["absSec"])
+    metrics = {
+        "videoClipCount": len(video),
+        "primaryTrackClipCount": len(primary),
+        "averageShotSec": round(statistics.mean(durs), 4) if durs else None,
+        "medianShotSec": round(statistics.median(durs), 4) if durs else None,
+        "shotSecStdev": round(statistics.pstdev(durs), 4) if len(durs) > 1 else None,
+        "shotDurationHistogramBeats": _histogram([d / beat_period for d in durs]) if beat_period else None,
+        "cutsPerMinute": round(len(primary) / (total / 60), 3) if total > 0 else None,
+        "rapidCutShare": round(sum(d < 1.0 for d in durs) / len(durs), 3) if durs else None,
+        "longShotShare": round(sum(d > 6.0 for d in durs) / len(durs), 3) if durs else None,
+        "cutsOnBeatShare": round(sum(on_beat) / len(on_beat), 3) if on_beat else None,
+        "angleDistribution": {k: v for k, v in angles.items()},
+        "roleDistribution": dict(roles),
+        "performanceToBrollRatio": round(roles.get("performance", 0) / max(1, roles.get("shared", 0)), 3),
+        "transitionCount": len(blueprint.get("transitions") or []),
+        "transitionTypes": dict(Counter(t.get("matchName") or t.get("name") for t in blueprint.get("transitions") or [])),
+        "meanShotSecBySection": {k: round(statistics.mean(v), 4) for k, v in by_section.items()},
+        "speedChanges": sum(1 for s in video if s.get("speed") not in (None, 1, 1.0)),
+        "trackCounts": blueprint.get("trackCounts"),
+    }
+    reusable_ids = [t["techniqueId"] for t in techniques or []
+                    if not t.get("rejected") and (t.get("userApproved") or t.get("establishedByFinal"))
+                    and t["reproducibilityStatus"] in ("fully_reproducible", "partially_reproducible")]
+    exps = (session_analysis or {}).get("experiments", [])
+    return {
+        "schemaVersion": SCHEMA_VERSION,
+        "profileId": (previous or {}).get("profileId", new_id()),
+        "version": (previous or {}).get("version", 0) + 1,
+        "createdAt": now_iso(),
+        "sourceBlueprintIds": [blueprint["blueprintId"]],
+        "metrics": metrics,
+        "confirmedDecisions": [{"slotId": s["slotId"], "role": s["role"], "angleId": s["angleId"],
+                                "startSec": s["start"]["absSec"], "endSec": s["end"]["absSec"]} for s in blueprint["slots"]],
+        "reusableTechniqueIds": reusable_ids,
+        "musicRelativeDecisions": [{"slotId": s["slotId"], "sectionLabel": s["start"].get("sectionLabel"),
+                                    "beatInSection": s["start"].get("beatInSection")}
+                                   for s in primary if s["start"].get("sectionIndex") is not None],
+        "abandonedExperimentIds": [e["experimentId"] for e in exps if e["experimentStatus"] in ("abandoned", "reverted")],
+        "songSpecificDecisions": [{"slotId": s["slotId"], "reason": "non-zero lip-sync slip", "slipSec": s["slipSec"]}
+                                  for s in blueprint["slots"] if s.get("slipSec")],
+        "uncertain": [{"experimentId": e["experimentId"], "subject": e["subject"]} for e in exps
+                      if e["experimentStatus"] == "uncertain"],
+        "unsupported": blueprint.get("unsupported", []),
+        "caveats": ["Derived from a single reference sequence; statistics describe that edit, not a general style.",
+                    "Section labels and downbeats are estimates unless corrected by the user."],
+    }
+
+
+def _histogram(values: list[float]) -> dict:
+    bins = [0.5, 1, 2, 4, 8, 16, 32]
+    out = {}
+    for v in values:
+        label = next((f"<={b}" for b in bins if v <= b + 1e-6), ">32")
+        out[label] = out.get(label, 0) + 1
+    return out

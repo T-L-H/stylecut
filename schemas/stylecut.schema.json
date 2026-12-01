@@ -1,0 +1,622 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://stylecut.local/schemas/stylecut.schema.json",
+  "title": "StyleCut shared data model",
+  "description": "Single source of truth for every document exchanged between StyleCut Remote (iOS), StyleCut Bridge (macOS), the Premiere UXP panel and the local processing backend. Validate a document with {\"$ref\": \"#/$defs/<Entity>\"}. Unknown properties are allowed for forward compatibility; required properties are not optional. All identities are UUIDs, never list positions or filenames. Times are seconds (float) unless the field name ends in Ticks (Premiere ticks, 254016000000 per second, serialised as decimal strings).",
+  "$defs": {
+    "uuid": { "type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$" },
+    "timestamp": { "type": "string", "format": "date-time" },
+    "ticks": { "type": "string", "pattern": "^-?[0-9]+$" },
+    "schemaVersion": { "type": "integer", "minimum": 1 },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "confidence": { "enum": ["high", "medium", "low", "manual_review"] },
+    "observationSource": {
+      "description": "How a fact was obtained. Never present an inference as an observation.",
+      "enum": ["premiere_event", "snapshot_diff", "final_sequence", "visual_capture", "manual_annotation", "device_metadata", "signal_analysis", "user_input"]
+    },
+    "aspectRatio": {
+      "type": "object",
+      "required": ["width", "height"],
+      "properties": { "width": { "type": "integer", "minimum": 1 }, "height": { "type": "integer", "minimum": 1 } }
+    },
+
+    "ProductionManifest": {
+      "description": "Production.json written by the Bridge (and mirrored on the iPhone). Arrays are display order only; every cross-reference uses IDs.",
+      "type": "object",
+      "required": ["schemaVersion", "production", "songs", "angles", "takes", "assets"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/$defs/schemaVersion" },
+        "production": { "$ref": "#/$defs/Production" },
+        "songs": { "type": "array", "items": { "$ref": "#/$defs/Song" } },
+        "angles": { "type": "array", "items": { "$ref": "#/$defs/CameraAngle" } },
+        "takes": { "type": "array", "items": { "$ref": "#/$defs/Take" } },
+        "assets": { "type": "array", "items": { "$ref": "#/$defs/MediaAsset" } },
+        "recordingSessions": { "type": "array", "items": { "$ref": "#/$defs/RecordingSession" } }
+      }
+    },
+    "Production": {
+      "type": "object",
+      "required": ["productionId", "name", "createdAt", "updatedAt"],
+      "properties": {
+        "productionId": { "$ref": "#/$defs/uuid" },
+        "name": { "type": "string", "minLength": 1 },
+        "createdAt": { "$ref": "#/$defs/timestamp" },
+        "updatedAt": { "$ref": "#/$defs/timestamp" },
+        "defaultAspectRatio": { "$ref": "#/$defs/aspectRatio" },
+        "notes": { "type": "string" },
+        "folderName": { "type": "string", "description": "Filesystem-safe folder name, fixed at creation so renames never move media." }
+      }
+    },
+    "Song": {
+      "type": "object",
+      "required": ["songId", "name"],
+      "properties": {
+        "songId": { "$ref": "#/$defs/uuid" },
+        "name": { "type": "string", "minLength": 1 },
+        "folderName": { "type": "string" },
+        "originalFilename": { "type": ["string", "null"] },
+        "audioAssetId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "durationSec": { "type": ["number", "null"], "minimum": 0 },
+        "sampleRate": { "type": ["integer", "null"] },
+        "channelCount": { "type": ["integer", "null"] },
+        "bpm": { "type": ["number", "null"] },
+        "musicalKey": { "type": ["string", "null"] },
+        "notes": { "type": "string" },
+        "referenceStatus": { "enum": ["none", "in_progress", "reference"] },
+        "replicationStatus": { "enum": ["none", "planned", "generated", "reviewed", "failed"] }
+      }
+    },
+    "CameraAngle": {
+      "type": "object",
+      "required": ["angleId", "name"],
+      "properties": {
+        "angleId": { "$ref": "#/$defs/uuid" },
+        "name": { "type": "string", "minLength": 1 },
+        "folderName": { "type": "string" },
+        "description": { "type": "string" },
+        "referenceImageAssetId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "filmingInstructions": { "type": "string" },
+        "cameraSettings": {
+          "type": "object",
+          "properties": {
+            "position": { "enum": ["back", "front", "external"] },
+            "lens": { "type": "string" },
+            "width": { "type": "integer" },
+            "height": { "type": "integer" },
+            "frameRate": { "type": "number" }
+          }
+        }
+      }
+    },
+    "Take": {
+      "type": "object",
+      "required": ["takeId", "songId", "angleId", "takeNumber", "recordedAt", "status"],
+      "properties": {
+        "takeId": { "$ref": "#/$defs/uuid" },
+        "songId": { "$ref": "#/$defs/uuid" },
+        "angleId": { "$ref": "#/$defs/uuid" },
+        "takeNumber": { "type": "integer", "minimum": 1 },
+        "recordedAt": { "$ref": "#/$defs/timestamp" },
+        "assetId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "status": { "enum": ["recording", "recorded", "needs_review", "preferred", "rejected"] },
+        "notes": { "type": "string" },
+        "sync": { "$ref": "#/$defs/SyncMetadata" }
+      }
+    },
+    "MediaAsset": {
+      "type": "object",
+      "required": ["assetId", "kind", "originalFilename"],
+      "properties": {
+        "assetId": { "$ref": "#/$defs/uuid" },
+        "kind": { "enum": ["performance", "shared", "song_audio", "reference_image", "other"] },
+        "category": { "enum": ["performance", "intro", "outro", "broll", "establishing", "walking", "city", "background", "other"] },
+        "originalFilename": { "type": "string" },
+        "relativePath": { "type": ["string", "null"], "description": "Path relative to the production folder. Null until transferred." },
+        "sha256": { "anyOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }] },
+        "byteSize": { "type": ["integer", "null"], "minimum": 0 },
+        "durationSec": { "type": ["number", "null"] },
+        "video": {
+          "type": ["object", "null"],
+          "properties": { "width": { "type": "integer" }, "height": { "type": "integer" }, "frameRate": { "type": "number" }, "codec": { "type": "string" }, "variableFrameRate": { "type": "boolean" } }
+        },
+        "audio": {
+          "type": ["object", "null"],
+          "properties": { "sampleRate": { "type": "integer" }, "channelCount": { "type": "integer" }, "codec": { "type": "string" } }
+        },
+        "sharedSongIds": { "type": "array", "items": { "$ref": "#/$defs/uuid" }, "description": "Songs a shared asset is assigned to. The media exists once." },
+        "allowCrossSongReuse": { "type": "boolean", "description": "Explicit user override that allows performance footage to be used for other songs." },
+        "photosLocalIdentifier": { "type": ["string", "null"] },
+        "sourceDeviceId": { "type": ["string", "null"] },
+        "transferState": { "enum": ["on_device", "queued", "transferring", "verifying", "verified", "failed", "imported_manually"] },
+        "premiereProjectItemIds": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "$ref": "#/$defs/timestamp" }
+      }
+    },
+    "SyncMetadata": {
+      "description": "Raw clocks captured on the iPhone. Host times are mach_absolute_time converted to seconds on one monotonic clock. Playback command time is NOT assumed to equal audible time.",
+      "type": "object",
+      "properties": {
+        "clock": { "enum": ["mach_host_seconds"] },
+        "wallClockAtRecordingStart": { "$ref": "#/$defs/timestamp" },
+        "playbackScheduledHostTime": { "type": ["number", "null"], "description": "Host time at which the player node was scheduled to start rendering sample 0." },
+        "playbackStartSongPositionSec": { "type": "number", "description": "Song position rendered at playbackScheduledHostTime (non-zero when starting mid-song)." },
+        "recordingStartHostTime": { "type": ["number", "null"], "description": "Presentation time of the first video sample written, on the host clock." },
+        "recordingStopHostTime": { "type": ["number", "null"] },
+        "playbackStopHostTime": { "type": ["number", "null"] },
+        "audioRoute": {
+          "type": "object",
+          "properties": {
+            "outputPortType": { "type": "string" },
+            "outputPortName": { "type": "string" },
+            "inputPortType": { "type": "string" },
+            "outputLatencySec": { "type": "number" },
+            "ioBufferDurationSec": { "type": "number" },
+            "isBluetooth": { "type": "boolean" }
+          }
+        },
+        "frameRate": { "type": ["number", "null"] },
+        "interruptions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "hostTime"],
+            "properties": {
+              "kind": { "enum": ["interruption_began", "interruption_ended", "route_change", "media_services_reset", "playback_stalled"] },
+              "hostTime": { "type": "number" },
+              "detail": { "type": "string" }
+            }
+          }
+        },
+        "calibrationLatencySec": { "type": ["number", "null"], "description": "Optional measured extra Bluetooth delay from the calibration routine." },
+        "metadataOffsetSec": { "type": ["number", "null"], "description": "Derived: song position at video time 0 according to clocks only." },
+        "measured": { "anyOf": [{ "$ref": "#/$defs/SyncEstimate" }, { "type": "null" }] },
+        "manualOffsetSec": { "type": ["number", "null"], "description": "User override; when present it wins and is labelled manual." },
+        "appliedOffsetSec": { "type": ["number", "null"] },
+        "appliedSource": { "enum": ["none", "metadata", "signal_analysis", "manual"] }
+      }
+    },
+    "SyncEstimate": {
+      "description": "Result of correlating the take's microphone audio with the original song. offsetSec = song position at video time 0.",
+      "type": "object",
+      "required": ["offsetSec", "confidence", "method"],
+      "properties": {
+        "offsetSec": { "type": "number" },
+        "confidence": { "$ref": "#/$defs/confidence" },
+        "score": { "type": "number" },
+        "peakRatio": { "type": "number" },
+        "method": { "type": "string" },
+        "driftPpm": { "type": ["number", "null"] },
+        "windows": { "type": "array", "items": { "type": "object" } },
+        "discontinuities": { "type": "array", "items": { "type": "object" } },
+        "warnings": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "RecordingSession": {
+      "type": "object",
+      "required": ["recordingSessionId", "startedAt"],
+      "properties": {
+        "recordingSessionId": { "$ref": "#/$defs/uuid" },
+        "angleId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "startedAt": { "$ref": "#/$defs/timestamp" },
+        "endedAt": { "anyOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },
+        "takeIds": { "type": "array", "items": { "$ref": "#/$defs/uuid" } },
+        "deviceId": { "type": "string" }
+      }
+    },
+    "TransferJob": {
+      "type": "object",
+      "required": ["transferId", "assetId", "state", "byteSize", "sha256", "chunkSize"],
+      "properties": {
+        "transferId": { "$ref": "#/$defs/uuid" },
+        "assetId": { "$ref": "#/$defs/uuid" },
+        "deviceId": { "type": "string" },
+        "state": { "enum": ["queued", "transferring", "paused", "verifying", "verified", "failed", "duplicate"] },
+        "byteSize": { "type": "integer", "minimum": 0 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "chunkSize": { "type": "integer", "minimum": 1 },
+        "receivedChunks": { "type": "array", "items": { "type": "integer" } },
+        "attempts": { "type": "integer" },
+        "error": { "type": ["string", "null"] },
+        "updatedAt": { "$ref": "#/$defs/timestamp" }
+      }
+    },
+
+    "LearningSession": {
+      "type": "object",
+      "required": ["schemaVersion", "sessionId", "productionId", "startedAt", "sessionStatus"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/$defs/schemaVersion" },
+        "sessionId": { "$ref": "#/$defs/uuid" },
+        "productionId": { "$ref": "#/$defs/uuid" },
+        "projectGuid": { "type": "string" },
+        "referenceSequenceId": { "type": ["string", "null"], "description": "Premiere Sequence guid." },
+        "startedAt": { "$ref": "#/$defs/timestamp" },
+        "pausedAt": { "anyOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },
+        "stoppedAt": { "anyOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] },
+        "sessionStatus": { "enum": ["recording", "paused", "stopped", "interrupted", "analyzed"] },
+        "pauseIntervals": { "type": "array", "items": { "type": "object", "properties": { "from": { "$ref": "#/$defs/timestamp" }, "to": { "anyOf": [{ "$ref": "#/$defs/timestamp" }, { "type": "null" }] } } } },
+        "snapshotIntervalSec": { "type": "number" },
+        "premiereVersion": { "type": "string" },
+        "capabilities": { "type": "object", "description": "Capability probe results recorded at session start." }
+      }
+    },
+    "EditingEvent": {
+      "type": "object",
+      "required": ["eventId", "sessionId", "timestamp", "eventType", "observationSource", "confidence", "completeness"],
+      "properties": {
+        "eventId": { "$ref": "#/$defs/uuid" },
+        "sessionId": { "$ref": "#/$defs/uuid" },
+        "timestamp": { "$ref": "#/$defs/timestamp" },
+        "eventType": { "type": "string", "description": "premiere.<Constant> for raw listener events, diff.<change> for snapshot-inferred changes, bookmark, session.*" },
+        "sequenceId": { "type": ["string", "null"] },
+        "clipId": { "type": ["string", "null"], "description": "StyleCut clip ref (track items have no Premiere GUID)." },
+        "trackId": { "type": ["string", "null"] },
+        "beforeState": {},
+        "afterState": {},
+        "observationSource": { "$ref": "#/$defs/observationSource" },
+        "confidence": { "$ref": "#/$defs/confidence" },
+        "completeness": { "enum": ["complete", "partial", "presence_only", "unknown"] },
+        "snapshotId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "detail": { "type": "string" }
+      }
+    },
+    "ProjectSnapshot": {
+      "type": "object",
+      "required": ["snapshotId", "timestamp", "sequences"],
+      "properties": {
+        "snapshotId": { "$ref": "#/$defs/uuid" },
+        "sessionId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "timestamp": { "$ref": "#/$defs/timestamp" },
+        "trigger": { "enum": ["session_start", "interval", "event", "bookmark", "session_stop", "manual", "analysis"] },
+        "projectGuid": { "type": "string" },
+        "sequences": { "type": "array", "items": { "$ref": "#/$defs/SequenceState" } },
+        "completeness": { "type": "object", "properties": { "errors": { "type": "array", "items": { "type": "string" } }, "unreadable": { "type": "array", "items": { "type": "string" } } } }
+      }
+    },
+    "SequenceState": {
+      "type": "object",
+      "required": ["sequenceId", "name", "videoTracks", "audioTracks"],
+      "properties": {
+        "sequenceId": { "type": "string" },
+        "name": { "type": "string" },
+        "frameWidth": { "type": ["number", "null"] },
+        "frameHeight": { "type": ["number", "null"] },
+        "timebase": { "type": ["string", "null"], "description": "Ticks per frame as reported by Sequence.getTimebase()." },
+        "endTicks": { "anyOf": [{ "$ref": "#/$defs/ticks" }, { "type": "null" }] },
+        "hasObjectMask": { "type": ["boolean", "null"], "description": "ObjectMaskUtils.hasObjectMask(sequence). Presence only; mask data is not exposed." },
+        "videoTracks": { "type": "array", "items": { "$ref": "#/$defs/TrackState" } },
+        "audioTracks": { "type": "array", "items": { "$ref": "#/$defs/TrackState" } },
+        "markers": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "startTicks": { "$ref": "#/$defs/ticks" }, "durationTicks": { "$ref": "#/$defs/ticks" }, "comments": { "type": "string" }, "colorIndex": { "type": "integer" } } } },
+        "properties": { "type": "object", "description": "StyleCut values stored with Properties on the sequence (e.g. role=reference)." }
+      }
+    },
+    "TrackState": {
+      "type": "object",
+      "required": ["index", "items"],
+      "properties": {
+        "index": { "type": "integer" },
+        "name": { "type": "string" },
+        "muted": { "type": ["boolean", "null"] },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/ClipState" } },
+        "transitions": { "type": "array", "items": { "$ref": "#/$defs/TransitionState" } }
+      }
+    },
+    "ClipState": {
+      "type": "object",
+      "required": ["trackKind", "trackIndex", "startTicks", "endTicks"],
+      "properties": {
+        "ref": { "type": ["string", "null"], "description": "StyleCut identity carried across snapshots by the matcher." },
+        "trackKind": { "enum": ["video", "audio"] },
+        "trackIndex": { "type": "integer" },
+        "name": { "type": "string" },
+        "projectItemId": { "type": ["string", "null"] },
+        "mediaPath": { "type": ["string", "null"] },
+        "assetId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "startTicks": { "$ref": "#/$defs/ticks" },
+        "endTicks": { "$ref": "#/$defs/ticks" },
+        "inTicks": { "anyOf": [{ "$ref": "#/$defs/ticks" }, { "type": "null" }] },
+        "outTicks": { "anyOf": [{ "$ref": "#/$defs/ticks" }, { "type": "null" }] },
+        "speed": { "type": ["number", "null"] },
+        "reversed": { "type": ["boolean", "null"] },
+        "disabled": { "type": ["boolean", "null"] },
+        "isAdjustmentLayer": { "type": ["boolean", "null"] },
+        "components": { "type": "array", "items": { "$ref": "#/$defs/ComponentState" } }
+      }
+    },
+    "ComponentState": {
+      "type": "object",
+      "required": ["index", "matchName"],
+      "properties": {
+        "index": { "type": "integer" },
+        "matchName": { "type": "string" },
+        "displayName": { "type": ["string", "null"] },
+        "params": { "type": "array", "items": { "$ref": "#/$defs/ParamState" } }
+      }
+    },
+    "ParamState": {
+      "type": "object",
+      "required": ["index"],
+      "properties": {
+        "index": { "type": "integer" },
+        "displayName": { "type": ["string", "null"] },
+        "timeVarying": { "type": ["boolean", "null"] },
+        "value": { "description": "Static value (getStartValue / getValueAtTime). Null when unreadable." },
+        "keyframes": { "type": "array", "items": { "type": "object", "required": ["ticks"], "properties": { "ticks": { "$ref": "#/$defs/ticks" }, "value": {}, "interpolation": { "type": ["integer", "null"] } } } },
+        "readable": { "type": "boolean" }
+      }
+    },
+    "TransitionState": {
+      "type": "object",
+      "properties": {
+        "matchName": { "type": ["string", "null"] },
+        "name": { "type": ["string", "null"] },
+        "startTicks": { "$ref": "#/$defs/ticks" },
+        "endTicks": { "$ref": "#/$defs/ticks" }
+      }
+    },
+    "EditingExperiment": {
+      "type": "object",
+      "required": ["experimentId", "sessionId", "affectedClipIds", "operations", "experimentStatus", "confidence"],
+      "properties": {
+        "experimentId": { "$ref": "#/$defs/uuid" },
+        "sessionId": { "$ref": "#/$defs/uuid" },
+        "affectedClipIds": { "type": "array", "items": { "type": "string" } },
+        "startEventId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "endEventId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "startedAt": { "$ref": "#/$defs/timestamp" },
+        "endedAt": { "$ref": "#/$defs/timestamp" },
+        "operations": { "type": "array", "items": { "$ref": "#/$defs/uuid" } },
+        "subject": { "type": "string", "description": "What was experimented with, e.g. effect:<matchName> or timeline." },
+        "beforeState": {},
+        "finalState": {},
+        "experimentStatus": { "enum": ["active", "abandoned", "reverted", "partially_retained", "retained", "uncertain"] },
+        "reversalCause": { "enum": ["unknown_inferred", "removed", "values_restored", "not_applicable"] },
+        "confidence": { "$ref": "#/$defs/confidence" },
+        "observationSource": { "$ref": "#/$defs/observationSource" }
+      }
+    },
+    "EditingBookmark": {
+      "type": "object",
+      "required": ["bookmarkId", "sessionId", "timestamp"],
+      "properties": {
+        "bookmarkId": { "$ref": "#/$defs/uuid" },
+        "sessionId": { "$ref": "#/$defs/uuid" },
+        "timestamp": { "$ref": "#/$defs/timestamp" },
+        "sequenceId": { "type": ["string", "null"] },
+        "clipId": { "type": ["string", "null"] },
+        "playerPositionTicks": { "anyOf": [{ "$ref": "#/$defs/ticks" }, { "type": "null" }] },
+        "snapshotId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "category": { "enum": ["technique", "effect_combination", "masking", "visual_treatment", "experiment", "creative_decision", "timeline_moment"] },
+        "note": { "type": "string" }
+      }
+    },
+    "Technique": {
+      "type": "object",
+      "required": ["techniqueId", "name", "components", "reproducibilityStatus", "userApproved"],
+      "properties": {
+        "techniqueId": { "$ref": "#/$defs/uuid" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "sourceSessionId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "sourceExperimentId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "signature": { "type": "string", "description": "Stable hash of the effect chain (match names + param values)." },
+        "components": { "type": "array", "items": { "$ref": "#/$defs/ComponentState" } },
+        "usedOnClipRefs": { "type": "array", "items": { "type": "string" } },
+        "supportedProperties": { "type": "array", "items": { "type": "string" } },
+        "unsupportedProperties": { "type": "array", "items": { "type": "string" } },
+        "reproducibilityStatus": { "enum": ["fully_reproducible", "partially_reproducible", "reference_only", "manually_reproducible", "unsupported"] },
+        "establishedByFinal": { "type": "boolean" },
+        "userApproved": { "type": "boolean" },
+        "rejected": { "type": "boolean" },
+        "favorite": { "type": "boolean" }
+      }
+    },
+
+    "MusicAnalysis": {
+      "type": "object",
+      "required": ["schemaVersion", "durationSec", "tempoBpm", "beatTimes"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/$defs/schemaVersion" },
+        "audioSha256": { "type": ["string", "null"] },
+        "durationSec": { "type": "number" },
+        "sampleRate": { "type": "integer" },
+        "tempoBpm": { "type": "number" },
+        "tempoCandidates": { "type": "array", "items": { "type": "object", "properties": { "bpm": { "type": "number" }, "relation": { "enum": ["detected", "half_time", "double_time"] } } } },
+        "beatTimes": { "type": "array", "items": { "type": "number" } },
+        "beatsPerBar": { "type": "integer" },
+        "downbeatTimes": { "type": "array", "items": { "type": "number" } },
+        "downbeatConfidence": { "$ref": "#/$defs/confidence" },
+        "onsetTimes": { "type": "array", "items": { "type": "number" } },
+        "energy": { "type": "object", "properties": { "hopSec": { "type": "number" }, "rms": { "type": "array", "items": { "type": "number" } } } },
+        "sections": { "type": "array", "items": { "$ref": "#/$defs/MusicSection" } },
+        "manualCorrections": { "type": "object" },
+        "estimates": { "type": "boolean", "const": true, "description": "Every automatic value is an estimate." }
+      }
+    },
+    "MusicSection": {
+      "type": "object",
+      "required": ["startSec", "endSec", "cluster"],
+      "properties": {
+        "startSec": { "type": "number" },
+        "endSec": { "type": "number" },
+        "cluster": { "type": "string", "description": "Repetition cluster letter (A, B, ...). Sections with the same letter sound alike." },
+        "label": { "type": ["string", "null"], "description": "intro/verse/chorus/bridge/outro estimate, or user label." },
+        "labelSource": { "enum": ["estimate", "user"] },
+        "meanEnergy": { "type": "number" }
+      }
+    },
+    "ReferenceSequence": {
+      "type": "object",
+      "required": ["referenceId", "productionId", "sequenceId", "songId"],
+      "properties": {
+        "referenceId": { "$ref": "#/$defs/uuid" },
+        "productionId": { "$ref": "#/$defs/uuid" },
+        "sequenceId": { "type": "string" },
+        "sequenceName": { "type": "string" },
+        "songId": { "$ref": "#/$defs/uuid" },
+        "learningSessionId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "finalSnapshotId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] }
+      }
+    },
+    "EditingBlueprint": {
+      "type": "object",
+      "required": ["schemaVersion", "blueprintId", "version", "referenceSongId", "slots"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/$defs/schemaVersion" },
+        "blueprintId": { "$ref": "#/$defs/uuid" },
+        "version": { "type": "integer", "minimum": 1 },
+        "createdAt": { "$ref": "#/$defs/timestamp" },
+        "referenceSequenceId": { "type": "string" },
+        "referenceSongId": { "$ref": "#/$defs/uuid" },
+        "frameWidth": { "type": ["number", "null"] },
+        "frameHeight": { "type": ["number", "null"] },
+        "timebase": { "type": ["string", "null"] },
+        "trackCounts": { "type": "object", "properties": { "video": { "type": "integer" }, "audio": { "type": "integer" } } },
+        "slots": { "type": "array", "items": { "$ref": "#/$defs/BlueprintSlot" } },
+        "transitions": { "type": "array", "items": { "type": "object" } },
+        "unsupported": { "type": "array", "items": { "type": "object", "properties": { "property": { "type": "string" }, "reason": { "type": "string" }, "clipRef": { "type": ["string", "null"] } } } }
+      }
+    },
+    "BlueprintSlot": {
+      "type": "object",
+      "required": ["slotId", "trackKind", "trackIndex", "role", "start", "end"],
+      "properties": {
+        "slotId": { "type": "string" },
+        "clipRef": { "type": ["string", "null"] },
+        "trackKind": { "enum": ["video", "audio"] },
+        "trackIndex": { "type": "integer" },
+        "role": { "enum": ["performance", "shared", "song_audio", "adjustment_layer", "unmapped"] },
+        "angleId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "sharedAssetId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "sourceAssetId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "sourceTakeId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "start": { "$ref": "#/$defs/TimeAnchor" },
+        "end": { "$ref": "#/$defs/TimeAnchor" },
+        "sourceInSec": { "type": ["number", "null"] },
+        "sourceTiming": { "enum": ["song_locked", "absolute"], "description": "song_locked: source in derives from song time + take sync (lip-sync). absolute: keep reference source in." },
+        "speed": { "type": ["number", "null"] },
+        "disabled": { "type": ["boolean", "null"] },
+        "components": { "type": "array", "items": { "$ref": "#/$defs/ComponentState" } },
+        "techniqueIds": { "type": "array", "items": { "$ref": "#/$defs/uuid" } }
+      }
+    },
+    "TimeAnchor": {
+      "description": "A timeline position stored both absolutely and relative to the music.",
+      "type": "object",
+      "required": ["absSec"],
+      "properties": {
+        "absSec": { "type": "number" },
+        "sectionIndex": { "type": ["integer", "null"] },
+        "sectionCluster": { "type": ["string", "null"] },
+        "sectionOccurrence": { "type": ["integer", "null"], "description": "Nth occurrence of this cluster (0-based)." },
+        "beatInSection": { "type": ["number", "null"], "description": "Fractional beat offset from section start." },
+        "globalBeat": { "type": ["number", "null"], "description": "Fractional beat index from the first beat." },
+        "secondsFromEnd": { "type": ["number", "null"] }
+      }
+    },
+    "StyleProfile": {
+      "type": "object",
+      "required": ["schemaVersion", "profileId", "version", "metrics"],
+      "properties": {
+        "schemaVersion": { "$ref": "#/$defs/schemaVersion" },
+        "profileId": { "$ref": "#/$defs/uuid" },
+        "version": { "type": "integer" },
+        "createdAt": { "$ref": "#/$defs/timestamp" },
+        "sourceBlueprintIds": { "type": "array", "items": { "$ref": "#/$defs/uuid" } },
+        "metrics": { "type": "object" },
+        "confirmedDecisions": { "type": "array" },
+        "reusableTechniqueIds": { "type": "array", "items": { "$ref": "#/$defs/uuid" } },
+        "musicRelativeDecisions": { "type": "array" },
+        "abandonedExperimentIds": { "type": "array", "items": { "$ref": "#/$defs/uuid" } },
+        "songSpecificDecisions": { "type": "array" },
+        "uncertain": { "type": "array" },
+        "unsupported": { "type": "array" },
+        "caveats": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "FootageMapping": {
+      "type": "object",
+      "required": ["mappingId", "blueprintId", "targetSongId", "entries"],
+      "properties": {
+        "mappingId": { "$ref": "#/$defs/uuid" },
+        "blueprintId": { "$ref": "#/$defs/uuid" },
+        "targetSongId": { "$ref": "#/$defs/uuid" },
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["slotId", "status"],
+            "properties": {
+              "slotId": { "type": "string" },
+              "assetId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+              "takeId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+              "status": { "enum": ["mapped", "shared", "missing", "excluded", "manual"] },
+              "reason": { "type": "string" },
+              "confidence": { "$ref": "#/$defs/confidence" },
+              "userOverride": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    "GenerationPlan": {
+      "description": "Fully resolved instructions the UXP panel executes. Contains no decisions left for Premiere.",
+      "type": "object",
+      "required": ["planId", "blueprintId", "targetSongId", "sequenceName", "placements"],
+      "properties": {
+        "planId": { "$ref": "#/$defs/uuid" },
+        "blueprintId": { "$ref": "#/$defs/uuid" },
+        "targetSongId": { "$ref": "#/$defs/uuid" },
+        "sequenceName": { "type": "string" },
+        "aspectRatio": { "$ref": "#/$defs/aspectRatio" },
+        "placements": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["slotId", "trackKind", "trackIndex", "startSec", "endSec"],
+            "properties": {
+              "slotId": { "type": "string" },
+              "trackKind": { "enum": ["video", "audio"] },
+              "trackIndex": { "type": "integer" },
+              "assetId": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+              "mediaPath": { "type": ["string", "null"] },
+              "startSec": { "type": "number" },
+              "endSec": { "type": "number" },
+              "sourceInSec": { "type": "number" },
+              "components": { "type": "array", "items": { "$ref": "#/$defs/ComponentState" } },
+              "timeScale": { "type": "number", "description": "Target/reference duration ratio, used to rescale keyframe times." },
+              "confidence": { "$ref": "#/$defs/confidence" },
+              "warnings": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        },
+        "warnings": { "type": "array", "items": { "type": "string" } },
+        "confidence": { "$ref": "#/$defs/confidence" }
+      }
+    },
+    "GeneratedSequence": {
+      "type": "object",
+      "required": ["generatedId", "planId", "targetSongId", "status"],
+      "properties": {
+        "generatedId": { "$ref": "#/$defs/uuid" },
+        "planId": { "$ref": "#/$defs/uuid" },
+        "targetSongId": { "$ref": "#/$defs/uuid" },
+        "sequenceId": { "type": ["string", "null"] },
+        "sequenceName": { "type": "string" },
+        "createdAt": { "$ref": "#/$defs/timestamp" },
+        "status": { "enum": ["succeeded", "partial", "failed"] },
+        "report": { "type": "object" }
+      }
+    },
+    "GenerationJob": {
+      "type": "object",
+      "required": ["jobId", "targetSongIds", "state"],
+      "properties": {
+        "jobId": { "$ref": "#/$defs/uuid" },
+        "targetSongIds": { "type": "array", "items": { "$ref": "#/$defs/uuid" } },
+        "state": { "enum": ["queued", "running", "cancelled", "succeeded", "partial", "failed"] },
+        "results": { "type": "array", "items": { "$ref": "#/$defs/GeneratedSequence" } }
+      }
+    }
+  }
+}

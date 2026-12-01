@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stylecut-backend"
+version = "0.1.0"
+description = "StyleCut local processing backend: music analysis, performance sync, snapshot diffing, editing analysis and generation planning."
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26", "scipy>=1.11", "librosa>=0.10", "soundfile>=0.12", "jsonschema>=4.20"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+stylecut-backend = "stylecut.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["stylecut*"]
+
+[tool.setuptools.package-data]
+stylecut = ["schema/*.json"]

@@ -1,0 +1,194 @@
+"""Generation planning: turn Blueprint + target song analysis + mapping into a
+fully resolved GenerationPlan the Premiere panel executes literally.
+
+Time mapping (reference song time -> target song time), in priority order:
+  1. section: the slot's section label + occurrence exists in the target song
+     (e.g. 2nd chorus -> 2nd chorus); position inside the section by beats
+  2. beat: same global beat index in the target song (keeps the rhythm)
+  3. scale: no beat grid -> proportional scaling of song time (low confidence)
+Times before the song starts (lead-in) are kept absolute.
+Each placement records the method and a confidence. Nothing is invented: target
+sections with no reference counterpart are reported, or (opt-in) filled by
+repeating the reference slots of the same label, which is reported too.
+"""
+from __future__ import annotations
+
+from .production import Production
+from .timing import beat_to_time, find_occurrence, snap, time_to_beat
+from .util import new_id
+
+_ORDER = {"high": 0, "medium": 1, "low": 2, "manual_review": 3}
+
+
+def _worst(*c: str) -> str:
+    return max(c, key=lambda x: _ORDER[x])
+
+
+def map_song_time(ref: dict | None, tgt: dict | None, anchor: dict) -> tuple[float, str, str]:
+    """Return (target_song_sec, method, confidence)."""
+    s = anchor["songSec"]
+    if s < 0:
+        return s, "absolute_lead_in", "high"
+    if ref and tgt:
+        label, occ = anchor.get("sectionLabel"), anchor.get("sectionOccurrence")
+        if label and occ is not None and anchor.get("beatInSection") is not None:
+            i, sec = find_occurrence(tgt, label, occ)
+            if sec is not None:
+                start_beat = time_to_beat(tgt, sec["startSec"])
+                t = beat_to_time(tgt, start_beat + anchor["beatInSection"])
+                conf = "high" if sec.get("labelSource") == "user" else "medium"
+                if t > sec["endSec"] + 1e-3:
+                    return sec["endSec"], "section_clamped", "low"
+                return t, "section", conf
+        if anchor.get("globalBeat") is not None and ref.get("beatTimes") and tgt.get("beatTimes"):
+            return beat_to_time(tgt, anchor["globalBeat"]), "beat", "medium"
+    if ref and tgt and ref.get("durationSec"):
+        return s * tgt["durationSec"] / ref["durationSec"], "scale", "low"
+    return s, "absolute", "low"
+
+
+def build_plan(blueprint: dict, mapping: dict, production: Production, target_song_id: str,
+               ref_music: dict | None, tgt_music: dict | None, *, aspect_ratio: dict | None = None,
+               fps: float | None = None, fill_unmatched_sections: bool = False, name_suffix: str = "") -> dict:
+    target = production.song(target_song_id)
+    fps = fps or blueprint.get("fps")
+    entries = {e["slotId"]: e for e in mapping["entries"]}
+    lead = blueprint.get("songStartSec", 0.0)
+    warnings: list[str] = []
+    placements = []
+
+    def place(slot, start_anchor, end_anchor, extra_warn=None, forced=None):
+        e = entries.get(slot["slotId"])
+        if e is None or e["status"] in ("missing", "excluded"):
+            if e and e["status"] == "missing":
+                warnings.append(f"Slot {slot.get('name') or slot['slotId']}: {e['reason']}")
+            return None
+        ts, m1, c1 = map_song_time(ref_music, tgt_music, start_anchor) if not forced else forced[0]
+        te, m2, c2 = map_song_time(ref_music, tgt_music, end_anchor) if not forced else forced[1]
+        seq_s, seq_e = snap(ts + lead, fps), snap(te + lead, fps)
+        w = list(extra_warn or [])
+        if tgt_music and te > tgt_music["durationSec"] + 0.5 and slot["role"] != "song_audio":
+            w.append("extends past the end of the target song")
+        if seq_e - seq_s < (1.0 / fps if fps else 0.01):
+            warnings.append(f"Slot {slot.get('name') or slot['slotId']} collapsed to zero length after retiming; skipped.")
+            return None
+        conf = _worst(c1, c2, e["confidence"])
+        # source in point
+        src_in = slot.get("sourceInSec") or 0.0
+        if slot["sourceTiming"] == "song_locked":
+            if slot["role"] == "song_audio":
+                src_in = max(0.0, ts) if ts >= 0 else 0.0
+            else:
+                take = production.take(e["takeId"]) if e.get("takeId") else None
+                off = ((take or {}).get("sync") or {}).get("appliedOffsetSec")
+                if off is None:
+                    w.append("no sync offset for target take; source in copied from reference")
+                    conf = "manual_review"
+                else:
+                    src_in = ts - off + (slot.get("slipSec") or 0.0)
+                    if src_in < 0:
+                        w.append(f"take starts {-src_in:.2f}s too late for this position; source in clamped to 0")
+                        src_in = 0.0
+                        conf = _worst(conf, "low")
+        asset = production.asset_or_none(e.get("assetId"))
+        ref_len = end_anchor["absSec"] - start_anchor["absSec"]
+        return {
+            "slotId": slot["slotId"], "name": slot.get("name"), "role": slot["role"],
+            "trackKind": slot["trackKind"], "trackIndex": slot["trackIndex"],
+            "assetId": e.get("assetId"), "takeId": e.get("takeId"),
+            "mediaPath": asset.get("relativePath") if asset else None,
+            "reuseProjectItemId": e.get("reuseProjectItemId"),
+            "startSec": round(seq_s, 6), "endSec": round(seq_e, 6), "sourceInSec": round(src_in, 6),
+            "speed": slot.get("speed"), "disabled": slot.get("disabled"),
+            "components": slot.get("components") or [],
+            "timeScale": round((seq_e - seq_s) / ref_len, 6) if ref_len > 0 else 1.0,
+            "mappingMethod": m1 if m1 == m2 else f"{m1}/{m2}",
+            "confidence": conf, "warnings": w,
+        }
+
+    for slot in blueprint["slots"]:
+        p = place(slot, slot["start"], slot["end"])
+        if p:
+            placements.append(p)
+
+    _close_gaps(placements, blueprint, fps)
+
+    # target sections without reference counterpart
+    if tgt_music and ref_music:
+        ref_labels = {}
+        for i, s in enumerate(ref_music.get("sections") or []):
+            if s.get("label"):
+                ref_labels.setdefault(s["label"], []).append(i)
+        for i, sec in enumerate(tgt_music.get("sections") or []):
+            covered = any(p["trackKind"] == "video" and p["startSec"] - lead < sec["endSec"] - 0.25
+                          and p["endSec"] - lead > sec["startSec"] + 0.25 for p in placements)
+            if covered:
+                continue
+            label = sec.get("label")
+            if fill_unmatched_sections and label in ref_labels:
+                src_idx = ref_labels[label][-1]
+                src = ref_music["sections"][src_idx]
+                src_start_beat = time_to_beat(ref_music, src["startSec"])
+                tgt_start_beat = time_to_beat(tgt_music, sec["startSec"])
+                for slot in blueprint["slots"]:
+                    if slot["role"] == "song_audio" or slot["start"].get("sectionIndex") != src_idx:
+                        continue
+                    bs = time_to_beat(ref_music, slot["start"]["songSec"]) - src_start_beat
+                    be = time_to_beat(ref_music, slot["end"]["songSec"]) - src_start_beat
+                    ts = beat_to_time(tgt_music, tgt_start_beat + bs)
+                    te = min(beat_to_time(tgt_music, tgt_start_beat + be), sec["endSec"])
+                    p = place({**slot, "slotId": f"{slot['slotId']}~{i}"}, slot["start"], slot["end"],
+                              [f"repeated from reference {label} to fill target section {i}"],
+                              forced=((ts, "repeat_section", "medium"), (te, "repeat_section", "medium")))
+                    if p:
+                        p["slotId"] = f"{slot['slotId']}~{i}"
+                        placements.append(p)
+                warnings.append(f"Target section {i} ({label}) had no reference counterpart; filled by repeating "
+                                f"the reference's last '{label}'. Review it.")
+            else:
+                warnings.append(f"Target section {i} ({label or sec.get('cluster')}, "
+                                f"{sec['startSec']:.1f}-{sec['endSec']:.1f}s) has no reference counterpart and is not covered.")
+    confidence = max((p["confidence"] for p in placements), key=lambda c: _ORDER[c], default="manual_review")
+    ar = aspect_ratio or production.doc["production"].get("defaultAspectRatio")
+    return {
+        "planId": new_id(), "blueprintId": blueprint["blueprintId"], "blueprintVersion": blueprint["version"],
+        "targetSongId": target_song_id,
+        "sequenceName": f"{target['name']} - StyleCut{name_suffix}",
+        "aspectRatio": ar, "fps": fps,
+        "referenceFrame": {"width": blueprint.get("frameWidth"), "height": blueprint.get("frameHeight")},
+        "trackCounts": blueprint.get("trackCounts"),
+        "placements": sorted(placements, key=lambda p: (p["trackKind"], p["trackIndex"], p["startSec"])),
+        "transitions": _transitions(blueprint, ref_music, tgt_music, lead, fps),
+        "warnings": warnings, "confidence": confidence,
+    }
+
+
+def _close_gaps(placements: list[dict], blueprint: dict, fps: float | None) -> None:
+    """Clips that were butted together in the reference stay butted together after retiming."""
+    by_slot = {s["slotId"]: s for s in blueprint["slots"]}
+    frame = 1.0 / fps if fps else 0.01
+    tracks: dict = {}
+    for p in placements:
+        tracks.setdefault((p["trackKind"], p["trackIndex"]), []).append(p)
+    for items in tracks.values():
+        items.sort(key=lambda p: p["startSec"])
+        for a, b in zip(items, items[1:]):
+            ra, rb = by_slot.get(a["slotId"]), by_slot.get(b["slotId"])
+            if not ra or not rb:
+                continue
+            contiguous = abs(ra["end"]["absSec"] - rb["start"]["absSec"]) <= frame * 1.01
+            if contiguous and a["endSec"] != b["startSec"]:
+                a["endSec"] = b["startSec"]
+            elif a["endSec"] > b["startSec"]:
+                a["endSec"] = b["startSec"]
+                a["warnings"].append("trimmed to avoid overlapping the next clip after retiming")
+
+
+def _transitions(blueprint, ref_music, tgt_music, lead, fps) -> list[dict]:
+    out = []
+    for t in blueprint.get("transitions") or []:
+        ts, m, c = map_song_time(ref_music, tgt_music, t["start"])
+        out.append({"trackKind": t["trackKind"], "trackIndex": t["trackIndex"], "matchName": t.get("matchName"),
+                    "name": t.get("name"), "atSec": round(snap(ts + lead, fps), 6),
+                    "durationSec": t["durationSec"], "mappingMethod": m, "confidence": c})
+    return out
