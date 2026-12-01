@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 import Photos
 import AVFoundation
 import StyleCutKit
@@ -75,6 +76,24 @@ final class RemoteModel: ObservableObject {
                     p.manifest.songs[i].channelCount = Int(f.processingFormat.channelCount)
                 }
             }
+        }
+    }
+
+    func referenceImage(for angle: CameraAngle) -> UIImage? {
+        guard let p = current, let aid = angle.referenceImageAssetId,
+              let a = p.manifest.assets.first(where: { $0.assetId == aid }), let url = fileURL(for: a, in: p) else { return nil }
+        return UIImage(contentsOfFile: url.path)
+    }
+
+    /// Stores a reference photo for an angle; the previous image asset record is kept.
+    func setReferenceImage(_ data: Data, for angleId: String) {
+        update { p in
+            let asset = p.addAsset(kind: "reference_image", filename: "reference.jpg")
+            let dest = mediaURL(asset.assetId, ext: "jpg", in: p)
+            try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: dest)
+            if let i = p.manifest.angles.firstIndex(where: { $0.angleId == angleId }) { p.manifest.angles[i].referenceImageAssetId = asset.assetId }
+            if let i = p.manifest.assets.firstIndex(where: { $0.assetId == asset.assetId }) { p.manifest.assets[i].transferState = "queued" }
         }
     }
 

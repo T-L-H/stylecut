@@ -93,6 +93,7 @@ struct SetupView: View {
                     Button("Add") { model.update { _ = try $0.addAngle(newAngle) }; newAngle = "" }.disabled(newAngle.isEmpty)
                 }
             }
+            CameraSettingsSection()
         }
         .toolbar { EditButton() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio], allowsMultipleSelection: true) { r in
@@ -120,12 +121,45 @@ struct SetupView: View {
 struct AngleRow: View {
     @EnvironmentObject var model: RemoteModel
     let angle: CameraAngle
+    @State private var pick: PhotosPickerItem?
     var body: some View {
-        VStack(alignment: .leading) {
-            TextField("Name", text: Binding(get: { angle.name }, set: { n in model.update { try $0.renameAngle(angle.angleId, to: n) } }))
-            TextField("Filming notes", text: Binding(get: { angle.filmingInstructions ?? "" }, set: { n in
-                model.update { p in if let i = p.manifest.angles.firstIndex(where: { $0.angleId == angle.angleId }) { p.manifest.angles[i].filmingInstructions = n } }
-            })).font(.caption)
+        HStack(alignment: .top) {
+            PhotosPicker(selection: $pick, matching: .images) {
+                if let img = model.referenceImage(for: angle) {
+                    Image(uiImage: img).resizable().scaledToFill().frame(width: 56, height: 56).clipped().cornerRadius(6)
+                } else {
+                    Image(systemName: "photo.badge.plus").frame(width: 56, height: 56).background(.gray.opacity(0.2), in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+            VStack(alignment: .leading) {
+                TextField("Name", text: Binding(get: { angle.name }, set: { n in model.update { try $0.renameAngle(angle.angleId, to: n) } }))
+                TextField("Filming notes", text: Binding(get: { angle.filmingInstructions ?? "" }, set: { n in
+                    model.update { p in if let i = p.manifest.angles.firstIndex(where: { $0.angleId == angle.angleId }) { p.manifest.angles[i].filmingInstructions = n } }
+                })).font(.caption)
+            }
+        }
+        .onChange(of: pick) { _, item in
+            Task { if let data = try? await item?.loadTransferable(type: Data.self) { model.setReferenceImage(data, for: angle.angleId) } }
+        }
+    }
+}
+
+/// Camera settings used for new takes (spec 5.2): camera, resolution, frame rate.
+struct CameraSettingsSection: View {
+    @AppStorage("useFrontCamera") private var front = false
+    @AppStorage("resolution") private var resolution = "1920x1080"
+    @AppStorage("fps") private var fps = 30.0
+    var body: some View {
+        Section("Camera") {
+            Toggle("Front camera", isOn: $front)
+            Picker("Resolution", selection: $resolution) {
+                ForEach(["1280x720", "1920x1080", "3840x2160"], id: \.self) { Text($0) }
+            }
+            Picker("Frame rate", selection: $fps) {
+                ForEach([24.0, 25.0, 30.0, 50.0, 60.0], id: \.self) { Text("\(Int($0)) fps").tag($0) }
+            }
+            Text("Applied when the Record tab opens. If the camera lacks the exact format, the closest one is used and recorded in each take.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -179,6 +213,9 @@ struct RecordView: View {
             ZStack(alignment: .topLeading) {
                 CameraPreview(session: rec.recorder.session).background(.black)
                 VStack(alignment: .leading, spacing: 4) {
+                    if let a = angle, let img = model.referenceImage(for: a) {
+                        Image(uiImage: img).resizable().scaledToFit().frame(height: 90).cornerRadius(6)   // match this setup
+                    }
                     if let a = angle { Text(a.name).font(.headline); if let n = a.filmingInstructions, !n.isEmpty { Text(n).font(.caption) } }
                     if let s = song { Text("♪ \(s.name)") }
                     if case .recording = rec.phase { Text(String(format: "● %.1fs", rec.songPositionSec)).foregroundStyle(.red).monospacedDigit() }
