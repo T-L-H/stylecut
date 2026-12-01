@@ -22,52 +22,67 @@ SR = 22050
 HOP = 256  # ~11.6 ms resolution before sub-frame interpolation
 
 
-def _envelope(y: np.ndarray, sr: int = SR) -> np.ndarray:
-    env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=HOP, aggregate=np.median)
-    env = np.log1p(env * 10)
-    env = env - scipy_median(env)
-    std = env.std()
-    return env / std if std > 0 else env
+N_MELS = 32
 
 
-def scipy_median(x: np.ndarray) -> float:
-    return float(np.median(x)) if len(x) else 0.0
+def _features(y: np.ndarray, sr: int = SR) -> np.ndarray:
+    """Band-wise standardised log-mel spectrogram (bands x frames).
+
+    Onset envelopes alone repeat every beat and cannot tell bars apart; pitch and
+    timbre per band can. Each band is standardised so room EQ matters less.
+    """
+    S = librosa.feature.melspectrogram(y=y, sr=sr, hop_length=HOP, n_fft=2048, n_mels=N_MELS, fmax=8000)
+    L = np.log1p(S * 100.0)
+    L = L - L.mean(axis=1, keepdims=True)
+    sd = L.std(axis=1, keepdims=True)
+    return L / np.where(sd > 1e-9, sd, 1.0)
 
 
-def _xcorr(song_env: np.ndarray, mic_env: np.ndarray):
-    c = signal.correlate(song_env, mic_env, mode="full", method="fft")
-    lags = signal.correlation_lags(len(song_env), len(mic_env), mode="full")
-    # normalise by overlap length so partial overlaps are not favoured/penalised
-    overlap = np.array([max(1, min(len(song_env), len(mic_env) + l) - max(0, l)) for l in lags], dtype=float)
-    return c / overlap, lags
+def _xcorr(song_f: np.ndarray, mic_f: np.ndarray, min_overlap: int | None = None):
+    """Normalised cross-correlation coefficient for every lag (song[:, n+k] vs mic[:, n]),
+    summed over bands. Exact per-lag overlap energies; lags with too little overlap are masked."""
+    ls, lm = song_f.shape[1], mic_f.shape[1]
+    c = np.zeros(ls + lm - 1)
+    for band in range(song_f.shape[0]):
+        c += signal.correlate(song_f[band], mic_f[band], mode="full", method="fft")
+    lags = signal.correlation_lags(ls, lm, mode="full")
+    cs_s = np.concatenate([[0.0], np.cumsum((song_f.astype(float) ** 2).sum(axis=0))])
+    cs_m = np.concatenate([[0.0], np.cumsum((mic_f.astype(float) ** 2).sum(axis=0))])
+    n_lo = np.maximum(0, -lags)
+    n_hi = np.maximum(np.minimum(lm, ls - lags), n_lo)
+    overlap = n_hi - n_lo
+    e_m = cs_m[n_hi] - cs_m[n_lo]
+    e_s = cs_s[n_hi + lags] - cs_s[n_lo + lags]
+    r = c / np.sqrt(np.maximum(e_m * e_s, 1e-12))
+    if min_overlap is None:
+        min_overlap = int(min(10 * SR / HOP, 0.3 * min(ls, lm)))
+    r[overlap < max(1, min_overlap)] = -np.inf
+    return r, lags
 
 
 def _peak(c: np.ndarray, lags: np.ndarray, mask: np.ndarray | None = None):
     cc = np.where(mask, c, -np.inf) if mask is not None else c
     i = int(np.argmax(cc))
-    # parabolic sub-frame interpolation
     frac = 0.0
     if 0 < i < len(c) - 1 and np.isfinite(cc[i - 1]) and np.isfinite(cc[i + 1]):
-        a, b, d = c[i - 1], c[i], c[i + 1]
+        a, b, d = cc[i - 1], cc[i], cc[i + 1]
         den = a - 2 * b + d
         if den != 0:
-            frac = 0.5 * (a - d) / den
-    valid = cc[np.isfinite(cc)]
-    excl = np.ones_like(cc, dtype=bool)
-    excl[max(0, i - 4): i + 5] = False
-    rest = cc[excl & np.isfinite(cc)]
-    second = float(rest.max()) if rest.size else 0.0
-    z = (float(cc[i]) - float(valid.mean())) / (float(valid.std()) + 1e-9)
-    ratio = float(cc[i]) / second if second > 0 else float("inf")
-    return (lags[i] + frac) * HOP / SR, z, ratio
+            frac = float(np.clip(0.5 * (a - d) / den, -0.5, 0.5))
+    excl = np.isfinite(cc).copy()
+    excl[max(0, i - 8): i + 9] = False  # exclude the main lobe (~90 ms)
+    second = float(cc[excl].max()) if excl.any() else 0.0
+    r = float(cc[i])
+    ratio = r / second if second > 1e-9 else 99.0
+    return (lags[i] + frac) * HOP / SR, r, ratio
 
 
-def _grade(z: float, ratio: float) -> str:
-    if z > 12 and ratio > 1.5:
+def _grade(r: float, ratio: float) -> str:
+    if r > 0.3 and ratio > 1.3:
         return "high"
-    if z > 7 and ratio > 1.2:
+    if r > 0.15 and ratio > 1.1:
         return "medium"
-    if z > 4:
+    if r > 0.08:
         return "low"
     return "manual_review"
 
@@ -78,7 +93,7 @@ def estimate_offset(song: np.ndarray, mic: np.ndarray, sr: int = SR, *, prior_of
     if sr != SR:
         song = librosa.resample(song, orig_sr=sr, target_sr=SR)
         mic = librosa.resample(mic, orig_sr=sr, target_sr=SR)
-    se, me = _envelope(song), _envelope(mic)
+    se, me = _features(song), _features(mic)
     c, lags = _xcorr(se, me)
     lag_sec = lags * HOP / SR
     mask = None
@@ -96,10 +111,10 @@ def estimate_offset(song: np.ndarray, mic: np.ndarray, sr: int = SR, *, prior_of
     # windowed analysis for drift / discontinuities
     windows = []
     wlen, whop = int(window_sec * SR / HOP), int(window_hop_sec * SR / HOP)
-    if len(me) > wlen * 1.5:
-        for start in range(0, len(me) - wlen + 1, whop):
-            seg = me[start:start + wlen]
-            cw, lw = _xcorr(se, seg)
+    if me.shape[1] > wlen * 1.5:
+        for start in range(0, me.shape[1] - wlen + 1, whop):
+            seg = me[:, start:start + wlen]
+            cw, lw = _xcorr(se, seg, min_overlap=wlen // 2)
             lws = lw * HOP / SR - start * HOP / SR  # convert to offset relative to video time 0
             wmask = np.abs(lws - offset) <= 0.5
             if not wmask.any():
@@ -107,7 +122,7 @@ def estimate_offset(song: np.ndarray, mic: np.ndarray, sr: int = SR, *, prior_of
             o, wz, wr = _peak(cw, lw, wmask)
             windows.append({"videoTimeSec": round((start + wlen / 2) * HOP / SR, 3),
                             "offsetSec": round(o - start * HOP / SR, 4),
-                            "confidence": _grade(wz, wr), "z": round(wz, 2)})
+                            "confidence": _grade(wz, wr), "r": round(wz, 3)})
     drift_ppm, discontinuities = None, []
     good = [w for w in windows if w["confidence"] in ("high", "medium")]
     if len(good) >= 3:
@@ -126,9 +141,9 @@ def estimate_offset(song: np.ndarray, mic: np.ndarray, sr: int = SR, *, prior_of
     return {
         "offsetSec": round(float(offset), 4),
         "confidence": conf,
-        "score": round(float(z), 3),
+        "score": round(float(z), 3),  # normalised correlation coefficient
         "peakRatio": round(float(ratio), 3) if np.isfinite(ratio) else 999.0,
-        "method": "onset-envelope cross-correlation" + (" (metadata-constrained)" if mask is not None else ""),
+        "method": "log-mel cross-correlation" + (" (metadata-constrained)" if mask is not None else ""),
         "driftPpm": drift_ppm,
         "windows": windows,
         "discontinuities": discontinuities,
