@@ -113,16 +113,14 @@ function toValue(v) {
   return v;
 }
 
-function keyframeTime(kfTicks, pl, item) {
-  // Keyframe times are mapped relative to the clip, scaled by the slot's timeScale.
-  // Whether Premiere reports them in sequence or media time is resolved per clip:
-  // values inside the reference clip's sequence range are treated as sequence time.
+function keyframeTime(kfTicks, pl) {
+  // Live finding (27.0): keyframe ticks are media-relative (a keyframe 1 s into a clip whose in point is
+  // 3600 s reads 3601 s); writing is assumed to use the same frame. So map media time to media time, scaled by the slot's
+  // timeScale. (The earlier "inside the clip's sequence range means sequence time" guess misfired whenever
+  // in point and start coincide, which is every take placed at song time.)
   const t = Number(kfTicks) / TICKS_PER_SECOND;
   const scale = pl.timeScale || 1;
-  if (pl.refStartSec != null && t >= pl.refStartSec - EPS && t <= pl.refEndSec + EPS) {
-    return P.secs(pl.startSec + (t - pl.refStartSec) * scale);
-  }
-  const refIn = pl.refSourceInSec || 0;
+  const refIn = pl.refSourceInSec != null ? pl.refSourceInSec : 0;
   return P.secs(pl.sourceInSec + (t - refIn) * scale);
 }
 

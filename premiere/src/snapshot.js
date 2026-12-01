@@ -193,6 +193,12 @@ async function takeSnapshot(sequences, { sessionId = null, trigger = "manual", p
     const { state, errors } = await readSequence(seq, opts);
     snap.sequences.push(state);
     snap.completeness.errors.push(...errors.map((e) => `${state.name}: ${e}`));
+    // Live finding (27.0): getTrackItems(TRANSITION) throws "Cannot convert undefined or null to object" as soon
+    // as a track holds a transition, and track items have no transition getter, so transitions are unreadable.
+    for (const e of errors) {
+      const m = /^(video|audio)(\d+)\.transitions:/.exec(e);
+      if (m) snap.completeness.unreadable.push(`${state.name}: transitions on ${m[1]} track ${Number(m[2]) + 1} (Premiere's API cannot list them; recreate by hand)`);
+    }
   }
   return snap;
 }
