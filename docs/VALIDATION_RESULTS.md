@@ -24,10 +24,27 @@ one label correction no longer marks every section "yours" · Bridge pipe EOF lo
 **D (later in the session):** PASS after three panel fixes (see D below).
 
 **E (later):** PASS. **F (later):** PASS on the 4th run, after five generator fixes (see F).
+**H:** partial. Text is readable from Essential Graphics templates, but writing new words did not apply on 27.0
+(StyleCut now verifies and flags it); Type-tool text is unreadable. **G:** the parts that don't need the Bridge are
+checked; the live Bridge run needs you (permissions, shortcut, calibration).
 
-**Not done yet:** H, G, the real-iPhone pass; F's 16:9 and Undo checks; relink (B); 3-minute snapshot timing;
-move/trim events (D). The backend currently runs from a Claude background shell (not the Bridge) because the Bridge
-window sat on another Space; restart it from Bridge → Backend when convenient.
+**Not done yet:** G live run through the Bridge; the real-iPhone pass; F's 16:9 and Undo checks; H's generation with a
+template title (blocked by the write problem) and "Fill extra sections"; relink (B); 3-minute snapshot timing;
+move/trim events (D).
+
+**Ready for you (handover):**
+1. **Bridge + backend:** the backend currently runs from a Claude shell (the Bridge window sat on another Space).
+   Stop it (`pkill -f "stylecut-backend serve"`), rebuild and reopen the Bridge
+   (`cd apple && xcodebuild -project StyleCut.xcodeproj -scheme StyleCutBridge -configuration Debug -derivedDataPath build
+   CODE_SIGN_IDENTITY=- build`, then open `apple/build/Build/Products/Debug/StyleCutBridge.app`), answer the Keychain
+   prompt, and Start the backend in the Backend tab.
+2. **G:** Premiere › Keyboard Shortcuts → give "Object Mask Tool" a shortcut; Bridge › UI Assist → grant Accessibility
+   and Screen Recording when macOS asks, enter the shortcut, calibrate the Program Monitor at Fit. Then Claude runs §G.
+3. **Real-iPhone pass (agreed 2026-12-01):** signing is set up (team 469VLNP4K9 in `apple/project.yml`, Remote only;
+   one Apple Development certificate on this Mac). Connect the phone (Developer Mode on) and record takes by hand
+   (phone in hand, AirPods in: risk R1). Claude builds/installs from the command line, drives StyleCut Remote through
+   **iPhone Mirroring** (setup, matrix, pairing, transfers) and runs B–H in Premiere on the real takes. Recording and
+   AirPods playback can't be done through mirroring.
 
 Machine: MacBook Pro (Apple Silicon), macOS, Xcode 16.2. Premiere Pro **2027 (27.0.0)**, UXP 9.4.0, UXP Developer Tools 2.4.0.
 
@@ -248,6 +265,51 @@ Song A). Session `02317263-…` (14 snapshots, 18 events, 1 bookmark).
   27.0, so they cannot be reproduced from a snapshot); negative audio index (not needed now: camera audio follows
   the plan's audio slots).
 - Open: the generated sequence lands at the project root, not in `Generated Sequences` (Phase 18 #9).
+
+## H. Lyric text — PARTIAL (two API limits found)
+
+- **Type-tool text:** not readable (see C). Now kept as a text layer of kind `unreadable`, moved to its new time with
+  its words unchanged, and flagged for review (works in F run 4).
+- **Essential Graphics template (MOGRT)** ("Scene 08" from Graphics Templates, dragged onto C Test V3): component
+  **`AE.ADBE Capsule`**. Each editable text is its own param, named after its current words; `getStartValue()` returns
+  a `MogrtText` ("0:30", "\"Mountain Peak\"", "Ethan Storm", "03:22"). `getText()`, `isUniformStyling()` (true),
+  `getFontName()` ("Inter-SemiBold"), `getFontSize()`, `isFontNameEditable()` and a local `setText()` work, so the
+  snapshot shape `{"__text": …, "uniform": true}` is right for templates.
+- **Writing text did not apply on 27.0.** `setText()` + `createSetValueAction(createKeyframe(mogrtText))` inside a
+  locked transaction, exactly as Adobe's `uxp-premiere-pro-samples` (`keyframe.ts`, `setMogrtTextParamDetails`) does,
+  returned `true`, but Properties › Templates still showed the old words, and reading that param afterwards threw
+  "MogrtText is encoded in a format that is not supported by this version of the API". Same with and without the
+  second `true` argument. Only one template was tried; others may behave differently.
+  → Generator: picks the param whose words equal the reference's (templates have several), writes, then **verifies by
+  reading back**; if the words didn't change it reports "type them in by hand" instead of claiming success. The snapshot
+  survives the unreadable state (`__textUnreadable`). Blueprint treats `AE.ADBE Capsule` as a text layer.
+- **"Time from Premiere transcript"** (the panel's `songTranscriptJSON`): transcription ran and `exportToJSON`
+  returned `{"language":"und-zz","segments":[],"speakers":[]}` for the demo song (synthetic tones, no vocals). Saved
+  as `docs/samples/transcript-demo-song-a.json`; the parser handles it.
+  **Finding (fixed):** with pasted lyrics, an empty transcript would have replaced the good `.lrc` timing with guesses.
+  `set_lyrics` now refuses and keeps the existing lyrics (test added). A real sung track is needed for the shape with
+  words and for confidence counts.
+- Not tested: low-confidence counts, mixed-styling `setText` (Adobe's sample says it collapses to one run), and
+  "Fill extra sections" with duplicated text layers (blocked by the write problem; no repeated sections to fill here).
+
+## G. UI assist — checked without the Bridge; live run needs you
+
+- **Object Mask tool shortcut:** Premiere › Keyboard Shortcuts › "Object Mask": **"Object Mask Tool" has no shortcut
+  by default.** You assign it (StyleCut doesn't change Premiere settings); the Bridge message now says so.
+- **What starts tracking:** clicking the subject with the Object Mask tool **creates "Object Mask (01) - Smooth" at
+  once** under Effect Controls › Unassigned Masks. Tracking uses **icon-only** buttons on the "Tracker" row; there is
+  **no "Track" text button**. The first mask in a project shows an "Object Mask Data Storage" notice with OK.
+  **Finding (fixed):** the runner clicked any text containing "track", which on 27.0 is the "Tracker" label, and then
+  reported "tracking started". It now dismisses the storage notice, never claims tracking, and returns `needs_user`
+  ("start tracking with the ▶ on the Tracker row"). Compile-checked only; the running Bridge was not replaced
+  (that would trigger the Keychain prompt).
+- **Readable change after a mask:** none in the clip's components or params; only `hasObjectMask` flips (C). The panel
+  already handles this honestly: the first mask verifies by the flip, later masks stay "unverified".
+- **Learning:** `hasObjectMask` flips in the snapshot after the mask; warnings say the clip can't be identified (D).
+- **Speed:** Cmd-R opens "Clip speed / duration" with Speed selected; typing 50 + Return applied it (tooltip "× 50%");
+  `getSpeed()` returns **0.5**; the clip kept its 10–14 s slot. Matches the runner's `setSpeed()`.
+- Needs you: Accessibility/Screen Recording permission, the shortcut, calibration at Fit, a test click on the
+  performer, Esc to stop, refusal on the reference sequence.
 
 ## Apps: StyleCut Bridge
 
