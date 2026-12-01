@@ -1,0 +1,123 @@
+import Foundation
+import SwiftUI
+import Photos
+import AVFoundation
+import StyleCutKit
+
+/// App state. Each production lives in Documents/Productions/<productionId>/{Production.json, Media/, Audio/, Images/}.
+/// Media files are named by assetId; original names stay in the manifest.
+@MainActor
+final class RemoteModel: ObservableObject {
+    @Published var productions: [ProductionStore] = []
+    @Published var current: ProductionStore?
+    @Published var lastError: String?
+    let audio = AudioSessionManager()
+    let deviceId: String
+
+    init() {
+        if let d = UserDefaults.standard.string(forKey: "deviceId") { deviceId = d }
+        else { deviceId = UUID().uuidString.lowercased(); UserDefaults.standard.set(deviceId, forKey: "deviceId") }
+        loadAll()
+    }
+
+    static var docs: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
+    func dir(_ p: ProductionStore) -> URL { Self.docs.appendingPathComponent("Productions/\(p.manifest.production.productionId)", isDirectory: true) }
+    func mediaURL(_ assetId: String, ext: String, in p: ProductionStore) -> URL { dir(p).appendingPathComponent("Media/\(assetId).\(ext)") }
+
+    func fileURL(for asset: MediaAsset, in p: ProductionStore) -> URL? {
+        let ext = (asset.originalFilename as NSString).pathExtension
+        let u = mediaURL(asset.assetId, ext: ext.isEmpty ? "mov" : ext, in: p)
+        return FileManager.default.fileExists(atPath: u.path) ? u : nil
+    }
+
+    func loadAll() {
+        let root = Self.docs.appendingPathComponent("Productions")
+        let dirs = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        productions = dirs.compactMap { d in
+            guard let data = try? Data(contentsOf: d.appendingPathComponent("Production.json")),
+                  let m = try? JSONDecoder().decode(ProductionManifest.self, from: data) else { return nil }
+            return ProductionStore(manifest: m)
+        }.sorted { $0.manifest.production.updatedAt > $1.manifest.production.updatedAt }
+    }
+
+    func save(_ p: ProductionStore) {
+        do {
+            try atomicWrite(JSONEncoder.stylecut.encode(p.manifest), to: dir(p).appendingPathComponent("Production.json"))
+            if let i = productions.firstIndex(where: { $0.manifest.production.productionId == p.manifest.production.productionId }) { productions[i] = p }
+            else { productions.insert(p, at: 0) }
+            if current?.manifest.production.productionId == p.manifest.production.productionId { current = p }
+        } catch { lastError = "Could not save: \(error.localizedDescription)" }
+    }
+
+    func update(_ change: (inout ProductionStore) throws -> Void) {
+        guard var p = current else { return }
+        do { try change(&p); save(p) } catch { lastError = "\(error)" }
+    }
+
+    func createProduction(name: String) {
+        do { let p = try ProductionStore.create(name: name); save(p); current = p } catch { lastError = "\(error)" }
+    }
+
+    /// Copies an imported audio file into the production and attaches it to the song (bulk import supported).
+    func importSongs(_ urls: [URL]) {
+        update { p in
+            for url in urls {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let song = try p.addSong(url.deletingPathExtension().lastPathComponent, originalFilename: url.lastPathComponent)
+                let asset = try p.setSongAudio(song.songId, filename: url.lastPathComponent)
+                let dest = mediaURL(asset.assetId, ext: url.pathExtension, in: p)
+                try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.copyItem(at: url, to: dest)
+                if let i = p.manifest.songs.firstIndex(where: { $0.songId == song.songId }), let f = try? AVAudioFile(forReading: dest) {
+                    p.manifest.songs[i].durationSec = Double(f.length) / f.processingFormat.sampleRate
+                    p.manifest.songs[i].sampleRate = Int(f.processingFormat.sampleRate)
+                    p.manifest.songs[i].channelCount = Int(f.processingFormat.channelCount)
+                }
+            }
+        }
+    }
+
+    func songAudioURL(_ songId: String) -> URL? {
+        guard let p = current, let s = p.manifest.songs.first(where: { $0.songId == songId }), let aid = s.audioAssetId,
+              let a = p.manifest.assets.first(where: { $0.assetId == aid }) else { return nil }
+        return fileURL(for: a, in: p)
+    }
+
+    /// Saves a finished take into the production, the Camera Roll, and the transfer queue.
+    func addRecordedTake(song: String, angle: String, file: URL, sync: SyncMetadata) async {
+        guard var p = current else { return }
+        do {
+            let take = try p.addTake(song: song, angle: angle, assetFilename: file.lastPathComponent, sync: sync)
+            let dest = mediaURL(take.assetId!, ext: "mov", in: p)
+            try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: file, to: dest)
+            if let i = p.manifest.assets.firstIndex(where: { $0.assetId == take.assetId }) {
+                p.manifest.assets[i].byteSize = (try? FileManager.default.attributesOfItem(atPath: dest.path)[.size] as? Int) ?? nil
+                p.manifest.assets[i].sourceDeviceId = deviceId
+                p.manifest.assets[i].photosLocalIdentifier = await PhotosSaver.save(dest)
+                p.manifest.assets[i].transferState = "queued"
+            }
+            save(p)
+        } catch { lastError = "Could not save take: \(error.localizedDescription)" }
+    }
+}
+
+enum PhotosSaver {
+    /// Adds a copy to the Camera Roll (add-only permission). Returns the Photos local identifier.
+    static func save(_ url: URL) async -> String? {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else { return nil }
+        var id: String?
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                let req = PHAssetCreationRequest.forAsset()
+                let opts = PHAssetResourceCreationOptions()
+                opts.shouldMoveFile = false
+                req.addResource(with: .video, fileURL: url, options: opts)
+                id = req.placeholderForCreatedAsset?.localIdentifier
+            }
+        } catch { return nil }
+        return id
+    }
+}

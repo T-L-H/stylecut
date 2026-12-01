@@ -1,0 +1,51 @@
+import AVFoundation
+
+/// Plays the original local song file with a precisely scheduled start (host time), so the
+/// sync metadata knows when sample N left the device. Audible time additionally includes
+/// output latency (Bluetooth), captured separately.
+final class SongPlayer {
+    private let engine = AVAudioEngine()
+    private let node = AVAudioPlayerNode()
+    private var file: AVAudioFile?
+    private(set) var scheduledHostTime: Double?
+    private(set) var startPositionSec: Double = 0
+
+    init() {
+        engine.attach(node)
+    }
+
+    func load(_ url: URL) throws {
+        let f = try AVAudioFile(forReading: url)
+        file = f
+        engine.disconnectNodeOutput(node)
+        engine.connect(node, to: engine.mainMixerNode, format: f.processingFormat)
+        engine.prepare()
+    }
+
+    var durationSec: Double {
+        guard let f = file else { return 0 }
+        return Double(f.length) / f.processingFormat.sampleRate
+    }
+
+    /// Schedules playback to begin `leadTime` seconds from now; returns the host time (s) of sample `fromSec`.
+    @discardableResult
+    func play(fromSec: Double = 0, leadTime: Double = 0.4) throws -> Double {
+        guard let f = file else { throw NSError(domain: "StyleCut", code: 1, userInfo: [NSLocalizedDescriptionKey: "No song loaded"]) }
+        if !engine.isRunning { try engine.start() }
+        node.stop()
+        let sr = f.processingFormat.sampleRate
+        let startFrame = AVAudioFramePosition(max(0, fromSec) * sr)
+        let frames = AVAudioFrameCount(max(0, f.length - startFrame))
+        node.scheduleSegment(f, startingFrame: startFrame, frameCount: frames, at: nil)
+        let host = mach_absolute_time() + AVAudioTime.hostTime(forSeconds: leadTime)
+        node.play(at: AVAudioTime(hostTime: host))
+        scheduledHostTime = AVAudioTime.seconds(forHostTime: host)
+        startPositionSec = Double(startFrame) / sr
+        return scheduledHostTime!
+    }
+
+    func stop() -> Double {
+        node.stop()
+        return HostClock.now()
+    }
+}

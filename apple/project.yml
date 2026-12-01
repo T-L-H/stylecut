@@ -1,0 +1,51 @@
+# Generate the Xcode project on the Mac:  brew install xcodegen && cd apple && xcodegen
+name: StyleCut
+options:
+  bundleIdPrefix: com.stylecut
+  deploymentTarget:
+    iOS: "17.0"
+    macOS: "14.0"
+packages:
+  StyleCutKit:
+    path: StyleCutKit
+targets:
+  StyleCutRemote:
+    type: application
+    platform: iOS
+    sources: [Remote]
+    dependencies:
+      - package: StyleCutKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.stylecut.remote
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_NSCameraUsageDescription: "StyleCut records your performance and scans the pairing code."
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "StyleCut records your performance audio for lip-sync alignment."
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "StyleCut saves each take to your Camera Roll."
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "StyleCut sends your footage to StyleCut Bridge on your Mac over your local network."
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+    info:
+      path: Remote/Info.plist
+      properties:
+        NSBonjourServices: ["_stylecut._tcp"]
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+  StyleCutBridge:
+    type: application
+    platform: macOS
+    sources: [Bridge]
+    dependencies:
+      - package: StyleCutKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.stylecut.bridge
+        GENERATE_INFOPLIST_FILE: YES
+        ENABLE_HARDENED_RUNTIME: YES
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "StyleCut Bridge receives footage from StyleCut Remote on your iPhone."
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.video
+    info:
+      path: Bridge/Info.plist
+      properties:
+        NSBonjourServices: ["_stylecut._tcp"]

@@ -1,0 +1,352 @@
+import SwiftUI
+import PhotosUI
+import AVKit
+import StyleCutKit
+
+@main
+struct StyleCutRemoteApp: App {
+    @StateObject private var model = RemoteModel()
+    var body: some Scene {
+        WindowGroup { RootView().environmentObject(model).preferredColorScheme(.dark) }
+    }
+}
+
+struct RootView: View {
+    @EnvironmentObject var model: RemoteModel
+    @State private var newName = ""
+    @State private var creating = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(model.productions, id: \.manifest.production.productionId) { p in
+                    NavigationLink(value: p.manifest.production.productionId) {
+                        VStack(alignment: .leading) {
+                            Text(p.manifest.production.name).font(.headline)
+                            Text("\(p.manifest.songs.count) songs · \(p.manifest.angles.count) angles · \(p.manifest.takes.count) takes")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Productions")
+            .navigationDestination(for: String.self) { id in
+                ProductionView().onAppear { model.current = model.productions.first { $0.manifest.production.productionId == id } }
+            }
+            .toolbar { Button { creating = true } label: { Image(systemName: "plus") } }
+            .alert("New production", isPresented: $creating) {
+                TextField("Name", text: $newName)
+                Button("Create") { model.createProduction(name: newName); newName = "" }
+                Button("Cancel", role: .cancel) {}
+            }
+            .alert("Error", isPresented: Binding(get: { model.lastError != nil }, set: { if !$0 { model.lastError = nil } })) {
+                Button("OK") { model.lastError = nil }
+            } message: { Text(model.lastError ?? "") }
+        }
+    }
+}
+
+struct ProductionView: View {
+    @EnvironmentObject var model: RemoteModel
+    var body: some View {
+        TabView {
+            RecordView().tabItem { Label("Record", systemImage: "record.circle") }
+            MatrixView().tabItem { Label("Matrix", systemImage: "square.grid.3x3") }
+            SetupView().tabItem { Label("Setup", systemImage: "music.note.list") }
+            TakesView().tabItem { Label("Footage", systemImage: "film") }
+            TransfersView().tabItem { Label("Mac", systemImage: "desktopcomputer") }
+        }
+        .navigationTitle(model.current?.manifest.production.name ?? "")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: Setup — dynamic songs and angles
+
+struct SetupView: View {
+    @EnvironmentObject var model: RemoteModel
+    @State private var importing = false
+    @State private var newAngle = ""
+    @State private var confirmDelete: (kind: String, id: String)?
+
+    var body: some View {
+        List {
+            Section("Songs") {
+                ForEach(model.current?.manifest.songs ?? []) { s in
+                    VStack(alignment: .leading) {
+                        TextField("Name", text: Binding(get: { s.name }, set: { n in model.update { try $0.renameSong(s.songId, to: n) } }))
+                        Text(s.audioAssetId == nil ? "No audio file" : "\(s.originalFilename ?? "") · \(Int(s.durationSec ?? 0))s")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .swipeActions { Button("Remove", role: .destructive) { remove("song", s.songId) } }
+                }
+                .onMove { from, to in model.update { $0.moveSongs(from: from, to: to) } }
+                Button("Import songs (audio files)…") { importing = true }
+            }
+            Section("Camera angles") {
+                ForEach(model.current?.manifest.angles ?? []) { a in
+                    AngleRow(angle: a).swipeActions { Button("Remove", role: .destructive) { remove("angle", a.angleId) } }
+                }
+                .onMove { from, to in model.update { $0.moveAngles(from: from, to: to) } }
+                HStack {
+                    TextField("New angle name", text: $newAngle)
+                    Button("Add") { model.update { _ = try $0.addAngle(newAngle) }; newAngle = "" }.disabled(newAngle.isEmpty)
+                }
+            }
+        }
+        .toolbar { EditButton() }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.audio], allowsMultipleSelection: true) { r in
+            if case .success(let urls) = r { model.importSongs(urls) }
+        }
+        .confirmationDialog("This has recorded takes. Remove it from the production? Video files are kept.",
+                            isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }), titleVisibility: .visible) {
+            Button("Remove", role: .destructive) {
+                if let c = confirmDelete {
+                    model.update { c.kind == "song" ? try $0.removeSong(c.id, confirmed: true) : try $0.removeAngle(c.id, confirmed: true) }
+                }
+                confirmDelete = nil
+            }
+        }
+    }
+
+    private func remove(_ kind: String, _ id: String) {
+        model.update { p in
+            do { try kind == "song" ? p.removeSong(id) : p.removeAngle(id) }
+            catch ProductionStore.StoreError.needsConfirmation(_) { confirmDelete = (kind, id) }
+        }
+    }
+}
+
+struct AngleRow: View {
+    @EnvironmentObject var model: RemoteModel
+    let angle: CameraAngle
+    var body: some View {
+        VStack(alignment: .leading) {
+            TextField("Name", text: Binding(get: { angle.name }, set: { n in model.update { try $0.renameAngle(angle.angleId, to: n) } }))
+            TextField("Filming notes", text: Binding(get: { angle.filmingInstructions ?? "" }, set: { n in
+                model.update { p in if let i = p.manifest.angles.firstIndex(where: { $0.angleId == angle.angleId }) { p.manifest.angles[i].filmingInstructions = n } }
+            })).font(.caption)
+        }
+    }
+}
+
+// MARK: Recording matrix
+
+struct MatrixView: View {
+    @EnvironmentObject var model: RemoteModel
+    var body: some View {
+        ScrollView([.horizontal, .vertical]) {
+            if let p = model.current {
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                    GridRow {
+                        Text("")
+                        ForEach(p.manifest.angles) { Text($0.name).font(.caption.bold()) }
+                    }
+                    ForEach(p.manifest.songs) { s in
+                        GridRow {
+                            Text(s.name).font(.caption)
+                            ForEach(p.manifest.angles) { a in
+                                let st = p.cellStatus(song: s.songId, angle: a.angleId)
+                                let n = p.manifest.takes.filter { $0.songId == s.songId && $0.angleId == a.angleId && $0.status != "rejected" }.count
+                                Text(n == 0 ? "—" : "\(n)\(st == .preferredSelected || st == .ready ? " ★" : "")")
+                                    .frame(minWidth: 44).padding(4)
+                                    .background(color(st).opacity(0.25), in: RoundedRectangle(cornerRadius: 4))
+                            }
+                        }
+                    }
+                }.padding()
+            }
+        }
+    }
+    func color(_ s: ProductionStore.CellStatus) -> Color {
+        switch s { case .notStarted: return .gray; case .ready: return .green; case .needsReview: return .orange; default: return .blue }
+    }
+}
+
+// MARK: Recording — angle-first
+
+struct RecordView: View {
+    @EnvironmentObject var model: RemoteModel
+    @StateObject private var rec = RecordingController()
+    @State private var angleId: String?
+    @State private var songId: String?
+    @AppStorage("useFrontCamera") private var front = false
+    @AppStorage("resolution") private var resolution = "1920x1080"
+    @AppStorage("fps") private var fps = 30.0
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ZStack(alignment: .topLeading) {
+                CameraPreview(session: rec.recorder.session).background(.black)
+                VStack(alignment: .leading, spacing: 4) {
+                    if let a = angle { Text(a.name).font(.headline); if let n = a.filmingInstructions, !n.isEmpty { Text(n).font(.caption) } }
+                    if let s = song { Text("♪ \(s.name)") }
+                    if case .recording = rec.phase { Text(String(format: "● %.1fs", rec.songPositionSec)).foregroundStyle(.red).monospacedDigit() }
+                    ForEach(model.audio.warnings, id: \.self) { Text($0).font(.caption2).foregroundStyle(.orange) }
+                    Text(model.audio.routeDescription).font(.caption2).foregroundStyle(.secondary)
+                }.padding(8).background(.black.opacity(0.4))
+            }
+            Picker("Angle", selection: $angleId) {
+                ForEach(model.current?.manifest.angles ?? []) { Text($0.name).tag(Optional($0.angleId)) }
+            }.pickerStyle(.segmented)
+            if let p = model.current, let a = angleId {
+                let remaining = p.manifest.songs.filter { p.cellStatus(song: $0.songId, angle: a) == .notStarted }
+                Text("\(remaining.count) song(s) left for this angle").font(.caption)
+            }
+            Picker("Song", selection: $songId) {
+                ForEach(model.current?.manifest.songs ?? []) { s in
+                    Text("\(s.name) (take \(model.current?.nextTakeNumber(song: s.songId, angle: angleId ?? "") ?? 1))").tag(Optional(s.songId))
+                }
+            }
+            HStack {
+                Button("Next missing") {
+                    if let n = model.current?.nextMissing(angle: angleId) { angleId = n.angle; songId = n.song }
+                    else if let n = model.current?.nextMissing() { angleId = n.angle; songId = n.song }
+                }
+                Spacer()
+                recordButton
+            }.padding(.horizontal)
+            if case .failed(let m) = rec.phase { Text(m).foregroundStyle(.red).font(.caption) }
+        }
+        .onAppear {
+            angleId = angleId ?? model.current?.nextMissing()?.angle ?? model.current?.manifest.angles.first?.angleId
+            songId = songId ?? model.current?.nextMissing(angle: angleId)?.song ?? model.current?.manifest.songs.first?.songId
+            let dims = resolution.split(separator: "x").compactMap { Int($0) }
+            rec.prepare(audio: model.audio, position: front ? .front : .back, width: dims.first ?? 1920, height: dims.last ?? 1080, fps: fps)
+        }
+    }
+
+    var angle: CameraAngle? { model.current?.manifest.angles.first { $0.angleId == angleId } }
+    var song: Song? { model.current?.manifest.songs.first { $0.songId == songId } }
+
+    @ViewBuilder var recordButton: some View {
+        switch rec.phase {
+        case .recording:
+            Button { Task { await stop() } } label: { Image(systemName: "stop.circle.fill").font(.system(size: 56)).foregroundStyle(.red) }
+        case .saving, .preparing:
+            ProgressView()
+        default:
+            Button {
+                guard let s = songId, let url = model.songAudioURL(s) else { model.lastError = "This song has no audio file."; return }
+                rec.start(songURL: url, fromSec: 0, audio: model.audio)
+            } label: { Image(systemName: "record.circle").font(.system(size: 56)) }
+            .disabled(songId == nil || angleId == nil)
+        }
+    }
+
+    func stop() async {
+        guard let (file, sync) = await rec.stop(audio: model.audio), let s = songId, let a = angleId else { return }
+        await model.addRecordedTake(song: s, angle: a, file: file, sync: sync)
+    }
+}
+
+// MARK: Takes — review, preferred, reject, shared
+
+struct TakesView: View {
+    @EnvironmentObject var model: RemoteModel
+    @State private var sharing: Take?
+    var body: some View {
+        List {
+            ForEach(model.current?.manifest.songs ?? []) { s in
+                Section(s.name) {
+                    ForEach((model.current?.manifest.takes ?? []).filter { $0.songId == s.songId }.sorted { ($0.angleId, $0.takeNumber) < ($1.angleId, $1.takeNumber) }) { t in
+                        TakeRow(take: t)
+                            .swipeActions(edge: .leading) {
+                                Button("Preferred") { model.update { try $0.setPreferred(t.takeId) } }.tint(.green)
+                                Button("Shared…") { sharing = t }.tint(.purple)
+                            }
+                            .swipeActions { Button(t.status == "rejected" ? "Restore" : "Reject") {
+                                model.update { try $0.setStatus(t.takeId, t.status == "rejected" ? "recorded" : "rejected") }
+                            }.tint(.orange) }
+                    }
+                }
+            }
+        }
+        .sheet(item: $sharing) { t in SharedSheet(take: t) }
+    }
+}
+
+struct TakeRow: View {
+    @EnvironmentObject var model: RemoteModel
+    let take: Take
+    var body: some View {
+        let angle = model.current?.manifest.angles.first { $0.angleId == take.angleId }?.name ?? "?"
+        let asset = model.current?.manifest.assets.first { $0.assetId == take.assetId }
+        HStack {
+            VStack(alignment: .leading) {
+                Text("\(angle) · take \(take.takeNumber)").strikethrough(take.status == "rejected")
+                Text(asset?.kind == "shared" ? "shared (\(asset?.category ?? ""))" : take.status).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(asset?.transferState ?? "").font(.caption2)
+            if take.status == "preferred" { Image(systemName: "star.fill").foregroundStyle(.yellow) }
+        }
+    }
+}
+
+struct SharedSheet: View {
+    @EnvironmentObject var model: RemoteModel
+    @Environment(\.dismiss) var dismiss
+    let take: Take
+    @State private var category = "intro"
+    @State private var songs: Set<String> = []
+    var body: some View {
+        NavigationStack {
+            Form {
+                Picker("Category", selection: $category) {
+                    ForEach(["intro", "outro", "broll", "establishing", "walking", "city", "background", "other"], id: \.self) { Text($0) }
+                }
+                Section("Use in songs") {
+                    ForEach(model.current?.manifest.songs ?? []) { s in
+                        Toggle(s.name, isOn: Binding(get: { songs.contains(s.songId) }, set: { $0 ? _ = songs.insert(s.songId) : _ = songs.remove(s.songId) }))
+                    }
+                }
+                Text("Shared footage is stored once and reused. Performance (lip-sync) takes are never reused across songs automatically.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .toolbar { Button("Save") { model.update { try $0.markShared(takeId: take.takeId, category: category, songIds: Array(songs)) }; dismiss() } }
+        }
+    }
+}
+
+// MARK: Mac connection
+
+struct TransfersView: View {
+    @EnvironmentObject var model: RemoteModel
+    @StateObject private var holder = ClientHolder()
+    @State private var scanning = false
+    @State private var exportURL: URL?
+    var body: some View {
+        List {
+            Section("Mac") {
+                Text(holder.client?.status ?? "")
+                Button("Pair with Mac (scan QR)") { scanning = true }
+                Button("Send to Mac now") { holder.client?.start(); Task { await holder.client?.sync() } }
+                Button("Export package for AirDrop…") {
+                    do { if let p = model.current { exportURL = try PackageExporter.export(p, model: model) } }
+                    catch { model.lastError = "Export failed: \(error.localizedDescription)" }
+                }
+                if let u = exportURL { ShareLink(item: u) { Label("Share \(u.lastPathComponent)", systemImage: "square.and.arrow.up") } }
+            }
+            Section("Files") {
+                ForEach(model.current?.manifest.assets.filter { $0.kind != "song_audio" } ?? []) { a in
+                    HStack {
+                        Text(a.originalFilename).lineLimit(1)
+                        Spacer()
+                        if let p = holder.client?.progress[a.assetId], p < 1 { ProgressView(value: p).frame(width: 80) }
+                        Text(a.transferState ?? "").font(.caption)
+                    }
+                }
+            }
+        }
+        .onAppear { if holder.client == nil { holder.client = TransferClient(model: model) }; holder.client?.start() }
+        .sheet(isPresented: $scanning) {
+            QRScannerView { code in
+                if let u = URL(string: code), holder.client?.pair(with: u) == true { holder.client?.start() }
+                scanning = false
+            }
+        }
+    }
+}
+
+@MainActor final class ClientHolder: ObservableObject { @Published var client: TransferClient? }
