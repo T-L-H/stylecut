@@ -1,0 +1,137 @@
+import Foundation
+import Network
+import CryptoKit
+import StyleCutKit
+
+/// Bonjour-advertised TLS-PSK listener. One PeerSession per connected iPhone.
+@MainActor
+final class BridgeService: ObservableObject {
+    struct TransferRow: Identifiable { let id: String; var name: String; var progress: Double; var state: String }
+
+    @Published var listening = false
+    @Published var peers: [String] = []
+    @Published var transfers: [String: TransferRow] = [:]
+    @Published var log: [String] = []
+
+    let store: ManifestStore
+    let receiver: Receiver
+    private var listener: NWListener?
+    private var sessions: [ObjectIdentifier: PeerSession] = [:]
+    let pairing: PairingPayload
+
+    init(root: URL, pairing: PairingPayload) {
+        self.store = ManifestStore(root: root)
+        self.receiver = Receiver(store: store)
+        self.pairing = pairing
+        Task { await receiver.setProgressHandler { [weak self] id, p in
+            Task { @MainActor in self?.transfers[id]?.progress = p }
+        } }
+    }
+
+    func start() {
+        do {
+            let params = StyleCutNetwork.parameters(psk: pairing.psk, identity: pairing.bridgeId)
+            let l = try NWListener(using: params)
+            l.service = NWListener.Service(name: Host.current().localizedName ?? "StyleCut Bridge", type: StyleCutNetwork.serviceType,
+                                           txtRecord: NWTXTRecord(["v": "1", "id": pairing.bridgeId]))
+            l.stateUpdateHandler = { [weak self] state in
+                Task { @MainActor in
+                    self?.listening = (state == .ready)
+                    if case .failed(let e) = state { self?.note("Listener failed: \(e)") }
+                }
+            }
+            l.newConnectionHandler = { [weak self] conn in Task { @MainActor in self?.accept(conn) } }
+            l.start(queue: .main)
+            listener = l
+        } catch { note("Could not start listener: \(error.localizedDescription)") }
+    }
+
+    func stop() { listener?.cancel(); listener = nil; listening = false }
+
+    private func accept(_ conn: NWConnection) {
+        let s = PeerSession(connection: conn, service: self)
+        sessions[ObjectIdentifier(s)] = s
+        s.start()
+    }
+
+    func ended(_ s: PeerSession) { sessions[ObjectIdentifier(s)] = nil; peers = sessions.values.compactMap(\.deviceId) }
+    func note(_ s: String) { log.insert("\(Date().formatted(date: .omitted, time: .standard))  \(s)", at: 0); if log.count > 300 { log.removeLast() } }
+}
+
+@MainActor
+final class PeerSession {
+    let connection: NWConnection
+    unowned let service: BridgeService
+    var deviceId: String?
+
+    init(connection: NWConnection, service: BridgeService) { self.connection = connection; self.service = service }
+
+    func start() {
+        connection.stateUpdateHandler = { [weak self] state in
+            Task { @MainActor in
+                guard let self else { return }
+                switch state {
+                case .ready: self.receive()
+                case .failed, .cancelled: self.service.ended(self)
+                default: break
+                }
+            }
+        }
+        connection.start(queue: .main)
+    }
+
+    private func receive() {
+        connection.receiveMessage { [weak self] type, data, error in
+            Task { @MainActor in
+                guard let self else { return }
+                if let error { self.service.note("Connection error: \(error)"); self.connection.cancel(); return }
+                if let type, let data { await self.handle(type, data) }
+                self.receive()
+            }
+        }
+    }
+
+    private func handle(_ type: WireType, _ data: Data) async {
+        do {
+            switch type {
+            case .hello:
+                let h = try JSONDecoder().decode(Hello.self, from: data)
+                deviceId = h.deviceId
+                service.peers = Array(Set(service.peers + [h.deviceId]))
+                connection.sendJSON(.hello, Hello(deviceId: service.pairing.bridgeId, appVersion: "0.1", role: "bridge"))
+            case .manifest:
+                let v = try JSONDecoder().decode(JSONValue.self, from: data)
+                let (dir, m) = try await service.store.mergeFromDevice(v)
+                service.note("Manifest merged: \(m.production.name) → \(dir.lastPathComponent)")
+                let known = m.assets.filter { $0.transferState == "verified" }.map(\.assetId)
+                connection.sendJSON(.manifestAck, ManifestAck(productionId: m.production.productionId, merged: true, assetsKnown: known))
+            case .offer:
+                let o = try JSONDecoder().decode(Offer.self, from: data)
+                let reply = try await service.receiver.handleOffer(o)
+                if reply.status == .accept {
+                    service.transfers[o.transferId] = .init(id: o.transferId, name: o.originalFilename, progress: Double(reply.haveChunks.count) / Double(max(1, ChunkLedger(offer: o).chunkCount)), state: "receiving")
+                }
+                connection.sendJSON(.offerReply, reply)
+            case .chunk:
+                guard let f = ChunkFrame.decode(data) else { throw BridgeError.io("bad chunk frame") }
+                if try await service.receiver.handleChunk(f), f.index % 16 == 15 {
+                    connection.sendJSON(.chunkAck, ChunkAck(transferId: f.transferId.uuidString.lowercased(), index: Int(f.index)))
+                }
+            case .complete:
+                let c = try JSONDecoder().decode(Complete.self, from: data)
+                service.transfers[c.transferId]?.state = "verifying"
+                let v = await service.receiver.handleComplete(c.transferId)
+                service.transfers[c.transferId]?.state = v.ok ? "verified" : "failed: \(v.error ?? "")"
+                service.note(v.ok ? "Verified \(v.relativePath ?? "")" : "Verification failed: \(v.error ?? "")")
+                connection.sendJSON(.verified, v)
+            case .ping:
+                connection.sendMessage(.ping, Data("{}".utf8))
+            default:
+                break
+            }
+        } catch {
+            service.note("Error handling \(type): \(error.localizedDescription)")
+            connection.sendJSON(.error, WireError(code: "bridge_error", message: error.localizedDescription))
+        }
+    }
+}
