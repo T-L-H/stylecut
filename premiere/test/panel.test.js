@@ -132,6 +132,35 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
   const after = JSON.stringify((await takeSnapshot([ref])).sequences);
   assert.ok(after === before, "generation must not change the reference sequence");
 
+  // ---- UI assist round trip with a fake StyleCut Bridge
+  const { runUIAssist } = require("../src/uiassist");
+  const root = path.join(dir, "root");
+  const inbox = path.join(root, ".backend/uiassist/inbox"), outbox = path.join(root, ".backend/uiassist/outbox");
+  const requests = [];
+  const bridge = setInterval(() => {
+    if (!fs.existsSync(inbox)) return;
+    for (const f of fs.readdirSync(inbox).filter((x) => x.endsWith(".json"))) {
+      const req = JSON.parse(fs.readFileSync(path.join(inbox, f), "utf-8"));
+      fs.unlinkSync(path.join(inbox, f));
+      requests.push(req);
+      // simulate Premiere after the click: the selected clip gets a mask effect, the sequence reports a mask
+      const target = gen.video[req.trackIndex].getTrackItems(1).find((c) => req.atSec >= c.start - 0.01 && req.atSec < c.end);
+      target.chain.comps.push(new fake.__Component("AE.ADBE Object Mask", "Object Mask", []));
+      gen.hasMask = true;
+      fs.mkdirSync(outbox, { recursive: true });
+      fs.writeFileSync(path.join(outbox, `${req.requestId}.json`), JSON.stringify({ requestId: req.requestId, status: "done", detail: "ok" }));
+    }
+  }, 50);
+  try {
+    await assert.rejects(runUIAssist(root, { ...res, sequenceId: ref.guid.toString() }, plan, ref.guid.toString()), /reference/);
+    const ua = await runUIAssist(root, res, plan, ref.guid.toString());
+    assert.strictEqual(ua[0].status, "verified", JSON.stringify(ua));
+    assert.strictEqual(requests.length, 1);
+    assert.strictEqual(requests[0].sequenceId, res.sequenceId);
+    assert.notStrictEqual(requests[0].sequenceId, requests[0].referenceSequenceId);
+    assert.ok(requests[0].subject && requests[0].frameWidth === 1080);
+  } finally { clearInterval(bridge); }
+
   // ---- a 16:9 version of the same song: frame changes, clips get subject-aware Motion values
   const pr2 = job("plan_generation", { productionDir: dir, blueprintPath: ar.blueprintPath, targetSongIds: [song2.songId],
                                        aspectRatio: { width: 16, height: 9 } });
@@ -146,7 +175,7 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
   const motion = perf.chain.comps.find((c) => c.matchName === "AE.ADBE Motion");
   assert.ok(Math.abs(motion.params[1].static - 177.778) < 0.01, `scale ${motion.params[1].static}`);  // cover 1920/1080
   const after2 = JSON.stringify((await takeSnapshot([ref])).sequences);
-  assert.ok(after2 === before, "second generation must not change the reference sequence");
+  assert.ok(after2 === before, "UI assist and the second generation must not change the reference sequence");
 
   const caps = await probe();
   assert.strictEqual(caps.api["ObjectMaskUtils.hasObjectMask"], true);

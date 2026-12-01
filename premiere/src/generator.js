@@ -190,7 +190,8 @@ async function placeOne(proj, seq, pl, items, report, opts) {
   if (pl.reframe) await applyReframe(proj, item, pl, report);
   for (const a of pl.uiAssist || []) {
     report.uiAssist.push({ slotId: pl.slotId, name: pl.name, action: a.action, atSec: pl.startSec, endSec: pl.endSec,
-                           trackIndex: pl.trackIndex, subject: a.subject || null, status: "pending" });
+                           trackIndex: pl.trackIndex, subject: a.subject || null, sourceSize: a.sourceSize || null,
+                           status: "pending" });
   }
   report.placed += 1;
   return item;

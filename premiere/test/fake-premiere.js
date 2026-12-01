@@ -172,7 +172,9 @@ class Sequence {
   async getFrameSize() { const r = new RectF(); r.width = this.w; r.height = this.h; return r; }
   async getTimebase() { return String(TPS / 30); }
   async getEndTime() { return TickTime.createWithSeconds(Math.max(0, ...[...this.video, ...this.audio].flatMap((t) => t.items.map((i) => i.end)))); }
-  async getPlayerPosition() { return TickTime.createWithSeconds(3); }
+  async getPlayerPosition() { return this.playhead || TickTime.createWithSeconds(3); }
+  async setPlayerPosition(t) { this.playhead = t; return true; }
+  setSelection(sel) { this.selection = sel; return true; }
   async getProjectItem() { return this.projectItem; }
   async getSelection() { const s = new TrackItemSelection(); s.items = [this.video[0].items[0]].filter(Boolean); return s; }
   async getSettings() { return { rect: null, async setVideoFrameRect(r) { this.rect = r; return true; } }; }
@@ -230,6 +232,7 @@ class Project {
     this.root = new ProjectItem("root", Constants.ProjectItemType.ROOT); this.inLock = false; this.transactions = [];
   }
   async getActiveSequence() { return this.active; }
+  async setActiveSequence(s) { this.active = s; return true; }
   async getSequences() { return this.sequences.slice(); }
   async getSequence(g) { return this.sequences.find((s) => s.guid.toString() === g.toString()) || null; }
   async getRootItem() { return this.root; }

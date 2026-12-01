@@ -376,6 +376,10 @@ def plan_generation(params, progress=None, cancel=None):
                 va = load_video_analysis(prod_dir, pl.get("assetId"))
                 act["subject"] = (va or {}).get("subject") or {"center": [0.5, 0.45], "source": "default",
                                                               "confidence": "manual_review"}
+                a = prod.asset_or_none(pl.get("assetId")) or {}
+                w = (va or {}).get("width") or (a.get("video") or {}).get("width")
+                h = (va or {}).get("height") or (a.get("video") or {}).get("height")
+                act["sourceSize"] = [w, h] if w and h else None
         p["mapping"] = m
         path = prod_dir / "Metadata" / "Plans" / f"{p['planId']}.json"
         atomic_write_json(path, p)

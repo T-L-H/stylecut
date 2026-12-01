@@ -7,6 +7,7 @@ const importer = require("./src/importer");
 const { takeSnapshot } = require("./src/snapshot");
 const { generate } = require("./src/generator");
 const { probe } = require("./src/capabilities");
+const { runUIAssist } = require("./src/uiassist");
 const { uuid } = require("./src/util");
 
 const S = {
@@ -294,7 +295,10 @@ views.generate = () => {
       ${p.result ? `<div class="${p.result.status === "succeeded" ? "ok" : "warn"}">Generated: ${esc(p.result.sequenceName)} (${esc(p.result.status)}),
         ${p.result.placed} placed, ${p.result.failed.length} failed, ${p.result.unsupported.length} unsupported</div>
         ${p.result.failed.map((f) => `<div class="bad">${esc(f.name || f.slotId)}: ${esc(f.error)}</div>`).join("")}
-        ${(p.result.uiAssist || []).map((u) => `<div class="warn">Add Object Mask on the performer: ${esc(u.name || u.slotId)} at ${fmt(u.atSec)}</div>`).join("")}
+        ${(p.result.uiAssist || []).map((u) => `<div class="${u.status === "verified" ? "ok" : "warn"}">Object Mask on the performer:
+          ${esc(u.name || u.slotId)} at ${fmt(u.atSec)} — ${esc(u.status)}${u.detail ? ` (${esc(u.detail)})` : ""}</div>`).join("")}
+        ${(p.result.uiAssist || []).some((u) => u.status !== "verified")
+          ? `<button data-action="ui-assist" data-song="${p.songId}">Run UI Assist (StyleCut Bridge clicks for you)</button>` : ""}
         ${p.result.unsupported.slice(0, 20).map((u) => `<div class="warn">${esc(u.property)}: ${esc(u.reason)}</div>`).join("")}` : ""}</div>`
       : `<div class="card muted">${esc(songName(p.songId))}: ${esc(p.skipped || "")}</div>`).join("")}`;
 };
@@ -402,6 +406,12 @@ const actions = {
       await b.run("record_generation", { productionDir: S.dir, planId: p.plan.planId, result: { ...res, generatedId: uuid() } });
       i += 1;
     }
+  }),
+  "ui-assist": (el) => task("UI Assist", async (prog) => {
+    const p = S.plans.find((x) => x.songId === el.dataset.song);
+    await runUIAssist(S.settings.root || deriveRoot(S.dir), p.result, p.plan, S.reference.sequenceId, { onProgress: prog });
+    const left = p.result.uiAssist.filter((u) => u.status !== "verified").length;
+    toast(left ? `${left} clip(s) still need attention (see list).` : "All Object Masks verified.", left > 0);
   }),
   "sync-all": () => task("Sync", async (prog) => {
     const b = await backend();
