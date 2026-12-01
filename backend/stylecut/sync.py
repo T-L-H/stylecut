@@ -87,6 +87,43 @@ def _grade(r: float, ratio: float) -> str:
     return "manual_review"
 
 
+FINE_HOP = 32
+
+
+def refine_offset(song: np.ndarray, mic: np.ndarray, coarse: float, radius: float = 0.05) -> float:
+    """Refine a coarse offset with ~1.5 ms resolution using band-limited onset envelopes.
+
+    Searches only +-radius around the coarse estimate, so periodic music cannot alias.
+    Uses rising edges (onsets), which reverb tails do not shift.
+    """
+    def env(y):
+        S = np.abs(librosa.stft(y, n_fft=512, hop_length=FINE_HOP))
+        S = np.log1p(S[8:160] * 100)  # ~340 Hz - 6.9 kHz
+        flux = np.maximum(0, np.diff(S, axis=1)).sum(axis=0)
+        flux = flux - flux.mean()
+        return flux / (flux.std() + 1e-9)
+    es, em = env(song), env(mic)
+    lag0 = int(round(coarse * SR / FINE_HOP))
+    rad = int(radius * SR / FINE_HOP)
+    best, best_v = lag0, -np.inf
+    vals = {}
+    for k in range(lag0 - rad, lag0 + rad + 1):
+        lo, hi = max(0, -k), min(len(em), len(es) - k)
+        if hi - lo < 100:
+            continue
+        v = float(np.dot(es[lo + k:hi + k], em[lo:hi]) / (hi - lo))
+        vals[k] = v
+        if v > best_v:
+            best, best_v = k, v
+    frac = 0.0
+    if best - 1 in vals and best + 1 in vals:
+        a, b, d = vals[best - 1], vals[best], vals[best + 1]
+        den = a - 2 * b + d
+        if den != 0:
+            frac = float(np.clip(0.5 * (a - d) / den, -0.5, 0.5))
+    return (best + frac) * FINE_HOP / SR if vals else coarse
+
+
 def estimate_offset(song: np.ndarray, mic: np.ndarray, sr: int = SR, *, prior_offset: float | None = None,
                     search_radius: float | None = None, window_sec: float = 30.0, window_hop_sec: float = 15.0) -> dict:
     """Correlate envelopes. Returns a SyncEstimate dict (see schema)."""
@@ -103,6 +140,8 @@ def estimate_offset(song: np.ndarray, mic: np.ndarray, sr: int = SR, *, prior_of
             mask = None
     offset, z, ratio = _peak(c, lags, mask)
     conf = _grade(z, ratio)
+    coarse = offset
+    offset = refine_offset(song, mic, coarse)
     warnings = []
     if conf in ("low", "manual_review"):
         warnings.append("Weak correlation: the microphone may not have picked up the music (AirPods). "
@@ -143,7 +182,8 @@ def estimate_offset(song: np.ndarray, mic: np.ndarray, sr: int = SR, *, prior_of
         "confidence": conf,
         "score": round(float(z), 3),  # normalised correlation coefficient
         "peakRatio": round(float(ratio), 3) if np.isfinite(ratio) else 999.0,
-        "method": "log-mel cross-correlation" + (" (metadata-constrained)" if mask is not None else ""),
+        "coarseOffsetSec": round(float(coarse), 4),
+        "method": "log-mel cross-correlation + onset refinement" + (" (metadata-constrained)" if mask is not None else ""),
         "driftPpm": drift_ppm,
         "windows": windows,
         "discontinuities": discontinuities,
