@@ -51,7 +51,7 @@ confirmed in a running Premiere (checklist: [VALIDATION.md](VALIDATION.md)).
 | Scene edit detection | `SequenceUtils.performSceneEditDetectionOnSelection` | 1 | Not used yet |
 | **Object Mask** | `ObjectMaskUtils.hasObjectMask(projectOrSequence) → boolean` | **3** | Presence only. See §2 |
 | Filesystem | `require('fs')` (`readFile/writeFile/open/write/close/rename/mkdir{recursive}/readdir/lstat`), schemes `file:`, `plugin-data:` | 1 | Needs `"localFileSystem": "fullAccess"` (user consents at install) |
-| Network to local backend | `fetch` / `WebSocket` with manifest `network.domains` | 2 | **Live**: whether `http://127.0.0.1:47820` is permitted. Automatic fallback: backend file queue |
+| Network to local backend | `fetch` / `WebSocket` with manifest `network.domains` | 3 (macOS) | **Confirmed live (Premiere 27, macOS):** `http://127.0.0.1` is blocked; Adobe's network guide states Premiere disallows `http://` on macOS. The panel uses the backend file queue on macOS (0.1 s polling). HTTPS to localhost would need a locally trusted certificate (not set up) |
 | Launch the Python backend from the panel | `launchProcess` permission (schemes/extensions only) | 4 | Cannot start arbitrary processes → the Mac Bridge launches the backend |
 
 ### Events (complete list in 27.0)

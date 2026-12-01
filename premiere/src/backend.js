@@ -16,10 +16,15 @@ class Backend {
     const infoPath = storage.join(this.root, ".backend", "server.json");
     if (!(await storage.exists(infoPath))) throw new Error("Backend not running: start `stylecut-backend serve`.");
     this.info = await storage.readJson(infoPath);
-    try {
-      const r = await fetch(`http://127.0.0.1:${this.info.port}/health`);
-      if (r.ok) { this.transport = "http"; return this.transport; }
-    } catch (e) { /* fall through to file queue */ }
+    // Premiere disallows http:// on macOS (Adobe UXP network guide), so the file queue is the normal
+    // route there; http is still tried for other platforms.
+    const isMac = (() => { try { return require("os").platform() === "darwin"; } catch (e) { return false; } })();
+    if (!isMac) {
+      try {
+        const r = await fetch(`http://127.0.0.1:${this.info.port}/health`);
+        if (r.ok) { this.transport = "http"; return this.transport; }
+      } catch (e) { this.lastError = `http: ${e.message}`; }
+    }
     this.transport = "file";
     return this.transport;
   }
@@ -72,7 +77,7 @@ class Backend {
       if (j.state === "succeeded") return j.result;
       if (j.state === "failed") throw new Error(j.error ? j.error.message : "Job failed");
       if (j.state === "cancelled") throw new Error("Cancelled");
-      await new Promise((res) => setTimeout(res, 300));
+      await new Promise((res) => setTimeout(res, this.transport === "file" ? 120 : 300));
     }
   }
 }

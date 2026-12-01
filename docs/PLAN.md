@@ -87,7 +87,7 @@ with Esc; every step is a normal Premiere edit and can be undone.
 | R1 | iOS routes mic to AirPods (HFP) or drops A2DP when recording starts | Medium | High | Use `.allowBluetoothA2DP` only, configure session manually (`automaticallyConfiguresApplicationAudioSession=false`), prototype first; fallback: wired/USB-C earphones or speaker playback with lower volume |
 | R2 | Reported Bluetooth output latency is inaccurate | High | Medium | Signal-based sync on mic audio (built, tested), calibration routine, manual offset; disagreements never auto-applied |
 | R3 | Mic hears no music with AirPods → signal sync weak | High | Medium | Metadata clocks become primary; confidence shown; manual nudge in panel; optional "slate": play 1 s of the song through the phone speaker at take start |
-| R4 | UXP blocks `http://127.0.0.1` | Medium | Low | File-queue fallback implemented |
+| R4 | UXP blocks `http://127.0.0.1` | **Happened** (macOS) | Low | File queue is the macOS transport (0.1 s polling); optional HTTPS with a locally trusted cert later |
 | R5 | Keyframe time base differs from assumption | Medium | Medium | Generator handles sequence- and media-relative times; confirm in VALIDATION §C |
 | R6 | Overwrite edit ignores project-item in/out | Low | High | Validate §F; fallback: overwrite whole clip then `createSetInPointAction/createSetEndAction` on the track item |
 | R7 | Clone+empty leaves reference effects on clone tracks (e.g. track-level effects) | Low | Medium | Validate §F; alternative: `createSequence` + preset |

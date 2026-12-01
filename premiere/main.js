@@ -14,7 +14,7 @@ const { uuid } = require("./src/util");
 const S = {
   view: "production", settings: {}, prod: null, dir: null, backend: null, session: null,
   analysis: null, reference: null, blueprint: null, profile: null, techniques: [], plans: [],
-  music: {}, busy: null, progress: 0, historyFilter: "all", mappingSong: null, caps: null,
+  music: {}, busy: null, progress: 0, historyFilter: "all", mappingSong: null, caps: null, log: [],
 };
 
 const SECTIONS = [
@@ -41,9 +41,34 @@ function toast(msg, isError = false) {
 async function task(label, fn) {
   if (S.busy) return toast(`Busy: ${S.busy}`);
   S.busy = label; S.progress = 0; render();
-  try { return await fn((p) => { S.progress = p; renderProgress(); }); }
-  catch (e) { console.error(e); toast(`${label} failed: ${e.message}`, true); }
-  finally { S.busy = null; render(); }
+  try { const r = await fn((p) => { S.progress = p; renderProgress(); }); S.log.push({ at: new Date().toISOString(), task: label, ok: true }); return r; }
+  catch (e) {
+    console.error(e);
+    toast(`${label} failed: ${e.message}`, true);
+    S.log.push({ at: new Date().toISOString(), task: label, ok: false, error: e.message, stack: String(e.stack || "").split("\n").slice(0, 6) });
+  }
+  finally { S.busy = null; render(); writeDiagnostics(); }
+}
+
+// A JSON report Claude (or you) can read from the Mac: <root>/.backend/panel-diagnostics.json
+async function writeDiagnostics() {
+  try {
+    const root = S.settings.root || deriveRoot(S.dir);
+    if (!root) return;
+    S.log = S.log.slice(-60);
+    let uxpInfo = {};
+    try { const u = require("uxp"); uxpInfo = { host: u.host && u.host.version, uxp: u.versions && u.versions.uxp }; } catch (e) { /* ignore */ }
+    await storage.writeJson(storage.join(root, ".backend", "panel-diagnostics.json"), {
+      writtenAt: new Date().toISOString(), versions: uxpInfo, view: S.view, productionDir: S.dir,
+      production: S.prod ? { name: S.prod.production.name, songs: S.prod.songs.length, angles: S.prod.angles.length, takes: S.prod.takes.length } : null,
+      backend: S.backend ? { transport: S.backend.transport, lastError: S.backend.lastError || null } : null,
+      reference: S.reference, capabilities: S.caps, lastImport: S.lastImport || null,
+      plans: S.plans.map((p) => ({ songId: p.songId, planId: p.plan && p.plan.planId, result: p.result || null })),
+      session: S.session && S.session.session ? { status: S.session.session.sessionStatus, snapshots: S.session.session.snapshotCount,
+        listenerErrors: S.session.session.listenerErrors || [], lastSnapshotErrors: S.session.session.lastSnapshotErrors || [] } : null,
+      log: S.log,
+    });
+  } catch (e) { console.error("diagnostics", e); }
 }
 
 function renderProgress() {
@@ -579,6 +604,7 @@ document.addEventListener("change", (ev) => {
   }
   render();
   watchManifest();
+  writeDiagnostics();
 })();
 
 // The Bridge writes Production.json when media arrives; UXP has no native watchers, so poll its mtime.

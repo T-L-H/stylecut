@@ -174,7 +174,7 @@ def write_server_info(root: Path, port: int, token: str) -> Path:
 class FileQueue(threading.Thread):
     """Polls inbox/ for job files; writes final job state to outbox/."""
 
-    def __init__(self, root: Path, manager: JobManager, interval: float = 0.5):
+    def __init__(self, root: Path, manager: JobManager, interval: float = 0.1):
         super().__init__(daemon=True, name="stylecut-filequeue")
         self.inbox = root / ".backend" / "queue" / "inbox"
         self.outbox = root / ".backend" / "queue" / "outbox"
