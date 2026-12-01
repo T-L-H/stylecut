@@ -1,64 +1,64 @@
 # StyleCut — Handoff Notes
 
-_Living document. Updated at every milestone. Read this first when picking the project up on the Mac._
+_Living document, updated at every milestone. Read this first when continuing on the Mac._
+
+## TL;DR for the laptop session
+
+1. `git clone https://github.com/T-L-H/stylecut && cd stylecut`
+2. Backend: `brew install ffmpeg && python3 -m venv .venv && source .venv/bin/activate && pip install -e 'backend[test]' && (cd backend && pytest -q)` → expect all tests to pass.
+3. Panel logic: `cd premiere && npm test` (uses `../.venv/bin/python`) → expect 1 passing end-to-end test.
+4. **Live Premiere validation:** follow `docs/VALIDATION.md` A–F, record results in `docs/VALIDATION_RESULTS.md`,
+   fix code where reality differs from the assumptions marked **Live** in `docs/CAPABILITIES.md`.
+5. **iOS audio-routing prototype** (risk R1 in `docs/PLAN.md`), then build Bridge + Remote per
+   `docs/PROTOCOL.md` and spec sections 5–6. Put Xcode projects under `apple/`.
 
 ## Where things stand
 
 | Area | State | Verified how |
 |---|---|---|
-| Shared data model (`schemas/stylecut.schema.json`) | Done (v1) | Validated by backend tests |
-| Backend: production management (`backend/stylecut/production.py`) | Done | `pytest` |
-| Backend: music analysis (tempo, beats, downbeats, sections) | Done | `pytest`, synthetic audio |
-| Backend: performance sync (song ↔ take offset, drift, decision rules) | Done | `pytest`, simulated room audio |
-| Backend: snapshot diff / Learning Session analysis / experiments | Done | `pytest` (synthetic sessions + end-to-end) |
-| Backend: techniques, blueprint, style profile, mapping, generation plan | Done | `pytest` (synthetic sessions + end-to-end) |
-| Backend: local job server (HTTP 127.0.0.1 + file-queue fallback) | Done | `pytest` (synthetic sessions + end-to-end) |
-| Premiere UXP panel (`premiere/`) | Not started | Needs real Premiere |
+| Shared data model (`schemas/stylecut.schema.json`) | Done (v1) | Validated in backend tests |
+| Backend: production management | Done | pytest |
+| Backend: music analysis (tempo, beats, downbeats, novelty-based sections, label corrections) | Done | pytest (synthetic audio) |
+| Backend: performance sync (log-mel correlation + onset refinement, drift, discontinuities, metadata clocks, decision rules) | Done | pytest (simulated room audio, real AAC/MOV via FFmpeg) |
+| Backend: snapshot matching/diff, Learning Session analysis, experiments | Done | pytest (incl. spec §9.7 scenario) |
+| Backend: techniques, Blueprint, Style Profile, mapping, generation plan | Done | pytest (end-to-end retiming + lip-sync) |
+| Backend: job server (HTTP 127.0.0.1 + token, file-queue fallback) | Done | pytest |
+| Premiere panel: capability probe, snapshots, Learning Session recorder, import/bins/relink, generator, 15-section UI | Built | `node --test` against an in-memory fake of the 27.0 API + real backend. **Not yet run in real Premiere.** |
 | iOS app (StyleCut Remote) | Not started | Needs Xcode + iPhone |
 | Mac app (StyleCut Bridge) | Not started | Needs Xcode |
 
-## What was verified about Premiere's API (no guessing)
+## Facts about Premiere's API that shape everything
 
-Source: the official TypeScript declarations `@adobe/premierepro@27.0.0` (npm), plus Adobe's
-UXP manifest docs. Key facts that shape the design:
+Source: `@adobe/premierepro@27.0.0` type declarations + Adobe UXP docs. Details: `docs/CAPABILITIES.md`.
 
-- **Object Mask:** the only API is `ObjectMaskUtils.hasObjectMask(projectOrSequence) → boolean`.
-  Mask shape, which clip, tracking, and brush history are **not exposed**. StyleCut records presence
-  only and tells the user masks must be recreated manually.
-- **Events:** `ProjectEvent` (OPENED, CLOSED, DIRTY, ACTIVATED, PROJECT_ITEM_SELECTION_CHANGED),
-  `SequenceEvent` (ACTIVATED, CLOSED, SELECTION_CHANGED), `VideoTrackEvent`/`AudioTrackEvent`
-  (TRACK_CHANGED, INFO_CHANGED, LOCK_CHANGED), `OperationCompleteEvent` (EFFECT_DROP_COMPLETE,
-  EFFECT_DRAG_OVER, IMPORT_MEDIA_COMPLETE, …). **No undo/redo events, no "parameter changed" event.**
-  → Learning Session = listen to TRACK_CHANGED etc. as triggers, take project-state snapshots, diff them.
-- **Track items have no persistent GUID.** StyleCut assigns its own clip refs by matching snapshots.
-- **Readable per clip:** start/end/in/out, speed (read-only — there is no setter), disabled, adjustment-layer
-  flag, project item, component chain → components (matchName, displayName) → params (value at time,
-  keyframe times, interpolation).
-- **Writable:** create sequence, overwrite/insert project item at time+track, set clip start/end/in/out,
-  append/insert/remove components (`VideoFilterFactory.createComponent(matchName)`), set param values and
-  keyframes, add/remove transitions (`TransitionFactory.createVideoTransition(matchName)`), markers,
-  sequence clone (`Sequence.createCloneAction`), project/sequence `Properties` (persistent key/values),
-  XMP/project metadata on project items. All edits go through
-  `project.lockedAccess(() => project.executeTransaction(compound => …))`.
-- **Transitions:** can be listed via `getTrackItems(TrackItemType.TRANSITION, …)` (to validate live:
-  what fields they return) and added/removed, but their settings cannot be read.
-- **Speed changes cannot be reproduced** (no setter) → reported as manual work.
+- **Object Mask:** only `ObjectMaskUtils.hasObjectMask(projectOrSequence)`. Shapes, clip, tracking,
+  brush history are not exposed → presence-only + "recreate manually" reporting.
+- **Events:** project DIRTY, sequence SELECTION_CHANGED, track TRACK_CHANGED/INFO/LOCK, EFFECT_DROP_COMPLETE,
+  IMPORT_MEDIA_COMPLETE … **no undo/redo, no param-changed events** → Learning Session = events as triggers +
+  snapshot diffing.
+- **Track items have no persistent id** → backend matches clips across snapshots (`clip-xxxx` refs).
+- **Speed has no setter**; transition settings can't be read → reported as manual work.
+- Writes: overwrite/insert edits, in/out/start/end, append components by match name, set params and keyframes,
+  add transitions by match name, markers, sequence clone, persistent Properties — all inside
+  `lockedAccess` + `executeTransaction`.
 
-## Run the backend (Mac)
+## Open questions for live validation (most important first)
 
-```bash
-brew install ffmpeg python@3.12
-cd backend
-python3 -m venv ../.venv && source ../.venv/bin/activate
-pip install -e '.[test]'
-pytest -q                       # all tests should pass
-stylecut-backend serve          # 127.0.0.1:47820, writes ~/StyleCut/.backend/server.json
+1. Do keyframe times come back sequence- or media-relative? (generator supports both)
+2. Does `createOverwriteItemAction` honour the project item's in/out? Can a negative audio index skip camera audio?
+3. Is `http://127.0.0.1:47820` reachable from UXP with the manifest's `network.domains`? (file queue otherwise)
+4. Which effect/mask params are unreadable (`readable:false`) on real projects?
+5. Does `getTrackItems(TRANSITION)` return transitions with match names?
+6. Snapshot speed on a 3-minute, ~60-clip edit.
+
+## Repo map
+
 ```
-
-## Next steps (in order)
-
-See `docs/PLAN.md` once written. Short version:
-1. Finish backend tests for the editing-analysis pipeline.
-2. Premiere UXP panel: capability probe → snapshot extractor → Learning Session recorder →
-   import → generation executor. **Validate in real Premiere** with the checklist in `docs/VALIDATION.md`.
-3. Mac Bridge + iOS Remote (Xcode). Transfer protocol spec in `docs/PROTOCOL.md`.
+schemas/stylecut.schema.json   shared contract (all entities)
+backend/stylecut/              production, music, sync, media, snapshot, learning, techniques,
+                               blueprint, mapping, plan, timing, workflows, server, cli
+backend/tests/                 pytest suite
+premiere/                      UXP panel: manifest.json, index.html, styles.css, main.js, src/*.js
+premiere/test/                 Premiere fake + end-to-end panel test
+docs/                          ARCHITECTURE, CAPABILITIES, PROTOCOL, VALIDATION, PLAN
+```

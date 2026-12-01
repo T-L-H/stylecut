@@ -512,4 +512,23 @@ document.addEventListener("change", (ev) => {
     } catch (e) { S.session = null; }
   }
   render();
+  watchManifest();
 })();
+
+// The Bridge writes Production.json when media arrives; UXP has no native watchers, so poll its mtime.
+function watchManifest() {
+  let last = null;
+  setInterval(async () => {
+    if (!S.dir || S.busy) return;
+    try {
+      const st = await require("fs").lstat(storage.join(S.dir, "Production.json"));
+      const m = st.mtimeMs || (st.mtime && st.mtime.getTime && st.mtime.getTime()) || 0;
+      if (last !== null && m !== last) {
+        S.prod = await importer.loadProduction(S.dir);
+        toast("Production updated by StyleCut Bridge (new media may be ready to import).");
+        render();
+      }
+      last = m;
+    } catch (e) { /* folder temporarily unavailable */ }
+  }, 5000);
+}
