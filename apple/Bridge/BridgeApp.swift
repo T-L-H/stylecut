@@ -18,7 +18,9 @@ struct StyleCutBridgeApp: App {
 final class BridgeModel: ObservableObject {
     @AppStorage("stylecutRoot") var rootPath = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("StyleCut").path
     @AppStorage("backendPath") var backendPath = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("stylecut/.venv/bin/stylecut-backend").path
-    @Published var pairing = PairingKeychain.loadOrCreate()
+    // Read once at launch: each Keychain read of an ad-hoc-signed build can raise its own password prompt
+    // (live: two prompts at launch, and the window never became active afterwards).
+    @Published var pairing: PairingPayload
     @Published var service: BridgeService
     @Published var backend: BackendLauncher
     struct ProductionEntry: Identifiable { var id: URL { dir }; let dir: URL; let manifest: ProductionManifest }
@@ -31,6 +33,7 @@ final class BridgeModel: ObservableObject {
                        ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("StyleCut").path)
         try? FileManager.default.createDirectory(at: root.appendingPathComponent("Productions"), withIntermediateDirectories: true)
         let p = PairingKeychain.loadOrCreate()
+        pairing = p
         service = BridgeService(root: root, pairing: p)
         backend = BackendLauncher(executable: URL(fileURLWithPath: UserDefaults.standard.string(forKey: "backendPath")
                                   ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("stylecut/.venv/bin/stylecut-backend").path), root: root)
