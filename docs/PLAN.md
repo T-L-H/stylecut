@@ -20,6 +20,7 @@
 | 13 | Timeline generation | **Built**, fake-tested | `premiere/src/generator.js`, `plan.py` |
 | 14 | Batch generation | **Built** (sequential, cancellable, per-song report) | panel "Replicate" |
 | 15 | End-to-end with real media | Pending hardware | |
+| 16 | UI assist (Object Mask + speed via on-screen automation) | Planned — see section below | `apple/Bridge/UIAssist/` (to create) |
 
 ## Recommended order on the Mac (laptop session)
 
@@ -31,6 +32,53 @@
 4. StyleCut Bridge: listener + pairing + transfer + manifest merge (spec in `PROTOCOL.md`); launch backend.
 5. StyleCut Remote: production/matrix UI, recorder from the prototype, transfer queue, AirDrop export.
 6. Full end-to-end with a real 2-song × 2-angle production.
+7. UI assist (phase 16 below), developed with Claude driving Premiere via computer use in the laptop session.
+
+## Phase 16 — UI assist: reproduce what the API cannot (Object Mask, speed)
+
+**Why:** Premiere's UXP API can only *detect* an Object Mask (`hasObjectMask`) and cannot *set* clip speed.
+Adobe documents Object Mask as "one click on the subject in the Program Monitor, then Track", so a
+targeted, screen-reading automation can reproduce it. Blind record-and-replay of clicks is rejected:
+positions break when panels move, footage differs per song, and it would replay abandoned experiments.
+
+**Approach (in priority order):**
+1. **Local screen reading — default, built into the Bridge.** Screenshot Premiere's window
+   (ScreenCaptureKit), locate targets with Apple's on-device Vision framework (text recognition for panel
+   tabs and buttons such as "Program" and "Track"; image matching for icons), and post clicks/keys with
+   `CGEvent` (needs macOS Accessibility permission). No cloud, no per-run cost, deterministic.
+2. **Claude computer use — optional, off by default.** For when local reading cannot find a target or the
+   subject is ambiguous. Explicit opt-in in Bridge settings, clearly labelled as a cloud AI service with
+   per-run cost (spec requires no mandatory cloud AI).
+3. **Claude computer use in laptop sessions — development tool only.** Used to build, debug and validate
+   phases 1–2 and the `docs/VALIDATION.md` checklist; not a product feature.
+
+**Object Mask flow (per generated clip that needs a mask):**
+1. Panel: generation plan marks clips needing a mask (from the Learning Session, see "Learning" below);
+   the panel moves the playhead to the clip and selects it through the API, then asks the Bridge to act
+   (file/HTTP message via the backend).
+2. Bridge: bring Premiere to the front; find the Program Monitor's video area on screen (handle
+   letterboxing and monitor zoom); select the Object Mask tool via its keyboard shortcut.
+3. Click the subject at the position from `video.analyze` (face → motion → default), converted from
+   normalised frame coordinates to screen coordinates.
+4. Click/press Track; wait for tracking to finish (progress indicator disappears or a timeout).
+5. **Verify through the API:** `ObjectMaskUtils.hasObjectMask(sequence)` must become true, and a fresh
+   snapshot must show the clip's components changed. If not: undo, stop, report "do this one manually".
+6. Report each clip as automated / failed / skipped in the generation report.
+
+**Speed flow:** select the clip via the API → Speed/Duration shortcut (Cmd-R) → read the dialog with
+on-device text recognition → type the value → confirm → verify with `getSpeed()`.
+
+**Learning:** during a Learning Session the Bridge logs (with screen-recording + accessibility consent)
+clicks inside the Program Monitor and the active tool, joined with the panel's selected clip and playhead
+at that moment. This fills the API gap "which clip got the Object Mask, and on what", and lets the
+Blueprint mark mask slots. Logged only while a session is recording; local files only.
+
+**Safety rules:** never act on the reference sequence (assert sequence id before every step); stop on any
+unexpected dialog or unrecognised screen; the user is told to keep hands off while it runs and can abort
+with Esc; every step is a normal Premiere edit and can be undone.
+
+**Acceptance:** on a 2-song test, Object Masks are applied to the right clips on the performer, verified via
+`hasObjectMask`; deliberately moved/resized panels still work; failures are reported, never silent.
 
 ## Risk register
 
@@ -50,6 +98,7 @@
 | R12 | Speed changes not reproducible (no setter) | Certain | Low | Reported per clip |
 | R13 | iOS background suspension interrupts transfers | High | Low | Resumable chunked protocol, persisted queue |
 | R14 | Premiere API changes between versions | Medium | Medium | Capability probe at session start; pinned `@adobe/premierepro` types; guarded calls |
+| R15 | UI assist breaks after Premiere UI updates or misses the subject | Medium | Medium | Locate targets by text/icons, not coordinates; verify every step via the API; stop and report instead of guessing; optional Claude computer-use fallback |
 
 ## Testing strategy
 

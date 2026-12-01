@@ -12,6 +12,10 @@ _Living document, updated at every milestone. Read this first when continuing on
 5. **Apple apps:** `brew install xcodegen && cd apple && xcodegen && open StyleCut.xcodeproj`. Code exists
    for both apps but has never been compiled — fix compile errors first (`apple/README.md`), then test the
    AirPods routing on a real iPhone (risk R1), then pairing + transfer + resume.
+6. **UI assist (new, phase 16 in `docs/PLAN.md`):** reproduce Object Masks (and speed changes) that the API
+   cannot, by reading Premiere's screen locally (Apple Vision text recognition + `CGEvent` clicks) and
+   verifying each step through the API. Claude computer use is an opt-in fallback and the tool to develop
+   and test it in the laptop session. Not started.
 
 ## Where things stand
 
@@ -47,6 +51,8 @@ Source: `@adobe/premierepro@27.0.0` type declarations + Adobe UXP docs. Details:
   `lockedAccess` + `executeTransaction`.
 
 ## Deliberately not built yet
+
+- UI assist for Object Mask / speed (phase 16, `docs/PLAN.md`).
 
 - Optional macOS screen capture during Learning Sessions (spec 9.8, supplementary): design in `docs/CAPABILITIES.md` §6.
 - Background transfer continuation on iOS (`BGProcessingTask`); transfers resume when the app is foregrounded.
