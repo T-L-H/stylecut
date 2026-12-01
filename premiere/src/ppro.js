@@ -1,0 +1,114 @@
+// Thin, verified wrapper over require("premierepro") (types: @adobe/premierepro 27.0.0).
+// Every call used here exists in those declarations; see docs/CAPABILITIES.md.
+const ppro = require("premierepro");
+
+async function project() {
+  const p = await ppro.Project.getActiveProject();
+  if (!p) throw new Error("No active Premiere project.");
+  return p;
+}
+
+// Run actions as one undoable transaction. `build` receives the CompoundAction
+// and must only call compound.addAction(...). Returns true on success.
+function transact(proj, label, build) {
+  let ok = false;
+  proj.lockedAccess(() => {
+    ok = proj.executeTransaction((compound) => { build(compound); }, label);
+  });
+  if (!ok) throw new Error(`Premiere rejected transaction: ${label}`);
+  return ok;
+}
+
+// Same, but actions are created inside lockedAccess (required when action
+// creation reads project state).
+function transactWith(proj, label, makeActions) {
+  let ok = false;
+  proj.lockedAccess(() => {
+    const actions = makeActions().filter(Boolean);
+    if (!actions.length) { ok = true; return; }
+    ok = proj.executeTransaction((compound) => { for (const a of actions) compound.addAction(a); }, label);
+  });
+  if (!ok) throw new Error(`Premiere rejected transaction: ${label}`);
+  return ok;
+}
+
+const secs = (s) => ppro.TickTime.createWithSeconds(s);
+const ticks = (t) => ppro.TickTime.createWithTicks(String(t));
+
+async function sequenceById(proj, guidString) {
+  return proj.getSequence(ppro.Guid.fromString(guidString));
+}
+
+async function videoTracks(seq) {
+  const n = await seq.getVideoTrackCount();
+  const out = [];
+  for (let i = 0; i < n; i++) out.push(await seq.getVideoTrack(i));
+  return out;
+}
+
+async function audioTracks(seq) {
+  const n = await seq.getAudioTrackCount();
+  const out = [];
+  for (let i = 0; i < n; i++) out.push(await seq.getAudioTrack(i));
+  return out;
+}
+
+function clipItems(track) {
+  return track.getTrackItems(ppro.Constants.TrackItemType.CLIP, false) || [];
+}
+
+function transitionItems(track) {
+  return track.getTrackItems(ppro.Constants.TrackItemType.TRANSITION, false) || [];
+}
+
+// Walk the bin tree. Returns [{item, path:[binNames]}].
+async function allProjectItems(proj) {
+  const out = [];
+  async function walk(folder, path) {
+    const items = await folder.getItems();
+    for (const it of items) {
+      if (it.type === ppro.Constants.ProjectItemType.BIN) {
+        await walk(ppro.FolderItem.cast(it), path.concat(it.name));
+      } else {
+        out.push({ item: it, path });
+      }
+    }
+  }
+  await walk(await proj.getRootItem(), []);
+  return out;
+}
+
+async function mediaPathOf(projectItem) {
+  try {
+    const clip = ppro.ClipProjectItem.cast(projectItem);
+    return clip ? await clip.getMediaFilePath() : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function findOrCreateBin(proj, parentFolder, name) {
+  const items = await parentFolder.getItems();
+  const found = items.find((i) => i.type === ppro.Constants.ProjectItemType.BIN && i.name === name);
+  if (found) return ppro.FolderItem.cast(found);
+  transact(proj, `StyleCut: create bin ${name}`, (c) => c.addAction(parentFolder.createBinAction(name, false)));
+  const again = (await parentFolder.getItems()).find((i) => i.type === ppro.Constants.ProjectItemType.BIN && i.name === name);
+  if (!again) throw new Error(`Could not create bin ${name}`);
+  return ppro.FolderItem.cast(again);
+}
+
+// StyleCut values stored on the project or a sequence (persist with the .prproj).
+async function getProp(owner, name) {
+  const props = await ppro.Properties.getProperties(owner);
+  return props.hasValue(name) ? props.getValue(name) : null;
+}
+async function setProps(proj, owner, values) {
+  const props = await ppro.Properties.getProperties(owner);
+  transactWith(proj, "StyleCut: tag", () =>
+    Object.entries(values).map(([k, v]) => props.createSetValueAction(k, v, ppro.Constants.PropertyType.PERSISTENT)));
+}
+
+module.exports = {
+  ppro, project, transact, transactWith, secs, ticks, sequenceById, videoTracks, audioTracks, clipItems,
+  transitionItems, allProjectItems, mediaPathOf, findOrCreateBin, getProp, setProps,
+};

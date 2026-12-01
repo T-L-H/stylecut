@@ -1,0 +1,254 @@
+// Execute a GenerationPlan (backend/stylecut/plan.py) as a NEW, fully editable sequence.
+//
+// Strategy: clone the reference sequence (same settings, tracks and names), empty the
+// clone, then place every clip with overwrite edits, trim to the planned source range,
+// rebuild effect stacks and keyframes, and add transitions. The reference sequence is
+// never passed to any create*Action except createCloneAction (which creates a copy).
+//
+// Known API limits (reported, never hidden): speed cannot be set, masks cannot be
+// written, transition settings cannot be copied, audio effects can only be created by
+// display name.
+const P = require("./ppro");
+const { ppro } = P;
+const { loadItemMap } = require("./importer");
+const { safe, TICKS_PER_SECOND } = require("./util");
+
+const EPS = 0.5 / 120; // half a frame at 120 fps, in seconds
+
+class Report {
+  constructor(plan) {
+    this.plan = plan;
+    this.placed = 0;
+    this.failed = [];
+    this.unsupported = [];
+    this.warnings = [...(plan.warnings || [])];
+  }
+  fail(slot, why) { this.failed.push({ slotId: slot.slotId, name: slot.name, error: why }); }
+  unsup(slot, what, why) { this.unsupported.push({ slotId: slot.slotId, property: what, reason: why }); }
+  toJSON() {
+    return { placed: this.placed, failed: this.failed, unsupported: this.unsupported, warnings: this.warnings,
+             status: this.failed.length === 0 ? (this.unsupported.length ? "partial" : "succeeded") : this.placed ? "partial" : "failed" };
+  }
+}
+
+async function cloneReference(proj, ref, name) {
+  const before = new Set((await proj.getSequences()).map((s) => s.guid.toString()));
+  P.transact(proj, "StyleCut: clone reference", (c) => c.addAction(ref.createCloneAction()));
+  const created = (await proj.getSequences()).filter((s) => !before.has(s.guid.toString()));
+  if (created.length !== 1) throw new Error(`Expected one cloned sequence, found ${created.length}`);
+  const seq = created[0];
+  const item = await seq.getProjectItem();
+  P.transact(proj, "StyleCut: name sequence", (c) => c.addAction(item.createSetNameAction(name)));
+  return seq;
+}
+
+async function emptySequence(proj, seq) {
+  const editor = ppro.SequenceEditor.getEditor(seq);
+  const all = [];
+  for (const t of [...(await P.videoTracks(seq)), ...(await P.audioTracks(seq))]) all.push(...P.clipItems(t));
+  if (!all.length) return;
+  let selection = null;
+  ppro.TrackItemSelection.createEmptySelection((s) => { selection = s; });
+  for (const it of all) selection.addItem(it, true);
+  P.transact(proj, "StyleCut: clear clone", (c) => c.addAction(editor.createRemoveItemsAction(selection, false, ppro.Constants.MediaType.ANY)));
+}
+
+async function setAspect(proj, seq, aspect, report) {
+  if (!aspect) return;
+  const frame = await seq.getFrameSize();
+  const want = aspect.width / aspect.height;
+  if (Math.abs(frame.width / frame.height - want) < 1e-3) return;
+  const long = Math.max(frame.width, frame.height);
+  const rect = new ppro.RectF();
+  if (want >= 1) { rect.width = long; rect.height = Math.round(long / want / 2) * 2; }
+  else { rect.height = long; rect.width = Math.round(long * want / 2) * 2; }
+  const settings = await seq.getSettings();
+  await settings.setVideoFrameRect(rect);
+  P.transact(proj, "StyleCut: aspect ratio", (c) => c.addAction(seq.createSetSettingsAction(settings)));
+  report.warnings.push(`Frame changed to ${rect.width}x${rect.height}; transforms were copied from the reference frame and need review.`);
+}
+
+async function findItem(track, startSec) {
+  for (const it of P.clipItems(track)) {
+    const st = await it.getStartTime();
+    if (Math.abs(st.seconds - startSec) < EPS * 4) return it;
+  }
+  return null;
+}
+
+function toValue(v) {
+  if (Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === "number")) return new ppro.PointF(v[0], v[1]);
+  if (v && typeof v === "object" && "r" in v) return new ppro.Color(v.r, v.g, v.b, v.a);
+  return v;
+}
+
+function keyframeTime(kfTicks, pl, item) {
+  // Keyframe times are mapped relative to the clip, scaled by the slot's timeScale.
+  // Whether Premiere reports them in sequence or media time is resolved per clip:
+  // values inside the reference clip's sequence range are treated as sequence time.
+  const t = Number(kfTicks) / TICKS_PER_SECOND;
+  const scale = pl.timeScale || 1;
+  if (pl.refStartSec != null && t >= pl.refStartSec - EPS && t <= pl.refEndSec + EPS) {
+    return P.secs(pl.startSec + (t - pl.refStartSec) * scale);
+  }
+  const refIn = pl.refSourceInSec || 0;
+  return P.secs(pl.sourceInSec + (t - refIn) * scale);
+}
+
+async function applyParams(proj, comp, saved, pl, slotReport, label) {
+  const n = await safe(() => comp.getParamCount(), 0);
+  for (const sp of saved.params || []) {
+    if (sp.index >= n) { slotReport.unsup(pl, `${label}.${sp.displayName || sp.index}`, "parameter missing on target"); continue; }
+    if (sp.readable === false) { slotReport.unsup(pl, `${label}.${sp.displayName || sp.index}`, "value was not readable on the reference"); continue; }
+    const param = comp.getParam(sp.index);
+    try {
+      if (sp.keyframes && sp.keyframes.length) {
+        P.transactWith(proj, "StyleCut: keyframes", () => {
+          const acts = [param.createSetTimeVaryingAction(true)];
+          for (const kf of sp.keyframes) {
+            const k = param.createKeyframe(toValue(kf.value));
+            k.position = keyframeTime(kf.ticks, pl);
+            acts.push(param.createAddKeyframeAction(k));
+          }
+          return acts;
+        });
+        for (const kf of sp.keyframes) {
+          if (kf.interpolation == null) continue;
+          P.transactWith(proj, "StyleCut: interpolation", () => [
+            param.createSetInterpolationAtKeyframeAction(keyframeTime(kf.ticks, pl), kf.interpolation, false)]);
+        }
+      } else if (sp.value !== null && sp.value !== undefined) {
+        P.transactWith(proj, "StyleCut: param", () => [param.createSetValueAction(param.createKeyframe(toValue(sp.value)), true)]);
+      }
+    } catch (e) {
+      slotReport.unsup(pl, `${label}.${sp.displayName || sp.index}`, e.message);
+    }
+  }
+}
+
+async function rebuildComponents(proj, item, pl, kind, report) {
+  const chain = await item.getComponentChain();
+  const present = () => {
+    const n = chain.getComponentCount();
+    const arr = [];
+    for (let i = 0; i < n; i++) arr.push(chain.getComponentAtIndex(i));
+    return arr;
+  };
+  const used = new Set();
+  for (const saved of pl.components || []) {
+    let comps = present();
+    let target = null;
+    for (const c of comps) {
+      if (used.has(c)) continue;
+      if ((await safe(() => c.getMatchName(), "")) === saved.matchName) { target = c; break; }
+    }
+    if (!target) {
+      try {
+        const comp = kind === "video"
+          ? await ppro.VideoFilterFactory.createComponent(saved.matchName)
+          : await ppro.AudioFilterFactory.createComponentByDisplayName(saved.displayName, item);
+        P.transactWith(proj, "StyleCut: add effect", () => [chain.createAppendComponentAction(comp)]);
+        comps = present();
+        target = comps[comps.length - 1];
+      } catch (e) {
+        report.unsup(pl, saved.displayName || saved.matchName, `effect could not be created: ${e.message}`);
+        continue;
+      }
+    }
+    used.add(target);
+    await applyParams(proj, target, saved, pl, report, saved.displayName || saved.matchName);
+  }
+}
+
+async function placeOne(proj, seq, pl, items, report, opts) {
+  const pid = pl.assetId ? items.byAsset[pl.assetId] : pl.reuseProjectItemId;
+  const projectItem = pid ? items.byId.get(pid) : null;
+  if (!projectItem) return report.fail(pl, pl.assetId ? "asset not imported into this project" : "no media for slot");
+  const clipItem = ppro.ClipProjectItem.cast(projectItem);
+  const dur = pl.endSec - pl.startSec;
+  const editor = ppro.SequenceEditor.getEditor(seq);
+  const vIdx = pl.trackKind === "video" ? pl.trackIndex : 0;
+  const aIdx = pl.trackKind === "audio" ? pl.trackIndex : opts.cameraAudioTrack;
+  // 1. source range on the project item, 2. overwrite at the planned time, 3. clear the item's in/out
+  P.transactWith(proj, "StyleCut: place clip", () => [
+    clipItem.createSetInOutPointsAction(P.secs(pl.sourceInSec), P.secs(pl.sourceInSec + dur)),
+    editor.createOverwriteItemAction(projectItem, P.secs(pl.startSec), vIdx, aIdx),
+  ]);
+  P.transactWith(proj, "StyleCut: reset source in/out", () => [clipItem.createClearInOutPointsAction()]);
+  const track = pl.trackKind === "video" ? await seq.getVideoTrack(pl.trackIndex) : await seq.getAudioTrack(pl.trackIndex);
+  const item = await findItem(track, pl.startSec);
+  if (!item) return report.fail(pl, "clip placed but not found on the track");
+  const end = await item.getEndTime();
+  const acts = [];
+  if (Math.abs(end.seconds - pl.endSec) > EPS) acts.push(item.createSetEndAction(P.secs(pl.endSec)));
+  if (pl.disabled) acts.push(item.createSetDisabledAction(true));
+  if (acts.length) P.transactWith(proj, "StyleCut: trim", () => acts);
+  if (pl.speed != null && Math.abs(pl.speed - 1) > 1e-6) report.unsup(pl, "speed", `reference speed ${pl.speed} cannot be set through the API`);
+  await rebuildComponents(proj, item, pl, pl.trackKind, report);
+  report.placed += 1;
+  return item;
+}
+
+async function addTransitions(proj, seq, plan, report) {
+  for (const t of plan.transitions || []) {
+    if (t.trackKind !== "video") { report.unsup({ slotId: "transition" }, "audio transition", "no audio transition API"); continue; }
+    if (!t.matchName) { report.unsup({ slotId: "transition" }, t.name || "transition", "transition type unknown"); continue; }
+    const track = await seq.getVideoTrack(t.trackIndex);
+    let target = null, atStart = true;
+    for (const it of P.clipItems(track)) {
+      const s = (await it.getStartTime()).seconds, e = (await it.getEndTime()).seconds;
+      if (Math.abs(s - t.atSec) < 0.05) { target = it; atStart = true; break; }
+      if (Math.abs(e - (t.atSec + t.durationSec)) < 0.05 || Math.abs(e - t.atSec) < 0.05) { target = it; atStart = false; }
+    }
+    if (!target) { report.warnings.push(`No clip at ${t.atSec.toFixed(2)}s for transition ${t.name || t.matchName}.`); continue; }
+    try {
+      const tr = ppro.TransitionFactory.createVideoTransition(t.matchName);
+      const opts = new ppro.AddTransitionOptions().setApplyToStart(atStart).setDuration(P.secs(t.durationSec));
+      P.transactWith(proj, "StyleCut: transition", () => [target.createAddVideoTransitionAction(tr, opts)]);
+    } catch (e) {
+      report.unsup({ slotId: "transition" }, t.name || t.matchName, e.message);
+    }
+  }
+}
+
+async function generate(productionDir, plan, blueprint, { onProgress, signal } = {}) {
+  const proj = await P.project();
+  const ref = await P.sequenceById(proj, blueprint.referenceSequenceId);
+  if (!ref) throw new Error("Reference sequence not found in this project.");
+  const report = new Report(plan);
+  const seq = await cloneReference(proj, ref, plan.sequenceName);
+  if (seq.guid.toString() === ref.guid.toString()) throw new Error("Refusing to edit the reference sequence.");
+  await emptySequence(proj, seq);
+  await setAspect(proj, seq, plan.aspectRatio, report);
+
+  const state = await loadItemMap(productionDir, proj.guid.toString());
+  const all = await P.allProjectItems(proj);
+  const items = { byAsset: state.map, byId: new Map(all.map((e) => [e.item.getId(), e.item])) };
+  // Camera (take) audio goes to one extra, muted track so it never mixes with the song.
+  const cameraAudioTrack = await seq.getAudioTrackCount();
+  const total = plan.placements.length;
+  for (let i = 0; i < total; i++) {
+    if (signal && signal.aborted) { report.warnings.push("Generation cancelled; sequence left partially built."); break; }
+    const pl = plan.placements[i];
+    try {
+      await placeOne(proj, seq, pl, items, report, { cameraAudioTrack });
+    } catch (e) {
+      report.fail(pl, e.message);
+    }
+    if (onProgress) onProgress((i + 1) / (total + 1));
+  }
+  if ((await seq.getAudioTrackCount()) > cameraAudioTrack) {
+    const t = await seq.getAudioTrack(cameraAudioTrack);
+    await safe(() => t.setMute(true));
+    report.warnings.push("Camera audio from takes was placed on the last audio track (muted). Delete it if unwanted.");
+  }
+  await addTransitions(proj, seq, plan, report);
+  await P.setProps(proj, seq, {
+    "stylecut.role": "generated", "stylecut.planId": plan.planId,
+    "stylecut.referenceSequenceId": blueprint.referenceSequenceId,
+  });
+  if (onProgress) onProgress(1);
+  return { sequenceId: seq.guid.toString(), sequenceName: plan.sequenceName, ...report.toJSON() };
+}
+
+module.exports = { generate, keyframeTime, toValue, Report };

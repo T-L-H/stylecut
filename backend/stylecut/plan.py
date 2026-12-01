@@ -100,6 +100,8 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             "reuseProjectItemId": e.get("reuseProjectItemId"),
             "startSec": round(seq_s, 6), "endSec": round(seq_e, 6), "sourceInSec": round(src_in, 6),
             "speed": slot.get("speed"), "disabled": slot.get("disabled"),
+            "refStartSec": start_anchor["absSec"], "refEndSec": end_anchor["absSec"],
+            "refSourceInSec": slot.get("sourceInSec"),
             "components": slot.get("components") or [],
             "timeScale": round((seq_e - seq_s) / ref_len, 6) if ref_len > 0 else 1.0,
             "mappingMethod": m1 if m1 == m2 else f"{m1}/{m2}",

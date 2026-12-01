@@ -1,0 +1,515 @@
+// StyleCut panel UI. Plain DOM; every button calls a real module or backend job.
+const storage = require("./src/storage");
+const P = require("./src/ppro");
+const { Backend } = require("./src/backend");
+const { LearningSession } = require("./src/learning");
+const importer = require("./src/importer");
+const { takeSnapshot } = require("./src/snapshot");
+const { generate } = require("./src/generator");
+const { probe } = require("./src/capabilities");
+const { uuid } = require("./src/util");
+
+const S = {
+  view: "production", settings: {}, prod: null, dir: null, backend: null, session: null,
+  analysis: null, reference: null, blueprint: null, profile: null, techniques: [], plans: [],
+  music: {}, busy: null, progress: 0, historyFilter: "all", mappingSong: null, caps: null,
+};
+
+const SECTIONS = [
+  ["production", "Production"], ["import", "Import"], ["media", "Media"], ["reference", "Reference"],
+  ["learning", "Learning"], ["history", "History"], ["analyze", "Analyze"], ["profile", "Style"],
+  ["techniques", "Techniques"], ["mapping", "Mapping"], ["sync", "Sync"], ["music", "Music"],
+  ["generate", "Replicate"], ["generated", "Generated"], ["diagnostics", "Diagnostics"],
+];
+
+// ---------------------------------------------------------------- helpers
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const pill = (c) => `<span class="pill ${esc(c)}">${esc(String(c).replace("_", " "))}</span>`;
+const fmt = (s) => (s == null ? "–" : `${Math.floor(s / 60)}:${(s % 60).toFixed(2).padStart(5, "0")}`);
+const $ = (sel) => document.querySelector(sel);
+
+function toast(msg, isError = false) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.className = isError ? "error" : "";
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.add("hidden"), isError ? 9000 : 4000);
+}
+
+async function task(label, fn) {
+  if (S.busy) return toast(`Busy: ${S.busy}`);
+  S.busy = label; S.progress = 0; render();
+  try { return await fn((p) => { S.progress = p; renderProgress(); }); }
+  catch (e) { console.error(e); toast(`${label} failed: ${e.message}`, true); }
+  finally { S.busy = null; render(); }
+}
+
+function renderProgress() {
+  const bar = document.querySelector(".progress > div");
+  if (bar) bar.style.width = `${Math.round(S.progress * 100)}%`;
+}
+
+const songName = (id) => (S.prod && (S.prod.songs.find((s) => s.songId === id) || {}).name) || "?";
+const angleName = (id) => (S.prod && (S.prod.angles.find((a) => a.angleId === id) || {}).name) || "?";
+const meta = (...p) => storage.join(S.dir, "Metadata", ...p);
+
+async function backend() {
+  if (!S.backend) {
+    const root = S.settings.root || deriveRoot(S.dir);
+    S.backend = new Backend(root);
+    await S.backend.connect();
+  }
+  return S.backend;
+}
+function deriveRoot(dir) {
+  const i = dir ? dir.indexOf("/Productions/") : -1;
+  return i > 0 ? dir.slice(0, i) : dir;
+}
+
+// ---------------------------------------------------------------- data loading
+async function loadProduction(dir) {
+  S.dir = dir;
+  S.prod = await importer.loadProduction(dir);
+  S.settings = await storage.saveSettings({ productionDir: dir });
+  S.music = {};
+  for (const s of S.prod.songs) {
+    const p = meta("MusicAnalysis", `${s.songId}.json`);
+    if (await storage.exists(p)) S.music[s.songId] = await storage.readJson(p);
+  }
+  const tp = meta("Techniques.json");
+  S.techniques = (await storage.exists(tp)) ? (await storage.readJson(tp)).techniques : [];
+  const rp = meta("Reference.json");
+  S.reference = (await storage.exists(rp)) ? await storage.readJson(rp) : null;
+  if (S.reference && S.reference.blueprintPath && (await storage.exists(S.reference.blueprintPath))) {
+    S.blueprint = await storage.readJson(S.reference.blueprintPath);
+    if (S.reference.profilePath) S.profile = await storage.readJson(S.reference.profilePath);
+  }
+  if (S.reference && S.reference.sessionId) {
+    const ap = meta("LearningSessions", S.reference.sessionId, "analysis.json");
+    S.analysis = (await storage.exists(ap)) ? await storage.readJson(ap) : null;
+  }
+}
+
+async function saveReference(patch) {
+  S.reference = { ...(S.reference || {}), ...patch };
+  await storage.writeJson(meta("Reference.json"), S.reference);
+}
+
+// ---------------------------------------------------------------- views
+const views = {};
+
+views.production = () => {
+  if (!S.prod) return `<div class="empty">Open a production folder created by StyleCut Bridge.<br><br>
+    <button class="primary" data-action="open">Open Production…</button></div>`;
+  const head = S.prod.angles.map((a) => `<th>${esc(a.name)}</th>`).join("");
+  const rows = S.prod.songs.map((s) => `<tr><td>${esc(s.name)}</td>${S.prod.angles.map((a) => {
+    const takes = S.prod.takes.filter((t) => t.songId === s.songId && t.angleId === a.angleId && t.status !== "rejected");
+    const pref = takes.some((t) => t.status === "preferred");
+    return `<td>${takes.length ? `${takes.length} take${takes.length > 1 ? "s" : ""}${pref ? " ★" : ""}` : '<span class="muted">—</span>'}</td>`;
+  }).join("")}</tr>`).join("");
+  const shared = S.prod.assets.filter((x) => x.kind === "shared").length;
+  return `<div class="card"><div class="row"><b class="grow">${esc(S.prod.production.name)}</b>
+      <button data-action="open">Change…</button><button data-action="reload">Reload</button></div>
+    <div class="muted">${S.prod.songs.length} songs · ${S.prod.angles.length} angles · ${S.prod.takes.length} takes · ${shared} shared assets</div></div>
+    <h3>Recording matrix</h3><div class="card"><table><tr><th>Song</th>${head}</tr>${rows}</table></div>`;
+};
+
+views.import = () => `<div class="card"><p>Imports every verified file into bins
+  <b>StyleCut / ${esc(S.prod ? S.prod.production.name : "…")}</b>. Files already in the project are not imported again.</p>
+  <div class="row"><button class="primary" data-action="import" ${S.prod ? "" : "disabled"}>Import Production</button>
+  <button data-action="relink" ${S.prod ? "" : "disabled"}>Relink Moved Files</button></div></div>
+  ${S.lastImport ? `<div class="card"><b>Last import</b><br>Imported ${S.lastImport.imported.length}, already present ${S.lastImport.skipped.length},
+  missing ${S.lastImport.missing.length}, errors ${S.lastImport.errors.length}
+  ${[...S.lastImport.missing, ...S.lastImport.errors].map((m) => `<div class="warn">${esc(m.file)}: ${esc(m.reason || m.error)}</div>`).join("")}</div>` : ""}`;
+
+views.media = () => {
+  if (!S.prod) return `<div class="empty">No production loaded.</div>`;
+  const byKind = (k) => S.prod.assets.filter((a) => a.kind === k);
+  const row = (a) => `<tr><td>${esc(a.originalFilename)}</td><td>${esc(a.category || "")}</td>
+    <td>${a.video ? `${a.video.width}×${a.video.height} @ ${a.video.frameRate}` : ""}</td>
+    <td class="${a.transferState === "verified" ? "ok" : "warn"}">${esc(a.transferState)}</td></tr>`;
+  return `<h3>Shared footage</h3><div class="card"><table>${byKind("shared").map((a) => row(a) +
+      `<tr><td colspan="4" class="src">Assigned to: ${(a.sharedSongIds || []).map(songName).join(", ") || "all songs"}</td></tr>`).join("") || '<tr><td class="muted">None</td></tr>'}</table></div>
+    <h3>Performance takes</h3><div class="card"><table>${S.prod.takes.map((t) => {
+      const a = S.prod.assets.find((x) => x.assetId === t.assetId) || { originalFilename: "(no file)", transferState: "on_device" };
+      return `<tr><td>${esc(songName(t.songId))} / ${esc(angleName(t.angleId))} #${t.takeNumber}</td><td>${esc(t.status)}</td><td colspan="2">${row(a).replace(/^<tr>|<\/tr>$/g, "")}</td></tr>`;
+    }).join("")}</table></div>
+    <h3>Song audio</h3><div class="card"><table>${byKind("song_audio").map(row).join("")}</table></div>`;
+};
+
+views.reference = () => {
+  if (!S.prod) return `<div class="empty">No production loaded.</div>`;
+  const r = S.reference;
+  return `<div class="card"><p>The reference sequence is your hand-made master edit. StyleCut only reads it; it is never modified.</p>
+    <div class="row"><span>Song</span><select id="ref-song" class="grow">${S.prod.songs.map((s) =>
+      `<option value="${s.songId}" ${r && r.songId === s.songId ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></div>
+    <div class="row"><button class="primary" data-action="set-reference">Use Active Sequence as Reference</button></div>
+    ${r ? `<div class="muted">Current: <b>${esc(r.sequenceName)}</b> for ${esc(songName(r.songId))}</div>` : ""}</div>`;
+};
+
+views.learning = () => {
+  const sess = S.session && S.session.session;
+  const status = sess ? sess.sessionStatus : "none";
+  const can = Boolean(S.reference);
+  return `<div class="card">
+    ${!can ? `<div class="warn">Choose a reference sequence first.</div>` : ""}
+    <div class="row"><b class="grow">Learning Session</b><span>${status === "recording" ? '<span class="rec">● Recording</span>' : esc(status)}</span></div>
+    ${sess ? `<div class="muted">Started ${esc(sess.startedAt)} · ${sess.snapshotCount || 0} snapshots</div>` : ""}
+    <div class="row" style="margin-top:8px">
+      <button class="primary" data-action="ls-start" ${can && (!sess || status === "stopped") ? "" : "disabled"}>Start</button>
+      <button data-action="ls-pause" ${status === "recording" ? "" : "disabled"}>Pause</button>
+      <button data-action="ls-resume" ${["paused", "interrupted"].includes(status) ? "" : "disabled"}>Resume</button>
+      <button class="danger" data-action="ls-stop" ${sess && status !== "stopped" ? "" : "disabled"}>Stop</button></div>
+    <div class="row"><input id="bm-note" class="grow" placeholder="Bookmark note (what makes this work?)">
+      <select id="bm-cat"><option value="technique">technique</option><option value="effect_combination">effect combo</option>
+      <option value="masking">masking</option><option value="visual_treatment">visual</option><option value="creative_decision">decision</option></select>
+      <button data-action="ls-bookmark" ${sess && status !== "stopped" ? "" : "disabled"}>Bookmark</button></div></div>
+    <div class="card src">Recorded: Premiere listener events (project dirty, selection, track changes, effect drops, imports) and
+      snapshots of the reference sequence every ${S.session ? S.session.intervalSec : 30}s and after edits. Not observable through
+      Premiere's API: undo/redo, which tool was used, mask shapes and brush strokes, other extensions' internals.
+      ${sess && sess.listenerErrors ? `<div class="warn">${sess.listenerErrors.map(esc).join("<br>")}</div>` : ""}</div>`;
+};
+
+views.history = () => {
+  if (!S.analysis) return `<div class="empty">Stop the Learning Session and run Analyze to build the editing history.</div>`;
+  const f = S.historyFilter;
+  const items = S.analysis.history.filter((h) => f === "all" ? true
+    : f === "retained" ? h.retainedInFinal === true : f === "abandoned" ? h.retainedInFinal === false
+    : f === "observed" ? h.observationSource === "premiere_event" : f === "inferred" ? h.observationSource === "snapshot_diff"
+    : f === "bookmarks" ? h.eventType === "bookmark" : true);
+  const label = { premiere_event: "observed (Premiere event)", snapshot_diff: "inferred (snapshot diff)", manual_annotation: "your bookmark", visual_capture: "visual" };
+  return `<div class="row"><select id="hist-filter">${["all", "retained", "abandoned", "inferred", "observed", "bookmarks"].map((x) =>
+    `<option ${x === f ? "selected" : ""}>${x}</option>`).join("")}</select><span class="muted">${items.length} entries</span></div>
+    <div class="card"><table>${items.slice(-400).map((h) => `<tr><td class="muted">${esc(h.timestamp.slice(11, 19))}</td>
+      <td>${esc(h.eventType.replace(/^diff\.|^premiere\./, ""))}${h.effectKey ? ` <b>${esc(h.effectKey[0])}</b>` : ""}${h.paramName ? ` · ${esc(h.paramName)}` : ""}
+      ${h.detail ? `<div class="src">${esc(h.detail)}</div>` : ""}<div class="src">${esc(label[h.observationSource] || h.observationSource)}</div></td>
+      <td>${h.retainedInFinal === true ? '<span class="ok">kept</span>' : h.retainedInFinal === false ? '<span class="warn">not in final</span>' : ""}</td>
+      <td>${pill(h.confidence)}</td></tr>`).join("")}</table></div>
+    <h3>Experiments</h3><div class="card"><table>${S.analysis.experiments.map((e) => `<tr><td>${esc(e.subject)}
+      <div class="src">${esc(e.startedAt.slice(11, 19))}–${esc(e.endedAt.slice(11, 19))} · ${e.operations.length} ops</div></td>
+      <td>${esc(e.experimentStatus.replace("_", " "))}</td><td>${pill(e.confidence)}</td></tr>`).join("") || '<tr><td class="muted">None detected</td></tr>'}</table></div>`;
+};
+
+views.analyze = () => `<div class="card"><p>Analysis combines the final reference sequence (what survived) with the
+  Learning Session (how you got there). Abandoned experiments are never reproduced.</p>
+  <div class="row"><button class="primary" data-action="analyze" ${S.reference ? "" : "disabled"}>Analyze Reference</button></div>
+  ${S.busy === "Analyze" ? `<div class="progress"><div style="width:${S.progress * 100}%"></div></div>` : ""}</div>
+  ${S.blueprint ? `<div class="card"><b>Editing Blueprint v${S.blueprint.version}</b> · ${S.blueprint.slots.length} clips ·
+    ${S.blueprint.transitions.length} transitions
+    ${(S.blueprint.warnings || []).map((w) => `<div class="warn">${esc(w)}</div>`).join("")}
+    ${(S.blueprint.unsupported || []).slice(0, 30).map((u) => `<div class="bad">Unsupported: ${esc(u.property)} — ${esc(u.reason)}</div>`).join("")}</div>` : ""}
+  ${S.analysis ? `<div class="card"><b>Learning Session</b> · ${JSON.stringify(S.analysis.summary.experiments)}
+    ${S.analysis.warnings.map((w) => `<div class="warn">${esc(w)}</div>`).join("")}</div>` : ""}`;
+
+views.profile = () => {
+  if (!S.profile) return `<div class="empty">Analyze the reference to build a Style Profile.</div>`;
+  const m = S.profile.metrics;
+  const rows = [["Average shot", fmt(m.averageShotSec)], ["Median shot", fmt(m.medianShotSec)], ["Cuts / minute", m.cutsPerMinute],
+    ["Cuts on the beat", m.cutsOnBeatShare != null ? `${Math.round(m.cutsOnBeatShare * 100)}%` : "–"],
+    ["Rapid cuts (<1s)", m.rapidCutShare], ["Long shots (>6s)", m.longShotShare],
+    ["Performance : B-roll", m.performanceToBrollRatio], ["Transitions", m.transitionCount], ["Speed changes", m.speedChanges]];
+  return `<div class="card"><table>${rows.map(([k, v]) => `<tr><td class="muted">${k}</td><td>${esc(v)}</td></tr>`).join("")}</table></div>
+    <h3>Angles</h3><div class="card">${Object.entries(m.angleDistribution || {}).map(([a, n]) => `${esc(angleName(a))}: ${n}`).join(" · ")}</div>
+    <h3>Shot length by section</h3><div class="card">${Object.entries(m.meanShotSecBySection || {}).map(([k, v]) => `${esc(k)} ${v.toFixed(2)}s`).join(" · ")}</div>
+    <div class="card src">${S.profile.caveats.map(esc).join("<br>")}</div>`;
+};
+
+views.techniques = () => {
+  if (!S.techniques.length) return `<div class="empty">No techniques yet. Analyze a reference sequence with effects.</div>`;
+  return S.techniques.map((t) => `<div class="card"><div class="row"><input class="grow" data-tech-name="${t.techniqueId}" value="${esc(t.name)}">
+    ${t.userApproved ? '<span class="ok">approved</span>' : t.rejected ? '<span class="bad">rejected</span>' : '<span class="muted">pending</span>'}</div>
+    <div class="muted">${esc(t.reproducibilityStatus.replace(/_/g, " "))} · used on ${t.usedOnClipRefs.length} clip(s)${t.establishedByFinal ? " · in final edit" : " · not in final edit"}</div>
+    ${t.unsupportedProperties.length ? `<div class="warn">Not reproducible: ${t.unsupportedProperties.map(esc).join(", ")}</div>` : ""}
+    <div class="row" style="margin-top:6px"><button data-action="tech-approve" data-id="${t.techniqueId}">Approve</button>
+    <button data-action="tech-reject" data-id="${t.techniqueId}">Reject</button><button data-action="tech-fav" data-id="${t.techniqueId}">${t.favorite ? "★" : "☆"}</button>
+    <button data-action="tech-rename" data-id="${t.techniqueId}">Save name</button></div></div>`).join("");
+};
+
+views.mapping = () => {
+  if (!S.blueprint) return `<div class="empty">Analyze the reference first.</div>`;
+  const targets = S.prod.songs.filter((s) => s.songId !== S.blueprint.referenceSongId);
+  const cur = S.mappingSong || (targets[0] && targets[0].songId);
+  const plan = S.plans.find((p) => p.songId === cur && p.plan);
+  return `<div class="row"><select id="map-song" class="grow">${targets.map((s) => `<option value="${s.songId}" ${s.songId === cur ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select>
+    <button data-action="plan-one">Map Footage</button></div>
+    ${plan ? `<div class="card"><table>${plan.plan.mapping.entries.map((e) => {
+      const slot = S.blueprint.slots.find((x) => x.slotId === e.slotId) || {};
+      const takes = slot.role === "performance" ? S.prod.takes.filter((t) => t.songId === cur && t.angleId === slot.angleId && t.status !== "rejected") : [];
+      return `<tr><td>${esc(slot.name || e.slotId)}<div class="src">${esc(slot.role)}${slot.angleId ? " · " + esc(angleName(slot.angleId)) : ""}</div></td>
+        <td>${e.status === "missing" ? `<span class="bad">missing</span>` : esc(e.status)}<div class="src">${esc(e.reason)}</div>
+        ${takes.length > 1 ? `<select data-override="${e.slotId}">${takes.map((t) => `<option value="${t.takeId}" ${t.takeId === e.takeId ? "selected" : ""}>take ${t.takeNumber}${t.status === "preferred" ? " ★" : ""}</option>`).join("")}</select>` : ""}
+        <button data-action="exclude" data-slot="${e.slotId}">Exclude</button></td><td>${pill(e.confidence)}</td></tr>`;
+    }).join("")}</table></div>` : `<div class="empty">Click Map Footage to build the mapping for this song.</div>`}`;
+};
+
+views.sync = () => {
+  if (!S.prod) return `<div class="empty">No production loaded.</div>`;
+  return `<div class="card src">Offset = song position at the first video frame. Signal analysis and device clocks are compared;
+    disagreements are never applied silently.</div>
+    <div class="row"><button data-action="sync-all">Sync All Takes</button></div>
+    <div class="card"><table>${S.prod.takes.filter((t) => t.status !== "rejected").map((t) => {
+      const s = t.sync || {};
+      const d = s.decision || {};
+      return `<tr><td>${esc(songName(t.songId))} / ${esc(angleName(t.angleId))} #${t.takeNumber}
+        ${(d.reasons || []).map((r) => `<div class="src">${esc(r)}</div>`).join("")}</td>
+        <td>${s.appliedOffsetSec != null ? `${s.appliedOffsetSec.toFixed(3)}s <span class="src">${esc(s.appliedSource)}</span>` : '<span class="warn">unsynced</span>'}</td>
+        <td>${d.confidence ? pill(d.confidence) : ""}</td>
+        <td><input data-manual="${t.takeId}" size="6" placeholder="manual s"><button data-action="sync-one" data-id="${t.takeId}">Sync</button></td></tr>`;
+    }).join("")}</table></div>`;
+};
+
+views.music = () => {
+  if (!S.prod) return `<div class="empty">No production loaded.</div>`;
+  return `<div class="row"><button data-action="music-all">Analyze All Songs</button></div>` + S.prod.songs.map((s) => {
+    const a = S.music[s.songId];
+    return `<div class="card"><div class="row"><b class="grow">${esc(s.name)}</b>
+      ${a ? `<span>${a.tempoBpm.toFixed(1)} BPM</span><span class="muted">(alt ${a.tempoCandidates.slice(1).map((c) => c.bpm.toFixed(0)).join("/")})</span>` : ""}
+      <button data-action="music-one" data-id="${s.songId}">${a ? "Re-analyze" : "Analyze"}</button></div>
+      ${a ? `<table>${a.sections.map((x, i) => `<tr><td>${fmt(x.startSec)}–${fmt(x.endSec)}</td><td>${esc(x.cluster)}</td>
+        <td><select data-section="${s.songId}:${i}">${["", "intro", "verse", "pre-chorus", "chorus", "bridge", "outro", "breakdown"].map((l) =>
+          `<option value="${l}" ${x.label === l ? "selected" : ""}>${l || "—"}</option>`).join("")}</select></td>
+        <td class="src">${x.labelSource === "user" ? "yours" : "estimate"}</td></tr>`).join("")}</table>
+        <div class="src">Downbeats: ${pill(a.downbeatConfidence)} · all values are estimates until you correct them</div>` : ""}</div>`;
+  }).join("");
+};
+
+views.generate = () => {
+  if (!S.blueprint) return `<div class="empty">Analyze a reference sequence first.</div>`;
+  const targets = S.prod.songs.filter((s) => s.songId !== S.blueprint.referenceSongId);
+  return `<div class="card"><b>Replicate Project for Different Songs</b>
+    <div class="muted">Reference: ${esc(S.blueprint.referenceSequenceName)} · Blueprint v${S.blueprint.version}</div>
+    ${targets.map((s) => `<div class="row"><input type="checkbox" data-target="${s.songId}" checked><span class="grow">${esc(s.name)}</span>
+      <span class="src">${S.music[s.songId] ? "analyzed" : "no music analysis"}</span></div>`).join("")}
+    <div class="row"><span>Aspect</span><select id="aspect"><option value="">Same as reference</option><option value="9:16">9:16</option>
+      <option value="16:9">16:9</option><option value="1:1">1:1</option><option value="4:5">4:5</option></select>
+      <label><input type="checkbox" id="fill-sections"> Fill extra sections by repeating</label></div>
+    <div class="row"><button data-action="plan-all">1. Review Plans</button>
+      <button class="primary" data-action="generate" ${S.plans.some((p) => p.plan) ? "" : "disabled"}>2. Generate Sequences</button></div>
+    ${S.busy ? `<div class="progress"><div style="width:${S.progress * 100}%"></div></div>` : ""}</div>
+    ${S.plans.map((p) => p.plan ? `<div class="card"><div class="row"><b class="grow">${esc(songName(p.songId))}</b>${pill(p.plan.confidence)}</div>
+      <div class="muted">${p.plan.placements.length} clips · mapping ${esc(JSON.stringify(p.plan.mapping.summary))}</div>
+      ${p.plan.warnings.map((w) => `<div class="warn">${esc(w)}</div>`).join("")}
+      ${p.result ? `<div class="${p.result.status === "succeeded" ? "ok" : "warn"}">Generated: ${esc(p.result.sequenceName)} (${esc(p.result.status)}),
+        ${p.result.placed} placed, ${p.result.failed.length} failed, ${p.result.unsupported.length} unsupported</div>
+        ${p.result.failed.map((f) => `<div class="bad">${esc(f.name || f.slotId)}: ${esc(f.error)}</div>`).join("")}
+        ${p.result.unsupported.slice(0, 20).map((u) => `<div class="warn">${esc(u.property)}: ${esc(u.reason)}</div>`).join("")}` : ""}</div>`
+      : `<div class="card muted">${esc(songName(p.songId))}: ${esc(p.skipped || "")}</div>`).join("")}`;
+};
+
+views.generated = () => {
+  const done = S.plans.filter((p) => p.result);
+  return done.length ? done.map((p) => `<div class="card"><b>${esc(p.result.sequenceName)}</b> · ${esc(p.result.status)}
+    <div class="muted">Editable sequence in "Generated Sequences". The reference was not modified.</div></div>`).join("")
+    : `<div class="empty">Generated sequences appear here.</div>`;
+};
+
+views.diagnostics = () => `<div class="card"><div class="row"><span>StyleCut root</span>
+    <input id="root" class="grow" value="${esc(S.settings.root || deriveRoot(S.dir) || "")}"><button data-action="save-root">Save</button></div>
+    <div class="row"><button data-action="probe">Probe Premiere Capabilities</button><button data-action="ping">Test Backend</button></div>
+    <div class="muted">Backend transport: ${esc(S.backend ? S.backend.transport : "not connected")}</div></div>
+  ${S.caps ? `<div class="card"><b>Premiere ${esc(S.caps.premiereVersion)}</b> · UXP ${esc(S.caps.uxpVersion)}
+    <pre>${esc(JSON.stringify(S.caps.api, null, 1))}</pre><pre>${esc(JSON.stringify(S.caps.events, null, 1))}</pre>
+    ${S.caps.notes.map((n) => `<div class="warn">${esc(n)}</div>`).join("")}</div>` : ""}`;
+
+// ---------------------------------------------------------------- actions
+const actions = {
+  async open() {
+    const dir = await storage.pickFolder();
+    if (!dir) return;
+    if (!(await storage.exists(storage.join(dir, "Production.json")))) return toast("That folder has no Production.json", true);
+    await task("Open", () => loadProduction(dir));
+  },
+  reload: () => task("Reload", () => loadProduction(S.dir)),
+  import: () => task("Import", async (prog) => { S.lastImport = await importer.importProduction(S.dir, { onProgress: prog }); }),
+  relink: () => task("Relink", async () => {
+    const r = await importer.relinkMissing(S.dir);
+    toast(`Relinked ${r.relinked.length}, failed ${r.failed.length}`);
+  }),
+  async "set-reference"() {
+    await task("Reference", async () => {
+      const proj = await P.project();
+      const seq = await proj.getActiveSequence();
+      if (!seq) throw new Error("Open the reference sequence in the timeline first.");
+      const songId = $("#ref-song").value;
+      await P.setProps(proj, seq, { "stylecut.role": "reference", "stylecut.songId": songId });
+      await saveReference({ sequenceId: seq.guid.toString(), sequenceName: seq.name, songId, sessionId: null,
+                            productionId: S.prod.production.productionId });
+    });
+  },
+  async "ls-start"() {
+    await task("Start session", async () => {
+      const proj = await P.project();
+      const seq = await P.sequenceById(proj, S.reference.sequenceId);
+      if (!seq) throw new Error("Reference sequence not found.");
+      S.session = new LearningSession(S.dir, S.prod.production.productionId, { onChange: () => renderIndicator() });
+      const sess = await S.session.start(seq);
+      await saveReference({ sessionId: sess.sessionId });
+    });
+  },
+  "ls-pause": () => task("Pause", () => S.session.pause()),
+  "ls-resume": () => task("Resume", () => S.session.resume()),
+  "ls-stop": () => task("Stop", async () => {
+    await S.session.stop();
+    const b = await backend();
+    await b.run("analyze_session", { productionDir: S.dir, sessionId: S.session.session.sessionId });
+    S.analysis = await storage.readJson(meta("LearningSessions", S.session.session.sessionId, "analysis.json"));
+  }),
+  "ls-bookmark": () => task("Bookmark", async () => {
+    await S.session.bookmark($("#bm-note").value, $("#bm-cat").value);
+    toast("Bookmarked");
+  }),
+  analyze: () => task("Analyze", async (prog) => {
+    const proj = await P.project();
+    const seq = await P.sequenceById(proj, S.reference.sequenceId);
+    if (!seq) throw new Error("Reference sequence not found.");
+    const assetIds = await importer.assetIdByProjectItem(S.dir);
+    const snap = await takeSnapshot([seq], { trigger: "analysis", projectGuid: proj.guid.toString(), opts: { assetIdByProjectItem: assetIds } });
+    const snapPath = meta("Sequences", `${S.reference.sequenceId}-final.json`);
+    await storage.writeJson(snapPath, snap);
+    const b = await backend();
+    if (!S.music[S.reference.songId]) {
+      const m = await b.run("analyze_music", { productionDir: S.dir, songId: S.reference.songId }, (p) => prog(p * 0.4));
+      S.music[S.reference.songId] = m.analysis;
+    }
+    const r = await b.run("analyze_reference", {
+      productionDir: S.dir, songId: S.reference.songId, sessionId: S.reference.sessionId || undefined,
+      snapshotPath: snapPath, sequenceId: S.reference.sequenceId,
+      blueprintId: S.blueprint ? S.blueprint.blueprintId : undefined, profileId: S.profile ? S.profile.profileId : undefined,
+    }, (p) => prog(0.4 + p * 0.6));
+    await saveReference({ blueprintPath: r.blueprintPath, profilePath: r.profilePath });
+    S.blueprint = await storage.readJson(r.blueprintPath);
+    S.profile = await storage.readJson(r.profilePath);
+    S.techniques = (await storage.readJson(r.techniquesPath)).techniques;
+    if (S.reference.sessionId) S.analysis = await storage.readJson(meta("LearningSessions", S.reference.sessionId, "analysis.json"));
+  }),
+  "tech-approve": (el) => updateTechnique(el.dataset.id, { userApproved: true, rejected: false }),
+  "tech-reject": (el) => updateTechnique(el.dataset.id, { userApproved: false, rejected: true }),
+  "tech-fav": (el) => updateTechnique(el.dataset.id, { favorite: !S.techniques.find((t) => t.techniqueId === el.dataset.id).favorite }),
+  "tech-rename": (el) => updateTechnique(el.dataset.id, { name: document.querySelector(`[data-tech-name="${el.dataset.id}"]`).value }),
+  "plan-one": () => planSongs([$("#map-song").value]),
+  "plan-all": () => planSongs(Array.from(document.querySelectorAll("[data-target]")).filter((c) => c.checked).map((c) => c.dataset.target)),
+  exclude: (el) => { setOverride(S.mappingSong, el.dataset.slot, { exclude: true }); return planSongs([S.mappingSong]); },
+  generate: () => task("Generate", async (prog) => {
+    const ready = S.plans.filter((p) => p.plan);
+    let i = 0;
+    for (const p of ready) {
+      const res = await generate(S.dir, p.plan, S.blueprint, { onProgress: (x) => prog((i + x) / ready.length) });
+      p.result = res;
+      const b = await backend();
+      await b.run("record_generation", { productionDir: S.dir, planId: p.plan.planId, result: { ...res, generatedId: uuid() } });
+      i += 1;
+    }
+  }),
+  "sync-all": () => task("Sync", async (prog) => {
+    const b = await backend();
+    const takes = S.prod.takes.filter((t) => t.status !== "rejected");
+    for (let i = 0; i < takes.length; i++) {
+      await b.run("sync_take", { productionDir: S.dir, takeId: takes[i].takeId });
+      prog((i + 1) / takes.length);
+    }
+    S.prod = await importer.loadProduction(S.dir);
+  }),
+  "sync-one": (el) => task("Sync", async () => {
+    const b = await backend();
+    const manual = document.querySelector(`[data-manual="${el.dataset.id}"]`).value.trim();
+    const params = { productionDir: S.dir, takeId: el.dataset.id };
+    if (manual !== "") params.manualOffsetSec = Number(manual);
+    await b.run("sync_take", params);
+    S.prod = await importer.loadProduction(S.dir);
+  }),
+  "music-one": (el) => task("Music", async (prog) => {
+    const r = await (await backend()).run("analyze_music", { productionDir: S.dir, songId: el.dataset.id, force: true }, prog);
+    S.music[el.dataset.id] = r.analysis;
+  }),
+  "music-all": () => task("Music", async (prog) => {
+    const b = await backend();
+    for (let i = 0; i < S.prod.songs.length; i++) {
+      const r = await b.run("analyze_music", { productionDir: S.dir, songId: S.prod.songs[i].songId });
+      S.music[S.prod.songs[i].songId] = r.analysis;
+      prog((i + 1) / S.prod.songs.length);
+    }
+  }),
+  "save-root": async () => { S.settings = await storage.saveSettings({ root: $("#root").value }); S.backend = null; render(); },
+  probe: () => task("Probe", async () => { S.caps = await probe(); }),
+  ping: () => task("Backend", async () => { S.backend = null; toast(`Backend reachable via ${await (await backend()).connect()}`); }),
+};
+
+const overrides = {};
+function setOverride(songId, slotId, ov) {
+  overrides[songId] = { ...(overrides[songId] || {}), [slotId]: ov };
+}
+
+function planSongs(songIds) {
+  return task("Plan", async (prog) => {
+    const aspectSel = $("#aspect") ? $("#aspect").value : "";
+    const aspect = aspectSel ? { width: Number(aspectSel.split(":")[0]), height: Number(aspectSel.split(":")[1]) } : null;
+    const r = await (await backend()).run("plan_generation", {
+      productionDir: S.dir, blueprintPath: S.reference.blueprintPath, targetSongIds: songIds, overrides,
+      aspectRatio: aspect, fillUnmatchedSections: Boolean($("#fill-sections") && $("#fill-sections").checked),
+    }, prog);
+    for (const res of r.plans) {
+      const entry = { songId: res.songId, skipped: res.skipped, plan: res.planPath ? await storage.readJson(res.planPath) : null };
+      S.plans = S.plans.filter((p) => p.songId !== res.songId).concat(entry);
+    }
+  });
+}
+
+async function updateTechnique(id, changes) {
+  await task("Technique", async () => {
+    const t = await (await backend()).run("update_technique", { productionDir: S.dir, techniqueId: id, changes });
+    S.techniques = S.techniques.map((x) => (x.techniqueId === id ? t : x));
+  });
+}
+
+// ---------------------------------------------------------------- render + events
+function renderIndicator() {
+  const rec = S.session && S.session.active;
+  $("#session-indicator").classList.toggle("hidden", !rec);
+  if (S.view === "learning") render();
+}
+
+function render() {
+  $("#nav").innerHTML = SECTIONS.map(([id, label]) => `<a data-view="${id}" class="${id === S.view ? "active" : ""}">${label}</a>`).join("");
+  $("#status-line").textContent = S.busy ? `${S.busy}…` : S.prod ? S.prod.production.name : "No production loaded";
+  try { $("#view").innerHTML = views[S.view](); } catch (e) { $("#view").innerHTML = `<div class="bad">${esc(e.message)}</div>`; }
+  renderIndicator();
+}
+
+document.addEventListener("click", (ev) => {
+  const nav = ev.target.closest("[data-view]");
+  if (nav) { S.view = nav.dataset.view; return render(); }
+  const btn = ev.target.closest("[data-action]");
+  if (btn && actions[btn.dataset.action]) actions[btn.dataset.action](btn);
+});
+
+document.addEventListener("change", (ev) => {
+  const el = ev.target;
+  if (el.id === "hist-filter") { S.historyFilter = el.value; render(); }
+  if (el.id === "map-song") { S.mappingSong = el.value; render(); }
+  if (el.dataset && el.dataset.override) { setOverride(S.mappingSong || $("#map-song").value, el.dataset.override, { takeId: el.value }); }
+  if (el.dataset && el.dataset.section) {
+    const [songId, idx] = el.dataset.section.split(":");
+    const a = S.music[songId];
+    const sections = a.sections.map((s, i) => (i === Number(idx) ? { ...s, label: el.value || null, labelSource: "user" } : s));
+    task("Correct", async () => {
+      const r = await (await backend()).run("correct_music", { productionDir: S.dir, songId, corrections: { sections } });
+      S.music[songId] = r.analysis;
+    });
+  }
+});
+
+(async function init() {
+  S.settings = await storage.loadSettings();
+  if (S.settings.productionDir) {
+    try { await loadProduction(S.settings.productionDir); } catch (e) { toast(`Could not reopen production: ${e.message}`, true); }
+  }
+  if (S.settings.activeSession && S.prod) {
+    // a session was recording when the panel closed: recover it as "interrupted"
+    S.session = new LearningSession(S.dir, S.prod.production.productionId, { onChange: () => renderIndicator() });
+    try {
+      await S.session.recover(S.settings.activeSession.dir);
+      toast("Recovered an interrupted Learning Session. Resume it from the Learning tab.");
+    } catch (e) { S.session = null; }
+  }
+  render();
+})();

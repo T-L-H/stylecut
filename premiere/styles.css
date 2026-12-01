@@ -1,0 +1,41 @@
+/* Dark, quiet production UI. UXP supports flexbox (no CSS grid). */
+:root { --bg:#1d1d1f; --panel:#262628; --line:#3a3a3d; --text:#e8e8ea; --muted:#9a9aa0; --accent:#4fa3ff;
+        --ok:#4cc38a; --warn:#e6b450; --bad:#ef6b6b; --rec:#ff453a; }
+body { background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+       font-size: 12px; margin: 0; padding: 0; }
+header { display: flex; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.brand { font-weight: 700; font-size: 14px; margin-right: 10px; letter-spacing: .3px; }
+#status-line { flex: 1; overflow: hidden; white-space: nowrap; }
+.rec { color: var(--rec); font-weight: 700; }
+nav { display: flex; flex-wrap: wrap; padding: 6px 6px 0; border-bottom: 1px solid var(--line); }
+nav a { padding: 4px 7px; margin: 0 2px 6px 0; border-radius: 4px; color: var(--muted); cursor: pointer; }
+nav a.active { background: var(--panel); color: var(--text); }
+main { padding: 10px; }
+h2 { font-size: 13px; margin: 4px 0 8px; }
+h3 { font-size: 12px; margin: 12px 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin-bottom: 8px; }
+.row { display: flex; align-items: center; margin-bottom: 6px; }
+.row > * { margin-right: 6px; }
+.grow { flex: 1; }
+.muted { color: var(--muted); }
+.ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+button { background: #3a3a3d; color: var(--text); border: 1px solid #4a4a4e; border-radius: 4px; padding: 4px 9px; cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+button.danger { border-color: var(--bad); color: var(--bad); }
+button:disabled { opacity: .45; }
+input, select { background: #151517; color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 3px 5px; }
+table { border-collapse: collapse; width: 100%; }
+td, th { border-bottom: 1px solid var(--line); padding: 3px 4px; text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 500; }
+.pill { display: inline-block; border-radius: 9px; padding: 0 6px; font-size: 11px; border: 1px solid var(--line); }
+.pill.high { color: var(--ok); border-color: var(--ok); }
+.pill.medium { color: var(--accent); border-color: var(--accent); }
+.pill.low, .pill.manual_review { color: var(--warn); border-color: var(--warn); }
+.src { font-size: 10px; color: var(--muted); }
+.progress { height: 4px; background: var(--line); border-radius: 2px; margin: 6px 0; }
+.progress > div { height: 4px; background: var(--accent); border-radius: 2px; }
+.hidden { display: none; }
+footer { position: fixed; bottom: 0; left: 0; right: 0; padding: 7px 10px; background: #2f2f33; border-top: 1px solid var(--line); }
+footer.error { color: var(--bad); }
+.empty { padding: 18px 8px; text-align: center; color: var(--muted); }
+pre { white-space: pre-wrap; font-size: 11px; color: var(--muted); }
