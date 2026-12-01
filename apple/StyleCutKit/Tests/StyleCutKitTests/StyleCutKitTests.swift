@@ -1,0 +1,149 @@
+import XCTest
+@testable import StyleCutKit
+
+final class ProductionStoreTests: XCTestCase {
+    func testDynamicSizesAndAngleFirstOrder() throws {
+        var p = try ProductionStore.create(name: "Promo")
+        let songs = try (0..<3).map { try p.addSong("Song \($0)") }
+        let angles = try (0..<2).map { try p.addAngle("Angle \($0)") }
+        var order: [(String, String)] = []
+        while let next = p.nextMissing() {
+            order.append((next.song, next.angle))
+            try p.addTake(song: next.song, angle: next.angle, assetFilename: "x.mov", sync: nil)
+        }
+        XCTAssertEqual(order.map(\.1), [angles[0].angleId, angles[0].angleId, angles[0].angleId,
+                                        angles[1].angleId, angles[1].angleId, angles[1].angleId])
+        XCTAssertEqual(order.prefix(3).map(\.0), songs.map(\.songId))
+    }
+
+    func testTakesNeverOverwriteAndPreferred() throws {
+        var p = try ProductionStore.create(name: "P")
+        let s = try p.addSong("S"), a = try p.addAngle("A")
+        let t1 = try p.addTake(song: s.songId, angle: a.angleId, assetFilename: "1.mov", sync: nil)
+        let t2 = try p.addTake(song: s.songId, angle: a.angleId, assetFilename: "2.mov", sync: nil)
+        XCTAssertEqual([t1.takeNumber, t2.takeNumber], [1, 2])
+        XCTAssertEqual(p.cellStatus(song: s.songId, angle: a.angleId), .multipleTakes)
+        try p.setPreferred(t1.takeId)
+        XCTAssertEqual(p.cellStatus(song: s.songId, angle: a.angleId), .preferredSelected)
+        try p.setStatus(t2.takeId, "rejected")
+        let t3 = try p.addTake(song: s.songId, angle: a.angleId, assetFilename: "3.mov", sync: nil)
+        XCTAssertEqual(t3.takeNumber, 3)
+    }
+
+    func testRenameKeepsFolderAndRemoveNeedsConfirmation() throws {
+        var p = try ProductionStore.create(name: "P")
+        let s = try p.addSong("Café Night!"), a = try p.addAngle("Wide")
+        XCTAssertEqual(s.folderName, "Cafe_Night")
+        try p.renameSong(s.songId, to: "Totally new")
+        XCTAssertEqual(p.manifest.songs[0].folderName, "Cafe_Night")
+        _ = try p.addTake(song: s.songId, angle: a.angleId, assetFilename: "x.mov", sync: nil)
+        XCTAssertThrowsError(try p.removeSong(s.songId))
+        try p.removeSong(s.songId, confirmed: true)
+        XCTAssertEqual(p.manifest.assets.count, 1, "media records are never deleted")
+    }
+
+    func testMoveSemantics() throws {
+        var p = try ProductionStore.create(name: "P")
+        let ids = try (0..<4).map { try p.addSong("S\($0)").songId }
+        p.moveSongs(from: IndexSet(integer: 0), to: 3)
+        XCTAssertEqual(p.manifest.songs.map(\.songId), [ids[1], ids[2], ids[0], ids[3]])
+    }
+}
+
+final class MergeTests: XCTestCase {
+    func testMacOwnedFieldsSurviveAndNothingIsDeleted() throws {
+        var phone = try ProductionStore.create(name: "P")
+        let s = try phone.addSong("S"), a = try phone.addAngle("A")
+        let t = try phone.addTake(song: s.songId, angle: a.angleId, assetFilename: "t.mov", sync: SyncMetadata())
+        var mac = try JSONValue.from(phone.manifest)
+        // Mac/backend wrote these
+        var assets = mac["assets"]!.arrayValue!
+        assets[0]["relativePath"] = .string("Songs/S/A/t.mov")
+        assets[0]["transferState"] = .string("verified")
+        mac["assets"] = .array(assets)
+        var takes = mac["takes"]!.arrayValue!
+        var sync = takes[0]["sync"]!
+        sync["appliedOffsetSec"] = .number(-2.0)
+        sync["decision"] = .object(["confidence": .string("high")])
+        takes[0]["sync"] = sync
+        mac["takes"] = .array(takes)
+        mac["detachedByBackend"] = .bool(true)   // unknown field at root survives
+        // phone renames the song, marks the take preferred, and drops nothing
+        try phone.renameSong(s.songId, to: "Renamed")
+        try phone.setPreferred(t.takeId)
+        let merged = ManifestMerge.merge(mac: mac, phone: try JSONValue.from(phone.manifest))
+        let m = try merged.decode(ProductionManifest.self)
+        XCTAssertEqual(m.songs[0].name, "Renamed")
+        XCTAssertEqual(m.takes[0].status, "preferred")
+        XCTAssertEqual(m.assets[0].relativePath, "Songs/S/A/t.mov")
+        XCTAssertEqual(m.assets[0].transferState, "verified")
+        XCTAssertEqual(m.takes[0].sync?.appliedOffsetSec, -2.0)
+        XCTAssertNotNil(merged["takes"]?.arrayValue?[0]["sync"]?["decision"])
+        XCTAssertEqual(merged["detachedByBackend"], .bool(true))
+        // phone no longer has the angle -> moved to detached on the Mac, not lost
+        var phone2 = phone
+        phone2.manifest.angles = []
+        phone2.manifest.takes = []
+        let merged2 = ManifestMerge.merge(mac: merged, phone: try JSONValue.from(phone2.manifest))
+        XCTAssertEqual(merged2["detached"]?.arrayValue?.count, 2)
+        XCTAssertEqual(merged2["assets"]?.arrayValue?.count, 1)
+    }
+}
+
+final class WireTests: XCTestCase {
+    func testFramingAndChunkRoundTrip() throws {
+        let payload = Data("hello".utf8)
+        let f = WireFraming.frame(.offer, payload)
+        let (t, len) = WireFraming.parseHeader(f)!
+        XCTAssertEqual(t, .offer)
+        XCTAssertEqual(len, 5)
+        let id = UUID()
+        let c = ChunkFrame(transferId: id, index: 70_000, bytes: Data([1, 2, 3]))
+        let d = ChunkFrame.decode(c.encoded())!
+        XCTAssertEqual(d.transferId, id)
+        XCTAssertEqual(d.index, 70_000)
+        XCTAssertEqual(d.bytes, Data([1, 2, 3]))
+    }
+
+    func testLedgerResume() {
+        let offer = Offer(transferId: "t", assetId: "a", productionId: "p", sha256: String(repeating: "0", count: 64),
+                          byteSize: 10_000_001, chunkSize: 4_000_000, originalFilename: "x.mov")
+        var l = ChunkLedger(offer: offer)
+        XCTAssertEqual(l.chunkCount, 3)
+        XCTAssertEqual(l.expectedLength(of: 2), 2_000_001)
+        XCTAssertFalse(l.accept(index: 2, length: 4_000_000), "wrong size rejected")
+        XCTAssertTrue(l.accept(index: 0, length: 4_000_000))
+        XCTAssertEqual(l.missing, [1, 2])
+        XCTAssertTrue(l.accept(index: 1, length: 4_000_000))
+        XCTAssertTrue(l.accept(index: 2, length: 2_000_001))
+        XCTAssertTrue(l.isComplete)
+    }
+
+    func testPairingURLAndPSK() {
+        let p = PairingPayload.generate(bridgeId: "bridge-1", hostName: "Studio Mac")
+        let q = PairingPayload(url: p.url)
+        XCTAssertEqual(q, p)
+        XCTAssertEqual(p.psk.withUnsafeBytes { Data($0) }, q!.psk.withUnsafeBytes { Data($0) })
+        XCTAssertNil(PairingPayload(url: URL(string: "stylecut://pair?v=1&bridge=x&secret=short")!))
+    }
+
+    func testHash() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data("abc".utf8).write(to: url)
+        XCTAssertEqual(try FileHash.sha256(of: url), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    }
+}
+
+final class OrganizerTests: XCTestCase {
+    func testDestinations() throws {
+        var p = try ProductionStore.create(name: "P")
+        let s = try p.addSong("Song One"), a = try p.addAngle("Close Up")
+        let t = try p.addTake(song: s.songId, angle: a.angleId, assetFilename: "IMG_0001.MOV", sync: nil)
+        let asset = p.manifest.assets.first { $0.assetId == t.assetId }!
+        XCTAssertEqual(Organizer.destinationFolder(for: asset, in: p.manifest), "Songs/Song_One/Close_Up")
+        XCTAssertTrue(Organizer.fileName(for: asset, in: p.manifest).hasPrefix("Song_One_Close_Up_T1_"))
+        try p.markShared(takeId: t.takeId, category: "intro", songIds: [])
+        let shared = p.manifest.assets.first { $0.assetId == t.assetId }!
+        XCTAssertEqual(Organizer.destinationFolder(for: shared, in: p.manifest), "Shared/intro")
+    }
+}
