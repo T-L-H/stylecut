@@ -1,0 +1,13 @@
+{
+  "name": "stylecut-premiere",
+  "version": "0.1.0",
+  "private": true,
+  "description": "StyleCut Premiere Pro UXP panel",
+  "scripts": {
+    "test": "node --test test/",
+    "check": "for f in main.js src/*.js; do node --check $f || exit 1; done"
+  },
+  "devDependencies": {
+    "@adobe/premierepro": "27.0.0"
+  }
+}

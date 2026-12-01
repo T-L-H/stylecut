@@ -1,0 +1,134 @@
+// End-to-end test of the panel modules against the fake Premiere + the real Python backend.
+// Run: node --test premiere/test/   (needs the backend venv: ../.venv/bin/python)
+const { fake } = require("./shims");
+const test = require("node:test");
+const assert = require("node:assert");
+const path = require("path");
+const fs = require("fs");
+const os = require("os");
+const { execFileSync } = require("child_process");
+
+const importer = require("../src/importer");
+const { takeSnapshot } = require("../src/snapshot");
+const { LearningSession } = require("../src/learning");
+const { generate } = require("../src/generator");
+const { probe } = require("../src/capabilities");
+
+const ROOT = path.resolve(__dirname, "../..");
+const PY = path.join(ROOT, ".venv/bin/python");
+const py = (args) => execFileSync(PY, args, { cwd: path.join(ROOT, "backend"), encoding: "utf-8" });
+const job = (type, params) => {
+  const out = JSON.parse(py(["-m", "stylecut.cli", "run", type, JSON.stringify(params)]));
+  assert.strictEqual(out.state, "succeeded", JSON.stringify(out.error));
+  return out.result;
+};
+
+test("import -> learning session -> analysis -> plan -> generate", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stylecut-prod-"));
+  const ids = JSON.parse(py([path.join(__dirname, "make_production.py"), dir]));
+  const project = new fake.__Project();
+  fake.__project = project;
+
+  // ---- import (twice: second run must not duplicate)
+  const r1 = await importer.importProduction(dir);
+  assert.strictEqual(r1.imported.length, 7);
+  assert.deepStrictEqual(r1.missing, []);
+  const r2 = await importer.importProduction(dir);
+  assert.strictEqual(r2.imported.length, 0);
+  assert.strictEqual(r2.skipped.length, 7);
+  const prod = await importer.loadProduction(dir);
+  const { map } = await importer.loadItemMap(dir, project.guid.toString());
+  const all = [];
+  (function walk(f) { for (const it of f.items) { if (it.type === "BIN") walk(it); else all.push(it); } })(project.root);
+  const byAsset = (assetId) => all.find((i) => i.id === map[assetId]);
+  const takeAsset = (key) => byAsset(prod.takes.find((t) => t.takeId === ids.takes[key]).assetId);
+  const song1 = prod.songs[0], song2 = prod.songs[1];
+
+  // ---- reference sequence: intro, wide, close (chorus), wide; song audio on A1
+  const ref = new fake.__Sequence(project, "Master Edit");
+  project.sequences.push(ref);
+  project.active = ref;
+  const v = ref.video[0], a = ref.audio[0];
+  const TI = fake.__TrackItem;
+  const intro = byAsset(prod.assets.find((x) => x.kind === "shared").assetId);
+  v.items.push(new TI(v, intro, 0, 2, 5, "video"));
+  v.items.push(new TI(v, takeAsset("Song_One/Wide"), 2, 10, 2, "video"));
+  v.items.push(new TI(v, takeAsset("Song_One/Close"), 10, 18, 10, "video"));
+  v.items.push(new TI(v, takeAsset("Song_One/Wide"), 18, 26, 18, "video"));
+  a.items.push(new TI(a, byAsset(song1.audioAssetId), 2, 26, 0, "audio"));
+  // ---- learning session with an abandoned experiment and a retained one
+  const sess = new LearningSession(dir, prod.production.productionId, { intervalSec: 3600 });
+  await sess.start(ref);
+  assert.ok(fake.__listeners.length >= 6, "listeners attached");
+  const chorus = v.items[2];
+  chorus.chain.comps.push(fake.__EFFECTS["PR.ADBE Gaussian Blur"]());   // try blur
+  fake.__emit(v, fake.Constants.VideoTrackEvent.TRACK_CHANGED, { name: "x" });
+  await sess.snapshot("event");
+  chorus.chain.comps.pop();                                             // remove blur (abandoned)
+  await sess.snapshot("event");
+  const glow = fake.__EFFECTS["PR.ADBE Glow"]();
+  const radius = glow.params[0];
+  radius.timeVarying = true;
+  radius.kfs = [new fake.__Keyframe(10, fake.TickTime.createWithSeconds(10)), new fake.__Keyframe(40, fake.TickTime.createWithSeconds(14))];
+  chorus.chain.comps.push(glow);                                        // keep glow
+  await sess.snapshot("event");
+  await sess.bookmark("glow on the chorus", "technique");
+  await sess.stop();
+  assert.strictEqual(fake.__listeners.length, 0, "listeners detached");
+  const sdir = path.join(dir, "Metadata/LearningSessions", sess.session.sessionId);
+  assert.ok(fs.readFileSync(path.join(sdir, "events.jsonl"), "utf-8").includes("VideoTrackEvent.TRACK_CHANGED"));
+  assert.ok(fs.readdirSync(path.join(sdir, "snapshots")).length >= 4);
+
+  // ---- backend: session analysis
+  job("analyze_session", { productionDir: dir, sessionId: sess.session.sessionId });
+  const analysis = JSON.parse(fs.readFileSync(path.join(sdir, "analysis.json"), "utf-8"));
+  const exp = analysis.experiments.find((e) => e.subject.includes("Gaussian Blur"));
+  assert.ok(exp, JSON.stringify(analysis.experiments));
+  assert.strictEqual(exp.subjectStatuses["PR.ADBE Gaussian Blur#0"], "abandoned");
+  assert.strictEqual(exp.subjectStatuses["PR.ADBE Glow#0"], "retained");
+
+  // ---- reference analysis (final snapshot tagged with asset ids)
+  const assetIds = await importer.assetIdByProjectItem(dir);
+  const snap = await takeSnapshot([ref], { trigger: "analysis", opts: { assetIdByProjectItem: assetIds } });
+  const snapPath = path.join(dir, "Metadata/Sequences/final.json");
+  fs.mkdirSync(path.dirname(snapPath), { recursive: true });
+  fs.writeFileSync(snapPath, JSON.stringify(snap));
+  const ar = job("analyze_reference", { productionDir: dir, songId: song1.songId, sessionId: sess.session.sessionId,
+                                        snapshotPath: snapPath, sequenceId: ref.guid.toString() });
+  const blueprint = JSON.parse(fs.readFileSync(ar.blueprintPath, "utf-8"));
+  const roles = blueprint.slots.filter((s) => s.trackKind === "video").map((s) => s.role);
+  assert.deepStrictEqual(roles, ["shared", "performance", "performance", "performance"]);
+  const techs = JSON.parse(fs.readFileSync(ar.techniquesPath, "utf-8")).techniques;
+  assert.deepStrictEqual(techs.map((t) => t.name), ["Glow"]);
+  assert.ok(!techs.some((t) => t.name.includes("Blur")), "abandoned effect must not become a technique");
+
+  // ---- plan for Song Two and generate
+  const pr = job("plan_generation", { productionDir: dir, blueprintPath: ar.blueprintPath, targetSongIds: [song2.songId] });
+  const plan = JSON.parse(fs.readFileSync(pr.plans[0].planPath, "utf-8"));
+  const before = JSON.stringify((await takeSnapshot([ref])).sequences);
+  const res = await generate(dir, plan, blueprint);
+  assert.strictEqual(res.failed.length, 0, JSON.stringify(res.failed));
+  const gen = project.sequences.find((s) => s.guid.toString() === res.sequenceId);
+  assert.strictEqual(gen.name, "Song Two - StyleCut");
+  assert.strictEqual(gen.props["stylecut.role"], "generated");
+  const clips = gen.video[0].getTrackItems(1);
+  assert.strictEqual(clips.length, 4);
+  // chorus of Song Two starts after 6 bars at 150 bpm (9.6 s) + 2 s intro
+  const ch = clips.find((c) => Math.abs(c.start - 11.6) < 1 / 30);
+  assert.ok(ch, clips.map((c) => c.start).join(","));
+  assert.strictEqual(ch.projectItem, takeAsset("Song_Two/Close"));       // target song's own take
+  assert.ok(Math.abs(ch.inP - (9.6 + 2.0)) < 1 / 30, `lip-sync in point ${ch.inP}`);
+  const g = ch.chain.comps.find((c) => c.matchName === "PR.ADBE Glow");
+  assert.ok(g, "glow rebuilt");
+  assert.strictEqual(g.params[0].kfs.length, 2, "keyframes rebuilt");
+  assert.ok(!ch.chain.comps.some((c) => c.matchName === "PR.ADBE Gaussian Blur"), "abandoned blur not reproduced");
+  const songClip = gen.audio[0].getTrackItems(1)[0];
+  assert.strictEqual(songClip.projectItem, byAsset(song2.audioAssetId));
+  // ---- the reference sequence is untouched
+  const after = JSON.stringify((await takeSnapshot([ref])).sequences);
+  assert.ok(after === before, "generation must not change the reference sequence");
+
+  const caps = await probe();
+  assert.strictEqual(caps.api["ObjectMaskUtils.hasObjectMask"], true);
+  assert.strictEqual(caps.events.undoRedo, false);
+});
