@@ -38,13 +38,13 @@ final class RecordingController: ObservableObject {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("take-\(UUID().uuidString).mov")
             try recorder.start(to: url)
             // Give the writer ~0.4 s to receive its first frame, then start the music on a scheduled host time.
-            let scheduled = calibration ? try player.playClicks(leadTime: 0.6) : try player.play(fromSec: fromSec, leadTime: 0.6)
+            let scheduled = try (calibration ? player.playClicks(leadTime: 0.6) : player.play(fromSec: fromSec, leadTime: 0.6))
             sync = SyncMetadata()
             sync.wallClockAtRecordingStart = ISO8601.now()
             sync.playbackScheduledHostTime = scheduled
             sync.playbackStartSongPositionSec = player.startPositionSec
             sync.audioRoute = audio.routeInfo()
-            sync.calibrationLatencySec = UserDefaults.standard.object(forKey: "calibrationLatencySec") as? Double
+            // calibrationLatencySec is filled on the Mac from a clap calibration of the same route
             phase = .recording(started: Date())
             timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
                 Task { @MainActor in
