@@ -181,3 +181,35 @@ def test_lyric_text_follows_each_song(world):
     pl2 = plan.build_plan(blue, m, p, s2["songId"], ref_music, tgt_music, tgt_lyrics=None)
     l2 = next(x for x in pl2["placements"] if x.get("text") and x["text"]["kind"] == "lyric_line")
     assert l2["text"]["text"] == "WE RUN THROUGH THE CITY LIGHTS" and l2["confidence"] == "manual_review"
+
+
+def test_user_marked_reused_items(world):
+    """Overlay/logo outside the production, marked by the user as reused: same project item in every song,
+    fixed position or following the music, never 'manual review'."""
+    from stylecut.util import sec_to_ticks
+    p, songs, angles, takes, intro = world
+    s1, s2, _ = songs
+    seq = reference_sequence(p, songs, angles, intro)
+    logo = clip(1, 10.0, 14.0, 0.0, "/Users/me/Graphics/logo.png", pid="pi:logo")       # chorus overlay
+    stamp = clip(2, 0.5, 2.0, 0.0, "/Users/me/Graphics/stamp.png", pid="pi:stamp")      # over the intro
+    seq["videoTracks"].append({"index": 1, "name": "Video 2", "muted": False, "items": [logo], "transitions": []})
+    seq["videoTracks"].append({"index": 2, "name": "Video 3", "muted": False, "items": [stamp], "transitions": []})
+    assign_refs(seq)
+    ref_music = music_analysis(120, [("verse", 4), ("chorus", 4), ("verse", 4)])
+    marks = [{"trackKind": "video", "trackIndex": 1, "startTicks": sec_to_ticks(10.0), "timing": "follow"},
+             {"trackKind": "video", "trackIndex": 2, "startTicks": sec_to_ticks(0.5), "timing": "fixed"}]
+    blue = bp.build_blueprint(seq, p, s1["songId"], ref_music, reused_items=marks)
+    by_pid = {s["projectItemId"]: s for s in blue["slots"]}
+    assert by_pid["pi:logo"]["role"] == "reused" and by_pid["pi:logo"]["reuse"] == {"timing": "follow"}
+    assert by_pid["pi:stamp"]["role"] == "reused" and by_pid["pi:stamp"]["reuse"] == {"timing": "fixed"}
+    m = mapping.auto_map(blue, p, s2["songId"])
+    st = {e["slotId"]: e for e in m["entries"]}
+    for pid in ("pi:logo", "pi:stamp"):
+        e = st[by_pid[pid]["slotId"]]
+        assert e["status"] == "shared" and e["confidence"] == "high" and e["reuseProjectItemId"] == pid
+    tgt_music = music_analysis(150, [("verse", 6), ("chorus", 4), ("verse", 4)])
+    pl = {x["slotId"]: x for x in plan.build_plan(blue, m, p, s2["songId"], ref_music, tgt_music)["placements"]}
+    logo_pl, stamp_pl = pl[by_pid["pi:logo"]["slotId"]], pl[by_pid["pi:stamp"]["slotId"]]
+    assert abs(logo_pl["startSec"] - (2.0 + 6 * 4 * 0.4)) < 1 / 30 + 1e-6   # follows the chorus
+    assert abs(stamp_pl["startSec"] - 0.5) < 1e-6 and abs(stamp_pl["endSec"] - 2.0) < 1e-6  # same position
+    assert logo_pl["reuseProjectItemId"] == "pi:logo" and logo_pl["assetId"] is None

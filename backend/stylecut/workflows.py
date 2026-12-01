@@ -351,7 +351,8 @@ def analyze_reference(params, progress=None, cancel=None):
     blue = bp.build_blueprint(final_seq, prod, song_id, music_a, previous=prev_bp,
                               explicit_intrinsic=params.get("intrinsicMatchNames"),
                               masked_clips=(analysis or {}).get("objectMaskedClips"),
-                              ref_lyrics=load_lyrics(prod_dir, song_id))
+                              ref_lyrics=load_lyrics(prod_dir, song_id),
+                              reused_items=params.get("reusedItems"))
     n_text = sum(1 for s in blue["slots"] if s["role"] == "text")
     lyric_text = sum(1 for s in blue["slots"] if s.get("text") and s["text"]["kind"].startswith("lyric"))
     if n_text and load_lyrics(prod_dir, song_id) is None:

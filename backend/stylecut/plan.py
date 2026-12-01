@@ -135,7 +135,12 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
         }
 
     for slot in blueprint["slots"]:
-        p = place(slot, slot["start"], slot["end"])
+        if (slot.get("reuse") or {}).get("timing") == "fixed":
+            # "Same position": keep the reference's sequence time (e.g. an intro at 0:00).
+            p = place(slot, slot["start"], slot["end"],
+                      forced=((slot["start"]["songSec"], "fixed", "high"), (slot["end"]["songSec"], "fixed", "high")))
+        else:
+            p = place(slot, slot["start"], slot["end"])
         if p:
             placements.append(p)
 

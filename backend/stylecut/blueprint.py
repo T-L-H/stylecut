@@ -64,7 +64,10 @@ def song_time_mapping(final_seq: dict, production: Production, song_id: str) -> 
 
 def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, music: dict | None, *,
                     previous: dict | None = None, explicit_intrinsic: list[str] | None = None,
-                    masked_clips: list[dict] | None = None, ref_lyrics: dict | None = None) -> dict:
+                    masked_clips: list[dict] | None = None, ref_lyrics: dict | None = None,
+                    reused_items: list[dict] | None = None) -> dict:
+    """reused_items: clips the user marked in the reference timeline as the same in every song (intro, overlay,
+    logo): [{trackKind, trackIndex, startTicks, timing: "fixed" | "follow"}]. They keep their project item."""
     masked = {m["clipRef"]: m for m in masked_clips or []}
     warnings: list[str] = []
     unsupported: list[dict] = []
@@ -97,6 +100,9 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
             role, shared_id = "shared", asset["assetId"]
         elif asset["kind"] == "song_audio":
             role = "song_audio"
+        reuse = _reused_match(c, reused_items, fps=_fps(final_seq))
+        if reuse is not None and role != "text":
+            role, angle_id, shared_id = "reused", None, None
         song_s, song_e = start - song_start + song_in, end - song_start + song_in
         timing, slip = "absolute", None
         speed = c.get("speed")
@@ -135,10 +141,13 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
             "speed": speed, "disabled": c.get("disabled"),
             "components": c.get("components") or [],
             "techniqueSignature": chain_signature(chain) if chain else None,
-            "text": (dict(lyr.classify(text_value["text"], song_s, ref_lyrics, production.song(ref_song_id)["name"]),
-                          uniformStyling=text_value.get("uniform", True)) if text_value is not None
+            "text": (({"kind": "static", "original": text_value["text"], "uniformStyling": text_value.get("uniform", True)}
+                      if reuse is not None else
+                      dict(lyr.classify(text_value["text"], song_s, ref_lyrics, production.song(ref_song_id)["name"]),
+                           uniformStyling=text_value.get("uniform", True))) if text_value is not None
                      else {"kind": "unreadable", "original": None, "readable": False, "uniformStyling": True} if graphic
                      else None),
+            "reuse": ({"timing": reuse.get("timing") or "follow"} if reuse is not None else None),
             "objectMask": ({"confidence": masked[c.get("ref")]["confidence"], "evidence": masked[c.get("ref")]["evidence"]}
                            if c.get("ref") in masked else None),
         })
@@ -183,6 +192,19 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
         "unsupported": unsupported,
         "warnings": warnings,
     }
+
+
+def _reused_match(clip: dict, reused_items: list[dict] | None, *, fps: float | None) -> dict | None:
+    """The user's "reused" mark for this clip: same track and the same start within half a frame."""
+    if not reused_items:
+        return None
+    tol = 0.5 / (fps or 30.0)
+    start = ticks_to_sec(clip["startTicks"])
+    for r in reused_items:
+        if (r.get("trackKind") == clip["trackKind"] and int(r.get("trackIndex", -1)) == int(clip["trackIndex"])
+                and abs(ticks_to_sec(r["startTicks"]) - start) <= tol):
+            return r
+    return None
 
 
 GRAPHIC_TEXT_COMPONENTS = ("AE.ADBE Text", "AE.ADBE Graphic Group", "AE.ADBE Capsule")  # Capsule = Essential Graphics template (live 27.0)

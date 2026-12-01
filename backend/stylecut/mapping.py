@@ -68,6 +68,9 @@ def _auto(slot: dict, production: Production, target: dict, target_song_id: str)
         return _e(sid, target["audioAssetId"], None, "mapped", "target song audio", "high")
     if role == "text":
         return _e(sid, None, None, "mapped", "reference text layer reused (styling kept), words replaced per song", "high")
+    if role == "reused":
+        return _e(sid, None, None, "shared", "marked by you as the same in every song; the reference project item is reused",
+                  "high", reuseProjectItemId=slot.get("projectItemId"))
     if role == "adjustment_layer":
         return _e(sid, None, None, "shared", "reuse the reference adjustment layer project item", "high",
                   reuseProjectItemId=slot.get("projectItemId"))

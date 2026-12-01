@@ -207,7 +207,7 @@ async function placeOne(proj, seq, pl, items, report, opts) {
   // A take's camera audio goes where the reference had it (its own audio slot at the same time) when the plan has
   // one, so it is not placed twice; otherwise to the extra muted track.
   const aIdx = pl.trackKind === "audio" ? pl.trackIndex
-    : (opts.cameraAudioSlots && opts.cameraAudioSlots.get(`${pl.assetId}@${pl.startSec.toFixed(3)}`)) ?? opts.cameraAudioTrack;
+    : (opts.cameraAudioSlots && opts.cameraAudioSlots.get(`${pl.assetId || pl.reuseProjectItemId}@${pl.startSec.toFixed(3)}`)) ?? opts.cameraAudioTrack;
   const { item, method } = await placeRange(proj, seq, projectItem, {
     inSec: pl.sourceInSec, outSec: pl.sourceInSec + dur, atSec: pl.startSec, vIdx, aIdx, kind: pl.trackKind });
   if (!item) return report.fail(pl, "clip placed but not found on the track");
@@ -413,8 +413,9 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal } =
   const items = { byAsset: state.map, byId: new Map(all.map((e) => [e.item.getId(), e.item])) };
   // Camera (take) audio goes to one extra, muted track so it never mixes with the song.
   const cameraAudioTrack = await seq.getAudioTrackCount();
-  const cameraAudioSlots = new Map(plan.placements.filter((p) => p.trackKind === "audio" && p.role === "performance" && p.assetId)
-    .map((p) => [`${p.assetId}@${p.startSec.toFixed(3)}`, p.trackIndex]));
+  const cameraAudioSlots = new Map(plan.placements
+    .filter((p) => p.trackKind === "audio" && ["performance", "reused", "shared"].includes(p.role) && (p.assetId || p.reuseProjectItemId))
+    .map((p) => [`${p.assetId || p.reuseProjectItemId}@${p.startSec.toFixed(3)}`, p.trackIndex]));
   // Audio slots first: overwriting a take's audio also lays its video on the target video track, which must not
   // replace a video slot (and its rebuilt effects) placed earlier. Video slots then overwrite that video.
   const media = plan.placements.filter((p) => !p.text)

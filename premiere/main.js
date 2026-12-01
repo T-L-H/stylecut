@@ -9,6 +9,7 @@ const { generate } = require("./src/generator");
 const { probe } = require("./src/capabilities");
 const { runUIAssist } = require("./src/uiassist");
 const lyricsMod = require("./src/lyrics");
+const reuse = require("./src/reuse");
 const { uuid } = require("./src/util");
 
 const S = {
@@ -180,8 +181,31 @@ views.reference = () => {
     <div class="row"><span>Song</span><select id="ref-song" class="grow">${S.prod.songs.map((s) =>
       `<option value="${s.songId}" ${r && r.songId === s.songId ? "selected" : ""}>${esc(s.name)}</option>`).join("")}</select></div>
     <div class="row"><button class="primary" data-action="set-reference">Use Active Sequence as Reference</button></div>
-    ${r ? `<div class="muted">Current: <b>${esc(r.sequenceName)}</b> for ${esc(songName(r.songId))}</div>` : ""}</div>`;
+    ${r ? `<div class="muted">Current: <b>${esc(r.sequenceName)}</b> for ${esc(songName(r.songId))}</div>` : ""}</div>
+    ${r ? reusedCard(r) : ""}`;
 };
+
+// Clips that are the same in every song (intro, overlay, logo): the user marks them before analysis.
+function reusedCard(r) {
+  const items = r.reusedItems || [];
+  const fmt = (t) => (Number(t) / 254016000000).toFixed(2);
+  return `<div class="card"><b>Reused in every song</b>
+    <p class="muted">Before StyleCut analyses the reference, select the clips that should appear unchanged in every
+    song (an intro, an overlay, a logo, a lower third) in the reference timeline, then mark them. Everything else is
+    treated as song-specific and replaced per song.</p>
+    <div class="row"><button class="primary" data-action="reuse-mark">Mark Selected Clips as Reused</button>
+      <button data-action="reuse-none">Nothing is reused</button></div>
+    ${items.length ? `<table>${items.map((it) => {
+      const k = `${it.trackKind}:${it.trackIndex}:${it.startTicks}`;
+      return `<tr><td>${esc(it.trackKind === "video" ? "V" : "A")}${it.trackIndex + 1}</td><td>${fmt(it.startTicks)}s</td>
+        <td class="grow">${esc(it.name)}</td>
+        <td><select data-reuse-timing="${esc(k)}"><option value="fixed" ${it.timing === "fixed" ? "selected" : ""}>same position</option>
+          <option value="follow" ${it.timing !== "fixed" ? "selected" : ""}>follow the music</option></select></td>
+        <td><button data-action="reuse-remove" data-key="${esc(k)}">Remove</button></td></tr>`;
+    }).join("")}</table>` : ""}
+    <div class="muted">${r.reusedConfirmed ? (items.length ? `${items.length} clip(s) marked as reused.` : "Confirmed: nothing is reused.")
+      : '<span class="warn">Not confirmed yet.</span>'}</div></div>`;
+}
 
 views.learning = () => {
   const sess = S.session && S.session.session;
@@ -228,6 +252,7 @@ views.history = () => {
 
 views.analyze = () => `<div class="card"><p>Analysis combines the final reference sequence (what survived) with the
   Learning Session (how you got there). Abandoned experiments are never reproduced.</p>
+  ${S.reference && !S.reference.reusedConfirmed ? `<div class="warn">Step 1: on the Reference tab, mark the clips reused in every song (intro, overlays), or confirm that nothing is.</div>` : ""}
   <div class="row"><button class="primary" data-action="analyze" ${S.reference ? "" : "disabled"}>Analyze Reference</button></div>
   ${S.busy === "Analyze" ? `<div class="progress"><div style="width:${S.progress * 100}%"></div></div>` : ""}</div>
   ${S.blueprint ? `<div class="card"><b>Editing Blueprint v${S.blueprint.version}</b> · ${S.blueprint.slots.length} clips ·
@@ -390,7 +415,10 @@ const actions = {
       const songId = fieldValue($("#ref-song"));
       if (!songId) throw new Error("Choose the song this reference is for.");
       await P.setProps(proj, seq, { "stylecut.role": "reference", "stylecut.songId": songId });
+      const sameSeq = S.reference && S.reference.sequenceId === seq.guid.toString();
       await saveReference({ sequenceId: seq.guid.toString(), sequenceName: seq.name, songId, sessionId: null,
+                            reusedItems: sameSeq ? S.reference.reusedItems || [] : [],
+                            reusedConfirmed: sameSeq ? Boolean(S.reference.reusedConfirmed) : false,
                             productionId: S.prod.production.productionId });
     });
   },
@@ -416,7 +444,25 @@ const actions = {
     await S.session.bookmark(fieldValue($("#bm-note")), fieldValue($("#bm-cat")));
     toast("Bookmarked");
   }),
+  "reuse-mark": () => task("Mark reused", async () => {
+    const proj = await P.project();
+    const seq = await proj.getActiveSequence();
+    if (!seq || seq.guid.toString() !== S.reference.sequenceId) throw new Error(`Open "${S.reference.sequenceName}" in the timeline and select the clips there.`);
+    const sel = await reuse.selectedItems(seq);
+    if (!sel.length) throw new Error("Nothing is selected in the reference timeline.");
+    await saveReference({ reusedItems: reuse.merge(S.reference.reusedItems, sel), reusedConfirmed: true });
+    toast(`${sel.length} clip(s) marked as reused`);
+  }),
+  "reuse-none": () => task("Mark reused", async () => { await saveReference({ reusedItems: [], reusedConfirmed: true }); }),
+  "reuse-remove": (el) => task("Mark reused", async () => {
+    const items = (S.reference.reusedItems || []).filter((it) => `${it.trackKind}:${it.trackIndex}:${it.startTicks}` !== el.dataset.key);
+    await saveReference({ reusedItems: items });
+  }),
   analyze: () => task("Analyze", async (prog) => {
+    if (!S.reference.reusedConfirmed) {
+      S.view = "reference";
+      throw new Error("First mark the clips that are reused in every song (or confirm that nothing is) on the Reference tab.");
+    }
     const proj = await P.project();
     const seq = await P.sequenceById(proj, S.reference.sequenceId);
     if (!seq) throw new Error("Reference sequence not found.");
@@ -431,6 +477,7 @@ const actions = {
     }
     const r = await b.run("analyze_reference", {
       productionDir: S.dir, songId: S.reference.songId, sessionId: S.reference.sessionId || undefined,
+      reusedItems: S.reference.reusedItems || [],
       snapshotPath: snapPath, sequenceId: S.reference.sequenceId,
       blueprintId: S.blueprint ? S.blueprint.blueprintId : undefined, profileId: S.profile ? S.profile.profileId : undefined,
     }, (p) => prog(0.4 + p * 0.6));
@@ -625,6 +672,11 @@ document.addEventListener("change", (ev) => {
   const el = ev.target;
   if (el.id === "hist-filter") { S.historyFilter = fieldValue(el); render(); }
   if (el.id === "map-song") { S.mappingSong = fieldValue(el); render(); }
+  if (el.dataset && el.dataset.reuseTiming) {
+    const k = el.dataset.reuseTiming, timing = fieldValue(el);
+    const items = (S.reference.reusedItems || []).map((it) => (`${it.trackKind}:${it.trackIndex}:${it.startTicks}` === k ? { ...it, timing } : it));
+    saveReference({ reusedItems: items });
+  }
   if (el.dataset && el.dataset.override) { setOverride(S.mappingSong || fieldValue($("#map-song")), el.dataset.override, { takeId: fieldValue(el) }); }
   if (el.dataset && el.dataset.section) {
     const [songId, idx] = el.dataset.section.split(":");
