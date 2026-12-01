@@ -66,6 +66,8 @@ def _auto(slot: dict, production: Production, target: dict, target_song_id: str)
         if not target.get("audioAssetId"):
             return _e(sid, None, None, "missing", "Target song has no audio file.", "manual_review")
         return _e(sid, target["audioAssetId"], None, "mapped", "target song audio", "high")
+    if role == "text":
+        return _e(sid, None, None, "mapped", "reference text layer reused (styling kept), words replaced per song", "high")
     if role == "adjustment_layer":
         return _e(sid, None, None, "shared", "reuse the reference adjustment layer project item", "high",
                   reuseProjectItemId=slot.get("projectItemId"))

@@ -18,7 +18,7 @@ import json
 from pathlib import Path
 
 from . import blueprint as bp
-from . import calibration, learning, mapping, media, music, plan, sync, techniques, video
+from . import calibration, learning, lyrics, mapping, media, music, plan, sync, techniques, video
 from .production import Production
 from .util import atomic_write_json, now_iso, read_json, sha256_file
 
@@ -107,6 +107,41 @@ def correct_music(params, progress=None, cancel=None):
     a = music.apply_corrections(read_json(path), params["corrections"])
     atomic_write_json(path, a)
     return {"path": str(path), "analysis": a}
+
+
+def load_lyrics(prod_dir: Path, song_id: str) -> dict | None:
+    p = prod_dir / "Metadata" / "Lyrics" / f"{song_id}.json"
+    return read_json(p) if p.exists() else None
+
+
+def set_lyrics(params, progress=None, cancel=None):
+    """params: productionDir, songId and one of:
+      lrc (LRC text) | lyricsText + transcriptJson (align) | transcriptJson (transcript only) | lines (edited list)
+    """
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    song = prod.song(params["songId"])
+    dur = song.get("durationSec")
+    if params.get("lines") is not None:
+        doc = {"schemaVersion": 1, "source": "user", "lines": params["lines"]}
+        for l in doc["lines"]:
+            l.setdefault("confidence", "high")
+            l.setdefault("words", [])
+        lyrics._close_ends(doc["lines"], dur)
+    elif params.get("lrc"):
+        doc = lyrics.parse_lrc(params["lrc"], dur)
+    elif params.get("transcriptJson") and params.get("lyricsText"):
+        doc = lyrics.align(params["lyricsText"], lyrics.parse_transcript_json(params["transcriptJson"]), dur)
+    elif params.get("transcriptJson"):
+        doc = lyrics.from_transcript_only(lyrics.parse_transcript_json(params["transcriptJson"]), dur)
+    else:
+        raise ValueError("Provide lrc, lyricsText + transcriptJson, transcriptJson, or lines")
+    if not doc["lines"]:
+        raise ValueError("No timed lyric lines could be read")
+    out = prod_dir / "Metadata" / "Lyrics" / f"{song['songId']}.json"
+    atomic_write_json(out, doc)
+    low = sum(1 for l in doc["lines"] if l.get("confidence") == "low")
+    return {"path": str(out), "lines": len(doc["lines"]), "lowConfidenceLines": low, "source": doc["source"]}
 
 
 def load_music(prod_dir: Path, song_id: str) -> dict | None:
@@ -310,7 +345,15 @@ def analyze_reference(params, progress=None, cancel=None):
     prev_bp, _ = _latest(meta / "Blueprints" / params["blueprintId"]) if params.get("blueprintId") else (None, None)
     blue = bp.build_blueprint(final_seq, prod, song_id, music_a, previous=prev_bp,
                               explicit_intrinsic=params.get("intrinsicMatchNames"),
-                              masked_clips=(analysis or {}).get("objectMaskedClips"))
+                              masked_clips=(analysis or {}).get("objectMaskedClips"),
+                              ref_lyrics=load_lyrics(prod_dir, song_id))
+    n_text = sum(1 for s in blue["slots"] if s["role"] == "text")
+    lyric_text = sum(1 for s in blue["slots"] if s.get("text") and s["text"]["kind"].startswith("lyric"))
+    if n_text and load_lyrics(prod_dir, song_id) is None:
+        blue["warnings"].append(f"{n_text} text layer(s) found but the reference song has no lyrics; add lyrics so "
+                                "StyleCut can tell which text follows the song.")
+    elif n_text:
+        blue["warnings"].append(f"{n_text} text layer(s): {lyric_text} follow the lyrics, {n_text - lyric_text} are fixed or the title.")
     blue["warnings"] = tech["warnings"] + blue["warnings"]
     bp_path = meta / "Blueprints" / blue["blueprintId"] / f"v{blue['version']}.json"
     atomic_write_json(bp_path, blue)
@@ -367,7 +410,10 @@ def plan_generation(params, progress=None, cancel=None):
         m = mapping.auto_map(blue, prod, song_id, (params.get("overrides") or {}).get(song_id))
         p = plan.build_plan(blue, m, prod, song_id, ref_music, tgt_music,
                             aspect_ratio=params.get("aspectRatio"),
-                            fill_unmatched_sections=bool(params.get("fillUnmatchedSections")))
+                            fill_unmatched_sections=bool(params.get("fillUnmatchedSections")),
+                            tgt_lyrics=load_lyrics(prod_dir, song_id))
+        if any(s.get("text") and s["text"]["kind"].startswith("lyric") for s in blue["slots"]) and load_lyrics(prod_dir, song_id) is None:
+            p["warnings"].insert(0, "Target song has no lyrics: lyric text layers keep the reference words (replace by hand).")
         if tgt_music is None:
             p["warnings"].insert(0, "Target song has no music analysis; timing scaled without beats (low confidence).")
         _add_reframing(p, blue, prod, prod_dir)
@@ -441,6 +487,7 @@ REGISTRY = {
     "hash_file": hash_file,
     "analyze_music": analyze_music,
     "correct_music": correct_music,
+    "set_lyrics": set_lyrics,
     "sync_take": sync_take,
     "calibrate_from_take": calibrate_from_take,
     "analyze_session": analyze_session,

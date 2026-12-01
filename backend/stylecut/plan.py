@@ -14,6 +14,7 @@ repeating the reference slots of the same label, which is reported too.
 from __future__ import annotations
 
 from .production import Production
+from . import lyrics as lyr
 from .timing import beat_to_time, find_occurrence, snap, time_to_beat
 from .util import new_id
 
@@ -49,7 +50,8 @@ def map_song_time(ref: dict | None, tgt: dict | None, anchor: dict) -> tuple[flo
 
 def build_plan(blueprint: dict, mapping: dict, production: Production, target_song_id: str,
                ref_music: dict | None, tgt_music: dict | None, *, aspect_ratio: dict | None = None,
-               fps: float | None = None, fill_unmatched_sections: bool = False, name_suffix: str = "") -> dict:
+               fps: float | None = None, fill_unmatched_sections: bool = False, name_suffix: str = "",
+               tgt_lyrics: dict | None = None) -> dict:
     target = production.song(target_song_id)
     fps = fps or blueprint.get("fps")
     entries = {e["slotId"]: e for e in mapping["entries"]}
@@ -90,6 +92,21 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
                         w.append(f"take starts {-src_in:.2f}s too late for this position; source in clamped to 0")
                         src_in = 0.0
                         conf = _worst(conf, "low")
+        text = None
+        if slot["role"] == "text" and slot.get("text"):
+            rep = lyr.replacement(slot["text"], ts, tgt_lyrics, target["name"], window=(ts, te))
+            if rep["confidence"] == "manual_review" and not rep["text"]:
+                warnings.append(f"Text '{slot['text']['original']}' at {seq_s:.1f}s dropped: {rep['note']}.")
+                return None
+            if "start" in rep:   # lyric-synced in the reference -> follow the target's sung timing
+                seq_s, seq_e = snap(rep["start"] + lead, fps), snap(rep["end"] + lead, fps)
+            conf = _worst(conf, rep["confidence"])
+            if not slot["text"].get("uniformStyling", True):
+                w.append("text layer had mixed styling; replacing the words applies one style to all of them")
+            if rep["confidence"] == "manual_review":
+                w.append(rep["note"])
+            text = {"text": rep["text"], "kind": slot["text"]["kind"], "original": slot["text"]["original"],
+                    "note": rep["note"]}
         asset = production.asset_or_none(e.get("assetId"))
         ref_len = end_anchor["absSec"] - start_anchor["absSec"]
         return {
@@ -104,6 +121,7 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             "refSourceInSec": slot.get("sourceInSec"),
             "components": slot.get("components") or [],
             "timeScale": round((seq_e - seq_s) / ref_len, 6) if ref_len > 0 else 1.0,
+            "text": text,
             "uiAssist": ([{"action": "object_mask", "clipConfidence": slot["objectMask"]["confidence"],
                            "evidence": slot["objectMask"]["evidence"]}] if slot.get("objectMask") else []),
             "mappingMethod": m1 if m1 == m2 else f"{m1}/{m2}",

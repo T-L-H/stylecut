@@ -134,3 +134,50 @@ def test_missing_and_restricted_footage(world):
     assert e["status"] == "manual" and e["userOverride"]
     pl = plan.build_plan(blue, m2, p, s3["songId"], None, None)
     assert any("not assigned" in w for w in pl["warnings"])
+
+
+def text_clip(track, start, end, text):
+    c = clip(track, start, end, 0, f"graphic:{text}", components=[MOTION(), OPACITY(), {
+        "index": 2, "matchName": "AE.ADBE Text", "displayName": "Text",
+        "params": [{"index": 0, "displayName": "Source Text", "value": {"__text": text, "uniform": True}, "readable": True,
+                    "keyframes": []}]}])
+    c["projectItemId"] = None
+    c["mediaPath"] = None
+    return c
+
+
+def test_lyric_text_follows_each_song(world):
+    from stylecut import lyrics
+    p, songs, angles, takes, intro = world
+    s1, s2, _ = songs
+    seq = reference_sequence(p, songs, angles, intro)
+    # chorus of Song One starts at song 8.0 s (seq 10.0); its first line is sung there
+    ref_lyr = lyrics.parse_lrc("[00:00.00]Verse words here\n[00:08.00]We run through the city lights\n[00:12.00]Hold on\n", 24)
+    tgt_lyr = lyrics.parse_lrc("[00:00.00]Other verse\n[00:09.70]Dancing in the pouring rain\n[00:14.00]Again\n", 24)
+    seq["videoTracks"].append({"index": 1, "name": "V2", "transitions": [], "items": [
+        text_clip(1, 10.0, 12.0, "WE RUN THROUGH THE CITY LIGHTS"),
+        text_clip(1, 0.5, 1.8, "Song One"),
+        text_clip(1, 20.0, 21.0, "@artist")]})
+    assign_refs(seq)
+    ref_music = music_analysis(120, [("verse", 4), ("chorus", 4), ("verse", 4)])
+    blue = bp.build_blueprint(seq, p, s1["songId"], ref_music, ref_lyrics=ref_lyr)
+    texts = {s["text"]["original"]: s for s in blue["slots"] if s["role"] == "text"}
+    assert texts["WE RUN THROUGH THE CITY LIGHTS"]["text"]["kind"] == "lyric_line"
+    assert texts["WE RUN THROUGH THE CITY LIGHTS"]["text"]["lyricSynced"] is True
+    assert texts["Song One"]["text"]["kind"] == "song_title"
+    assert texts["@artist"]["text"]["kind"] == "static"
+
+    tgt_music = music_analysis(150, [("verse", 6), ("chorus", 4), ("verse", 4)])
+    m = mapping.auto_map(blue, p, s2["songId"])
+    pl = plan.build_plan(blue, m, p, s2["songId"], ref_music, tgt_music, tgt_lyrics=tgt_lyr)
+    by = {x["text"]["original"]: x for x in pl["placements"] if x.get("text")}
+    lyric = by["WE RUN THROUGH THE CITY LIGHTS"]
+    assert lyric["text"]["text"] == "DANCING IN THE POURING RAIN"
+    assert abs(lyric["startSec"] - (2.0 + 9.7)) < 1 / 30 + 1e-6     # follows the target's sung line, not just the beat
+    assert abs(lyric["endSec"] - (2.0 + 14.0)) < 1 / 30 + 1e-6
+    assert by["Song One"]["text"]["text"] == "Song Two"
+    assert by["@artist"]["text"]["text"] == "@artist"
+    # without target lyrics the words are kept and flagged
+    pl2 = plan.build_plan(blue, m, p, s2["songId"], ref_music, tgt_music, tgt_lyrics=None)
+    l2 = next(x for x in pl2["placements"] if x.get("text") and x["text"]["kind"] == "lyric_line")
+    assert l2["text"]["text"] == "WE RUN THROUGH THE CITY LIGHTS" and l2["confidence"] == "manual_review"

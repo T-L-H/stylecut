@@ -16,6 +16,7 @@ from .production import Production
 from .snapshot import _clips
 from .techniques import chain_of, chain_signature, intrinsic_match_names
 from .timing import anchor
+from . import lyrics as lyr
 from .util import new_id, now_iso, ticks_to_sec
 
 LOCK_TOLERANCE_SEC = 0.05
@@ -63,7 +64,7 @@ def song_time_mapping(final_seq: dict, production: Production, song_id: str) -> 
 
 def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, music: dict | None, *,
                     previous: dict | None = None, explicit_intrinsic: list[str] | None = None,
-                    masked_clips: list[dict] | None = None) -> dict:
+                    masked_clips: list[dict] | None = None, ref_lyrics: dict | None = None) -> dict:
     masked = {m["clipRef"]: m for m in masked_clips or []}
     warnings: list[str] = []
     unsupported: list[dict] = []
@@ -79,7 +80,10 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
         src_in = ticks_to_sec(c.get("inTicks"))
         asset = resolve_asset(c, production)
         role, angle_id, shared_id, take = "unmapped", None, None, None
-        if c.get("isAdjustmentLayer"):
+        text_value = clip_text(c)
+        if text_value is not None:
+            role = "text"
+        elif c.get("isAdjustmentLayer"):
             role = "adjustment_layer"
         elif asset is None:
             role = "unmapped"
@@ -130,6 +134,8 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
             "speed": speed, "disabled": c.get("disabled"),
             "components": c.get("components") or [],
             "techniqueSignature": chain_signature(chain) if chain else None,
+            "text": (dict(lyr.classify(text_value["text"], song_s, ref_lyrics, production.song(ref_song_id)["name"]),
+                          uniformStyling=text_value.get("uniform", True)) if text_value is not None else None),
             "objectMask": ({"confidence": masked[c.get("ref")]["confidence"], "evidence": masked[c.get("ref")]["evidence"]}
                            if c.get("ref") in masked else None),
         })
@@ -174,6 +180,18 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
         "unsupported": unsupported,
         "warnings": warnings,
     }
+
+
+def clip_text(clip: dict) -> dict | None:
+    """Text shown by a graphics clip: the first param whose snapshot value is a MOGRT text
+    ({"__text": ..., "uniform": bool} as written by the panel)."""
+    for comp in clip.get("components") or []:
+        for p in comp.get("params") or []:
+            v = p.get("value")
+            if isinstance(v, dict) and "__text" in v:
+                return {"text": v["__text"], "uniform": v.get("uniform", True), "component": comp.get("matchName"),
+                        "paramIndex": p.get("index")}
+    return None
 
 
 def _fps(seq: dict) -> float | None:

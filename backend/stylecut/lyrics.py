@@ -1,0 +1,271 @@
+"""Lyrics: timing sources, alignment, and lyric-aware text replacement.
+
+Timing sources (best first), all local:
+  1. LRC / enhanced LRC files ([mm:ss.xx] line stamps, optional <mm:ss.xx> word stamps)
+  2. the user's pasted lyrics aligned to Premiere's on-device transcript of the song
+     (Transcript.transcribeClipProjectItem + exportToJSON in the panel)
+  3. the transcript alone (low confidence)
+Singing is hard for speech-to-text, so alignment tolerates misrecognised words and interpolates
+timing for unmatched ones; every line carries a confidence.
+
+Text classification (reference text layer -> what it shows):
+  lyric_line   the line being sung at that moment          -> target line at the mapped moment
+  lyric_words  a contiguous part of that line               -> same word positions in the target line
+  song_title   the reference song's name                     -> target song's name
+  static       anything else (artist name, slogans)          -> unchanged
+"""
+from __future__ import annotations
+
+import difflib
+import json
+import re
+import unicodedata
+
+from . import SCHEMA_VERSION
+
+_TS = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
+_WTS = re.compile(r"<(\d+):(\d+(?:\.\d+)?)>")
+
+
+def norm_word(w: str) -> str:
+    w = unicodedata.normalize("NFKD", w).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9']", "", w).strip("'")
+
+
+def tokens(text: str) -> list[str]:
+    return [t for t in (norm_word(w) for w in text.split()) if t]
+
+
+# ------------------------------------------------------------------ sources
+
+def parse_lrc(text: str, duration: float | None = None) -> dict:
+    lines = []
+    for raw in text.splitlines():
+        stamps = _TS.findall(raw)
+        if not stamps:
+            continue
+        body = _TS.sub("", raw).strip()
+        words = []
+        if _WTS.search(body):
+            parts = re.split(r"(<\d+:\d+(?:\.\d+)?>)", body)
+            t = None
+            for p in parts:
+                m = _WTS.fullmatch(p)
+                if m:
+                    t = int(m.group(1)) * 60 + float(m.group(2))
+                elif p.strip() and t is not None:
+                    for w in p.split():
+                        words.append({"text": w, "start": t, "end": None})
+            body = _WTS.sub("", body)
+            body = re.sub(r"\s+", " ", body).strip()
+        for mm, ss in stamps:
+            lines.append({"start": int(mm) * 60 + float(ss), "end": None, "text": body,
+                          "words": [dict(w) for w in words], "confidence": "high", "source": "lrc"})
+    lines = [l for l in sorted(lines, key=lambda l: l["start"]) if l["text"]]
+    _close_ends(lines, duration)
+    return _doc(lines, "lrc")
+
+
+def parse_transcript_json(text: str) -> list[dict]:
+    """Collect timed words from Premiere's transcript JSON. The exact schema is not documented in the
+    API types, so this accepts any nesting of objects that carry a word/text plus start (+end|duration),
+    in seconds or ticks/milliseconds (heuristically detected). Validate on a real export."""
+    data = json.loads(text) if isinstance(text, str) else text
+    found = []
+
+    def walk(o):
+        if isinstance(o, dict):
+            word = o.get("text", o.get("word", o.get("value")))
+            start = o.get("start", o.get("startTime", o.get("offset")))
+            if isinstance(word, str) and isinstance(start, (int, float)) and len(word.split()) == 1:
+                end = o.get("end", o.get("endTime"))
+                dur = o.get("duration")
+                if end is None and isinstance(dur, (int, float)):
+                    end = start + dur
+                found.append({"text": word, "start": float(start), "end": float(end) if end is not None else None,
+                              "confidence": o.get("confidence")})
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    walk(data)
+    if not found:
+        return []
+    mx = max(w["start"] for w in found)
+    scale = 1.0
+    if mx > 254016000000 / 10:        # Premiere ticks
+        scale = 1 / 254016000000
+    elif mx > 20000:                  # milliseconds
+        scale = 1 / 1000
+    for w in found:
+        w["start"] *= scale
+        if w["end"] is not None:
+            w["end"] *= scale
+    found.sort(key=lambda w: w["start"])
+    return found
+
+
+def align(lyrics_text: str, words: list[dict], duration: float | None = None) -> dict:
+    """Align the user's lyric lines to transcript words (difflib on normalised tokens).
+    Matched words get transcript times; unmatched get interpolated times; line confidence reflects
+    the share of matched words."""
+    lines_text = [l.strip() for l in lyrics_text.splitlines() if l.strip() and not l.strip().startswith("[")]
+    lyric_tokens, owner = [], []
+    for i, l in enumerate(lines_text):
+        for t in l.split():
+            if norm_word(t):
+                lyric_tokens.append(t)
+                owner.append(i)
+    tw = [norm_word(w["text"]) for w in words]
+    sm = difflib.SequenceMatcher(a=[norm_word(t) for t in lyric_tokens], b=tw, autojunk=False)
+    times: list[float | None] = [None] * len(lyric_tokens)
+    for a, b, n in sm.get_matching_blocks():
+        for k in range(n):
+            times[a + k] = words[b + k]["start"]
+    matched = [t is not None for t in times]
+    times = _interpolate(times, duration or (words[-1]["start"] + 2 if words else 0))
+    lines = []
+    for i, text in enumerate(lines_text):
+        idx = [k for k, o in enumerate(owner) if o == i]
+        if not idx:
+            continue
+        share = sum(matched[k] for k in idx) / len(idx)
+        lines.append({"start": times[idx[0]], "end": None, "text": text,
+                      "words": [{"text": lyric_tokens[k], "start": times[k], "end": None, "matched": matched[k]} for k in idx],
+                      "confidence": "high" if share >= 0.8 else "medium" if share >= 0.5 else "low",
+                      "source": "aligned_transcript"})
+    _close_ends(lines, duration)
+    doc = _doc(lines, "aligned_transcript")
+    doc["matchedShare"] = round(sum(matched) / max(1, len(matched)), 3)
+    return doc
+
+
+def from_transcript_only(words: list[dict], duration: float | None = None, gap: float = 0.9) -> dict:
+    """No lyrics supplied: group transcript words into lines at pauses. Low confidence."""
+    lines, cur = [], []
+    for w in words:
+        if cur and w["start"] - (cur[-1]["end"] or cur[-1]["start"]) > gap:
+            lines.append(cur)
+            cur = []
+        cur.append(w)
+    if cur:
+        lines.append(cur)
+    out = [{"start": l[0]["start"], "end": None, "text": " ".join(w["text"] for w in l),
+            "words": [{"text": w["text"], "start": w["start"], "end": w["end"]} for w in l],
+            "confidence": "low", "source": "transcript"} for l in lines]
+    _close_ends(out, duration)
+    return _doc(out, "transcript")
+
+
+def _interpolate(times: list[float | None], end: float) -> list[float]:
+    n = len(times)
+    known = [i for i, t in enumerate(times) if t is not None]
+    if not known:
+        return [end * i / max(1, n) for i in range(n)]
+    out = list(times)
+    for i in range(n):
+        if out[i] is not None:
+            continue
+        prev = max((k for k in known if k < i), default=None)
+        nxt = min((k for k in known if k > i), default=None)
+        if prev is not None and nxt is not None:
+            out[i] = times[prev] + (times[nxt] - times[prev]) * (i - prev) / (nxt - prev)
+        elif prev is not None:
+            out[i] = times[prev] + 0.3 * (i - prev)
+        else:
+            out[i] = max(0.0, times[nxt] - 0.3 * (nxt - i))
+    return out
+
+
+def _close_ends(lines: list[dict], duration: float | None) -> None:
+    for i, l in enumerate(lines):
+        nxt = lines[i + 1]["start"] if i + 1 < len(lines) else (duration if duration else l["start"] + 4.0)
+        l["end"] = round(min(nxt, l["start"] + 8.0), 4) if l.get("end") is None else l["end"]
+        l["start"] = round(l["start"], 4)
+        ws = l.get("words") or []
+        for j, w in enumerate(ws):
+            if w.get("end") is None:
+                w["end"] = ws[j + 1]["start"] if j + 1 < len(ws) else l["end"]
+            w["start"], w["end"] = round(w["start"], 4), round(w["end"], 4)
+
+
+def _doc(lines: list[dict], source: str) -> dict:
+    return {"schemaVersion": SCHEMA_VERSION, "source": source, "lines": lines}
+
+
+# ------------------------------------------------------------------ lookups
+
+def line_at(lyrics: dict | None, t: float, tolerance: float = 0.35) -> tuple[int, dict] | tuple[None, None]:
+    """Line being sung at song time t (or starting within `tolerance` after it)."""
+    if not lyrics:
+        return None, None
+    for i, l in enumerate(lyrics["lines"]):
+        if l["start"] - tolerance <= t < l["end"]:
+            return i, l
+    return None, None
+
+
+# ------------------------------------------------------------------ classification & replacement
+
+def classify(text: str, song_t: float, lyrics: dict | None, song_name: str | None) -> dict:
+    """What does a reference text layer show? Returns a TextRole dict."""
+    tt = tokens(text)
+    if song_name and tt and tt == tokens(song_name):
+        return {"kind": "song_title", "original": text}
+    i, line = line_at(lyrics, song_t)
+    if line is not None and tt:
+        lt = tokens(line["text"])
+        r = difflib.SequenceMatcher(a=tt, b=lt).ratio()
+        if r >= 0.85 and abs(len(tt) - len(lt)) <= 1:
+            synced = abs(song_t - line["start"]) <= 0.35
+            return {"kind": "lyric_line", "original": text, "lineIndex": i, "lyricSynced": synced,
+                    "allCaps": text.isupper(), "match": round(r, 3)}
+        # contiguous span of the line (e.g. a single emphasised word)
+        for start in range(len(lt)):
+            if lt[start:start + len(tt)] == tt:
+                return {"kind": "lyric_words", "original": text, "lineIndex": i, "wordStart": start, "wordCount": len(tt),
+                        "fromEnd": len(lt) - (start + len(tt)), "allCaps": text.isupper(),
+                        "lyricSynced": bool(line.get("words")) and abs(song_t - line["words"][start]["start"]) <= 0.35}
+    return {"kind": "static", "original": text}
+
+
+def replacement(role: dict, mapped_t: float, tgt_lyrics: dict | None, tgt_song_name: str,
+                window: tuple[float, float] | None = None) -> dict:
+    """New text for a target song. Returns {text, start?, end?, confidence, note}."""
+    kind = role["kind"]
+    if kind == "static":
+        return {"text": role["original"], "confidence": "high", "note": "unchanged"}
+    if kind == "song_title":
+        t = tgt_song_name.upper() if role["original"].isupper() else tgt_song_name
+        return {"text": t, "confidence": "high", "note": "target song title"}
+    if not tgt_lyrics:
+        return {"text": role["original"], "confidence": "manual_review",
+                "note": "target song has no lyrics: kept reference text, replace it by hand"}
+    i, line = line_at(tgt_lyrics, mapped_t, tolerance=0.6)
+    if line is None and window:
+        # nearest line starting inside the slot window
+        cands = [l for l in tgt_lyrics["lines"] if window[0] - 0.6 <= l["start"] < window[1]]
+        line = cands[0] if cands else None
+    if line is None:
+        return {"text": "", "confidence": "manual_review", "note": "no lyric sung at this point of the target song"}
+    caps = (lambda s: s.upper()) if role.get("allCaps") else (lambda s: s)
+    conf = line.get("confidence", "medium")
+    if kind == "lyric_line":
+        out = {"text": caps(line["text"]), "confidence": conf, "note": "target lyric line"}
+        if role.get("lyricSynced"):
+            out.update(start=line["start"], end=line["end"])
+        return out
+    words = line["text"].split()
+    n = role.get("wordCount", 1)
+    # keep position relative to the nearer end of the line (e.g. "last word" stays the last word)
+    if role.get("fromEnd", 0) < role.get("wordStart", 0):
+        s = max(0, len(words) - role.get("fromEnd", 0) - n)
+    else:
+        s = min(role.get("wordStart", 0), max(0, len(words) - n))
+    span = words[s:s + n]
+    out = {"text": caps(" ".join(span)), "confidence": conf, "note": f"words {s + 1}-{s + len(span)} of the target line"}
+    lw = line.get("words") or []
+    if role.get("lyricSynced") and len(lw) == len(words) and span:
+        out.update(start=lw[s]["start"], end=lw[s + len(span) - 1]["end"])
+    return out
