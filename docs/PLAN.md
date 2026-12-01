@@ -20,7 +20,7 @@
 | 13 | Timeline generation | **Built**, fake-tested | `premiere/src/generator.js`, `plan.py` |
 | 14 | Batch generation | **Built** (sequential, cancellable, per-song report) | panel "Replicate" |
 | 15 | End-to-end with real media | Pending hardware | |
-| 16 | UI assist (Object Mask + speed via on-screen automation) | Core done: Object Mask attribution (backend), geometry + request/result messages (StyleCutKit, tested). Screen reading + clicking: on the Mac | `StyleCutKit/UIAssist.swift`, `apple/Bridge/UIAssist/` (to create) |
+| 16 | UI assist (Object Mask + speed via on-screen automation) | **Built**: attribution (backend, tested), geometry + messages (StyleCutKit, tested in CI), Bridge runner + settings (builds in CI), panel round trip with API verification (tested vs fake Bridge). **Not run against real Premiere** — VALIDATION §G | `StyleCutKit/UIAssist.swift`, `apple/Bridge/UIAssist/`, `premiere/src/uiassist.js` |
 
 ## Recommended order on the Mac (laptop session)
 

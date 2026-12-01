@@ -83,3 +83,17 @@ JSON.stringify(await takeSnapshot([s]), null, 1)
       `generator.js` to see if Premiere skips linked audio; prefer that if it works.
 - [ ] Aspect ratio 16:9 from a 9:16 reference: frame changes; transforms flagged for review.
 - [ ] Undo (Cmd-Z) removes generation steps one transaction at a time.
+
+## G. UI assist (Object Mask) — the assumptions to confirm
+
+- [ ] Which keyboard shortcut selects the Object Mask tool on your build (Keyboard Shortcuts dialog)? Enter it in
+      Bridge → UI Assist.
+- [ ] Calibrate with the Program Monitor zoom at **Fit**; a test click at the subject lands on the performer.
+- [ ] After the click, what starts tracking? Is there a visible "Track" text label the on-device text recognition
+      can find? If not, note the control and adapt `UIAssistRunner.objectMask`.
+- [ ] Does adding an Object Mask change anything readable in the clip's snapshot (a component or param)? This
+      decides how strong the panel's verification is (`premiere/src/uiassist.js`).
+- [ ] Learning: does `hasObjectMask` flip in the same snapshot step as the clip's component change? Check that
+      the Blueprint marks the right clip (`objectMask` on the slot).
+- [ ] Esc stops the assist; with the reference sequence active the request is refused.
+- [ ] Speed: Cmd-R opens Speed/Duration and the typed value is applied (verify with `getSpeed()`).

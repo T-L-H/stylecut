@@ -12,10 +12,15 @@ _Living document, updated at every milestone. Read this first when continuing on
 5. **Apple apps:** `brew install xcodegen && cd apple && xcodegen && open StyleCut.xcodeproj`, set your signing
    team. Both apps already build in CI; next is running them: AirPods routing on a real iPhone (risk R1),
    then pairing + transfer + resume.
-6. **UI assist (new, phase 16 in `docs/PLAN.md`):** reproduce Object Masks (and speed changes) that the API
-   cannot, by reading Premiere's screen locally (Apple Vision text recognition + `CGEvent` clicks) and
-   verifying each step through the API. Claude computer use is an opt-in fallback and the tool to develop
-   and test it in the laptop session. Not started.
+6. **UI assist (phase 16 in `docs/PLAN.md`):** built end to end but never run against real Premiere. In the
+   Bridge → UI Assist tab: grant Accessibility, set the Object Mask tool shortcut, calibrate the Program
+   Monitor, enable. In the panel after generating: "Run UI Assist". Work through `docs/VALIDATION.md` §G
+   (ideally with Claude driving via computer use). Claude computer use as an in-product fallback: not built.
+
+## CI
+
+`.github/workflows/ci.yml` runs on every push: backend pytest + panel test (Linux), StyleCutKit `swift test`,
+and unsigned builds of both apps (macOS). macOS minutes on a private repo count 10× against the free quota.
 
 ## Where things stand
 
@@ -52,7 +57,7 @@ Source: `@adobe/premierepro@27.0.0` type declarations + Adobe UXP docs. Details:
 
 ## Deliberately not built yet
 
-- UI assist for Object Mask / speed (phase 16, `docs/PLAN.md`).
+- In-product Claude computer-use fallback for the UI assist (opt-in; phase 16).
 
 - Optional macOS screen capture during Learning Sessions (spec 9.8, supplementary): design in `docs/CAPABILITIES.md` §6.
 - Background transfer continuation on iOS (`BGProcessingTask`); transfers resume when the app is foregrounded.
