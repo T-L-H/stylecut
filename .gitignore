@@ -8,3 +8,8 @@ build/
 DerivedData/
 *.xcuserstate
 xcuserdata/
+.backend/
+apple/StyleCut.xcodeproj/
+apple/build/
+apple/Bridge/Info.plist
+apple/Remote/Info.plist
