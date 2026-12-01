@@ -1,5 +1,33 @@
 # Live Validation Results
 
+> **STOPPED (2026-12-01 09:13, local session): a macOS password prompt is open.** After the Bridge fix below was
+> rebuilt and relaunched, macOS showed a **SecurityAgent** (Keychain) prompt: the Bridge reads its pairing secret
+> from the login Keychain on launch, and the rebuilt app has a new ad-hoc signature. Per the session rules nothing
+> was typed into it. **To continue:** answer the prompt yourself ("Always Allow" with your login password), check that
+> Bridge → Backend shows Running (`pgrep -fl stylecut-backend`), then reload the plugin in UDT. The backend is
+> **not running** until then. Next: D (Learning Session), E (Blueprint/Style/Techniques, re-analyze with the tempo
+> fix), F (generate Song B), H, G.
+
+## Summary of this session (computer use, Premiere Pro 27.0)
+
+**Passed:** B (earlier) · reference edit "Song A Master" built (1080x1920 30p, 39 s) · Reference set · .lrc import for
+both songs · Analyze All · Sync All Takes (all −2.002 s, high, signal and metadata agree) · C snapshot reading
+(times, chain, params, keyframes, marker, Object Mask presence).
+
+**Failed or limited (live API facts):** overwrite ignored in/out set in the same transaction · UXP `<select>` reads
+`undefined` · keyframe ticks are media-relative · transitions unreadable (`getTrackItems(TRANSITION)` throws or
+returns empty fields) · Type-tool Source Text unreadable (null) · Object Mask presence only, not tied to a clip ·
+27.0 has no mask buttons under Opacity · librosa tempo quantised (117.45 for 120) · demo sections: boundaries right,
+intro missed, chorus/verse swapped (equal loudness in synthetic audio) · Bridge hung at 130 % CPU after backend Stop.
+
+**Changed (all pushed to main):** `generator.placeRange()` (in/out in own transaction + verify/correct) ·
+`render()` keeps form values, `fieldValue()` for selects, props coerced to strings · `keyframeTime()` media-relative ·
+snapshot reports unreadable Source Text and transitions · tempo refined from the beat grid (now 120.00 / 140.00) ·
+one label correction no longer marks every section "yours" · Bridge pipe EOF loop fixed · dev helper
+`premiere/dev/build_reference.js`. Backend tests 38/38, panel test pass after every change.
+
+**Not done yet:** D, rest of E, F, H, G; relink (B); 3-minute snapshot timing.
+
 Machine: MacBook Pro (Apple Silicon), macOS, Xcode 16.2. Premiere Pro **2027 (27.0.0)**, UXP 9.4.0, UXP Developer Tools 2.4.0.
 
 ## A. Panel loads and permissions — PASS (with one finding)
@@ -91,6 +119,31 @@ the reference (`createCloneAction`), so "Song A Master" stayed untouched.
 - **Text layer:** Source Text is **not readable** (see H).
 - **Speed:** 43 ms for the 13-clip reference (≈3 ms/clip → ≈0.2 s estimated for 60 clips); 39 ms for C Test, but
   **645 ms once the sequence contained an Object Mask and a transition**. A real 3-minute edit was not timed.
+
+## E. Analysis — partial
+
+- **Music → Analyze All** (backend before the tempo fix): Song A **117.454 BPM** (truth 120), Song B **143.555 BPM**
+  (truth 140); candidates half/double listed. Beats and downbeats are accurate (Song A downbeats 2.02, 4.02, 6.01, …
+  every ~2.0 s; downbeat confidence high).
+  **Finding (fixed):** the reported tempo is librosa's bin-quantised global tempo. → `music.refine_tempo()` fits the
+  beat grid: **120.002 / 140.003** on the same files (needs the backend restarted; see the note at the top).
+- **Sections:** Song A 0–12.03 / 12.03–20.02 / 20.02–28.03 / 28.03–37 (truth: intro 0–4, verse 4–12, chorus 12–20,
+  verse 20–28, chorus 28–36); Song B boundaries 13.75 / 20.6 / 27.45 (truth 13.71 / 20.57 / 27.43). Boundaries right;
+  the 2-bar intro is below the 16-beat minimum section and merges into the first verse; labels chorus/verse are
+  **swapped** in both songs, because the synthetic demo gives every section the same loudness and the heuristic picks the
+  loudest repeated cluster as chorus. A limit of the test material, not changed. Real songs needed.
+- **Correct a label:** Song A 0–12 s chorus → verse saved. **Finding (fixed):** every section then showed "yours".
+  `apply_corrections` overwrote each section's `labelSource`; it now keeps the source the panel sends (test added).
+- **Sync → Sync All Takes:** all four takes **−2.002 s**, `signal_analysis`, confidence high, "signal and metadata agree
+  within 2 ms". Matches the 2.0 s pre-roll on the timeline.
+- Blueprint / Style / Techniques: not yet run.
+
+## Apps: StyleCut Bridge
+
+- **Finding (fixed):** Bridge → Backend → **Stop** ended the backend, but the Bridge kept showing "Running", stopped
+  answering accessibility and used **~130 % CPU**. The stdout pipe's `readabilityHandler` fired forever on EOF (empty
+  `availableData`). → `BackendLauncher` clears the handler on EOF and on termination. Rebuilt (Debug, ad-hoc) —
+  BUILD SUCCEEDED; relaunch triggered the Keychain prompt in the note above.
 
 ## Backend / apps on the Mac
 

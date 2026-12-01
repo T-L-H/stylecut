@@ -76,10 +76,17 @@ final class BackendLauncher: ObservableObject {
         p.standardOutput = pipe
         p.standardError = pipe
         pipe.fileHandleForReading.readabilityHandler = { [weak self] h in
-            let s = String(data: h.availableData, encoding: .utf8) ?? ""
+            let data = h.availableData
+            // EOF: availableData is empty forever after the backend exits. Without this the handler fires in a
+            // tight loop and floods the main actor (live finding: Bridge hung at 130 % CPU after Stop).
+            if data.isEmpty { h.readabilityHandler = nil; return }
+            let s = String(data: data, encoding: .utf8) ?? ""
             Task { @MainActor in self?.lastOutput = String(((self?.lastOutput ?? "") + s).suffix(4000)) }
         }
-        p.terminationHandler = { [weak self] _ in Task { @MainActor in self?.running = false; self?.process = nil } }
+        p.terminationHandler = { [weak self] _ in
+            pipe.fileHandleForReading.readabilityHandler = nil
+            Task { @MainActor in self?.running = false; self?.process = nil }
+        }
         do { try p.run(); process = p; running = true } catch { lastOutput = "Could not start backend: \(error.localizedDescription)" }
     }
 
