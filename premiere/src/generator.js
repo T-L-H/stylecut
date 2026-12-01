@@ -161,13 +161,15 @@ function keyframeTime(kfTicks, pl) {
   return P.secs(pl.sourceInSec + (t - refIn) * scale);
 }
 
-async function applyParams(proj, comp, saved, pl, slotReport, label) {
-  const n = await safe(() => comp.getParamCount(), 0);
+// getComp(): the component, fetched fresh (27.0 invalidates wrappers after transactions).
+async function applyParams(proj, getComp, saved, pl, slotReport, label) {
+  const n = await safe(async () => (await getComp()).getParamCount(), 0);
   for (const sp of saved.params || []) {
     if (sp.index >= n) { slotReport.unsup(pl, `${label}.${sp.displayName || sp.index}`, "parameter missing on target"); continue; }
     if (sp.readable === false) { slotReport.unsup(pl, `${label}.${sp.displayName || sp.index}`, "value was not readable on the reference"); continue; }
-    const param = comp.getParam(sp.index);
+    if (sp.displayName === "" && !(sp.keyframes && sp.keyframes.length)) continue;  // internal state params (see snapshot diff)
     try {
+      let param = (await getComp()).getParam(sp.index);
       if (sp.keyframes && sp.keyframes.length) {
         P.transactWith(proj, "StyleCut: keyframes", () => {
           const acts = [param.createSetTimeVaryingAction(true)];
@@ -180,6 +182,7 @@ async function applyParams(proj, comp, saved, pl, slotReport, label) {
         });
         for (const kf of sp.keyframes) {
           if (kf.interpolation == null) continue;
+          param = (await getComp()).getParam(sp.index);
           P.transactWith(proj, "StyleCut: interpolation", () => [
             param.createSetInterpolationAtKeyframeAction(keyframeTime(kf.ticks, pl), kf.interpolation, false)]);
         }
@@ -192,43 +195,39 @@ async function applyParams(proj, comp, saved, pl, slotReport, label) {
   }
 }
 
-async function rebuildComponents(proj, item, pl, kind, report) {
-  const chain = await item.getComponentChain();
-  const present = () => {
-    const n = chain.getComponentCount();
-    const arr = [];
-    for (let i = 0; i < n; i++) arr.push(chain.getComponentAtIndex(i));
-    return arr;
-  };
-  const used = new Set();
+// getItem(): the placed track item, looked up fresh. Components are addressed by index, never held.
+async function rebuildComponents(proj, getItem, pl, kind, report) {
+  const chainNow = async () => (await getItem()).getComponentChain();
+  const used = new Set();  // component indices already matched
   for (const saved of pl.components || []) {
-    let comps = present();
-    let target = null;
-    for (const c of comps) {
-      if (used.has(c)) continue;
-      if ((await safe(() => c.getMatchName(), "")) === saved.matchName) { target = c; break; }
+    let chain = await chainNow();
+    let idx = -1;
+    for (let i = 0; i < chain.getComponentCount(); i++) {
+      if (used.has(i)) continue;
+      if ((await safe(() => chain.getComponentAtIndex(i).getMatchName(), "")) === saved.matchName) { idx = i; break; }
     }
-    if (!target) {
+    if (idx < 0) {
       try {
         const comp = kind === "video"
           ? await ppro.VideoFilterFactory.createComponent(saved.matchName)
-          : await ppro.AudioFilterFactory.createComponentByDisplayName(saved.displayName, item);
+          : await ppro.AudioFilterFactory.createComponentByDisplayName(saved.displayName, await getItem());
         P.transactWith(proj, "StyleCut: add effect", () => [chain.createAppendComponentAction(comp)]);
-        comps = present();
-        target = comps[comps.length - 1];
+        chain = await chainNow();
+        idx = chain.getComponentCount() - 1;
       } catch (e) {
         report.unsup(pl, saved.displayName || saved.matchName, `effect could not be created: ${e.message}`);
         continue;
       }
     }
-    used.add(target);
-    await applyParams(proj, target, saved, pl, report, saved.displayName || saved.matchName);
+    used.add(idx);
+    const at = idx;
+    await applyParams(proj, async () => (await chainNow()).getComponentAtIndex(at), saved, pl, report, saved.displayName || saved.matchName);
   }
 }
 
 async function placeOne(proj, seq, pl, items, report, opts) {
   const pid = pl.assetId ? items.byAsset[pl.assetId] : pl.reuseProjectItemId;
-  const projectItem = pid ? items.byId.get(pid) : null;
+  const projectItem = pid ? await items.get(pid) : null;
   if (!projectItem) return report.fail(pl, pl.assetId ? "asset not imported into this project" : "no media for slot");
   const dur = pl.endSec - pl.startSec;
   const vIdx = pl.trackKind === "video" ? pl.trackIndex : 0;
@@ -240,10 +239,12 @@ async function placeOne(proj, seq, pl, items, report, opts) {
     inSec: pl.sourceInSec, outSec: pl.sourceInSec + dur, atSec: pl.startSec, vIdx, aIdx, kind: pl.trackKind });
   if (!item) return report.fail(pl, "clip placed but not found on the track");
   if (method === "unverified") report.warnings.push(`${pl.name || pl.slotId}: source range could not be verified after placing; check lip-sync.`);
-  if (pl.disabled) P.transactWith(proj, "StyleCut: disable", () => [item.createSetDisabledAction(true)]);
+  const getItem = async () => (await itemCovering(pl.trackKind === "video" ? await seq.getVideoTrack(pl.trackIndex)
+    : await seq.getAudioTrack(pl.trackIndex), pl.startSec + dur / 2)) || item;
+  if (pl.disabled) { const it = await getItem(); P.transactWith(proj, "StyleCut: disable", () => [it.createSetDisabledAction(true)]); }
   if (pl.speed != null && Math.abs(pl.speed - 1) > 1e-6) report.unsup(pl, "speed", `reference speed ${pl.speed} cannot be set through the API`);
-  await rebuildComponents(proj, item, pl, pl.trackKind, report);
-  if (pl.reframe) await applyReframe(proj, item, pl, report);
+  await rebuildComponents(proj, getItem, pl, pl.trackKind, report);
+  if (pl.reframe) await applyReframe(proj, await getItem(), pl, report);
   for (const a of pl.uiAssist || []) {
     report.uiAssist.push({ slotId: pl.slotId, name: pl.name, action: a.action, atSec: pl.startSec, endSec: pl.endSec,
                            trackIndex: pl.trackIndex, subject: a.subject || null, sourceSize: a.sourceSize || null,
@@ -454,7 +455,15 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal } =
 
   const state = await loadItemMap(productionDir, proj.guid.toString());
   const all = await P.allProjectItems(proj);
-  const items = { byAsset: state.map, byId: new Map(all.map((e) => [e.item.getId(), e.item])) };
+  // Project items are looked up fresh for every placement (27.0 invalidates wrappers during long runs).
+  const items = {
+    byAsset: state.map,
+    async get(pid) {
+      const found = (await P.allProjectItems(proj)).find((e) => e.item.getId() === pid);
+      return found ? found.item : null;
+    },
+  };
+  void all;
   // Camera (take) audio goes to one extra, muted track so it never mixes with the song.
   const cameraAudioTrack = await seq.getAudioTrackCount();
   const cameraAudioSlots = new Map(plan.placements
@@ -468,10 +477,15 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal } =
   for (let i = 0; i < total; i++) {
     if (signal && signal.aborted) { report.warnings.push("Generation cancelled; sequence left partially built."); break; }
     const pl = media[i];
+    const opts = { cameraAudioTrack, cameraAudioSlots };
     try {
-      await placeOne(proj, seq, pl, items, report, { cameraAudioTrack, cameraAudioSlots });
+      await placeOne(proj, seq, pl, items, report, opts);
     } catch (e) {
-      report.fail(pl, e.message, e);
+      // A stale-handle error is retried once with everything looked up again.
+      if (/no longer valid/i.test(String(e && e.message))) {
+        try { await placeOne(proj, seq, pl, items, report, opts); report.warnings.push(`${pl.name || pl.slotId}: placed on retry (stale Premiere handle).`); }
+        catch (e2) { report.fail(pl, e2.message, e2); }
+      } else report.fail(pl, e.message, e);
     }
     if (onProgress) onProgress((i + 1) / (total + 1));
   }
