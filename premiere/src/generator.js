@@ -82,37 +82,55 @@ async function findItem(track, startSec) {
 // track item(s) are corrected with createSetInPointAction + createSetEndAction.
 // Returns { item, method } where method is "inout", "trackitem" or "unverified".
 async function placeRange(proj, seq, projectItem, { inSec, outSec, atSec, vIdx, aIdx, kind = "video" }) {
+  // Live finding (27.0): track-item and editor wrappers can become invalid after any transaction ("The script
+  // object is no longer valid."). So nothing is reused across transactions: the editor is fetched inside each
+  // action builder and items are looked up again (by the middle of their planned range) before every step.
   const clip = ppro.ClipProjectItem.cast(projectItem);
-  const editor = ppro.SequenceEditor.getEditor(seq);
   const dur = outSec - inSec;
+  const mid = atSec + dur / 2;
   P.transactWith(proj, "StyleCut: source range", () => [clip.createSetInOutPointsAction(P.secs(inSec), P.secs(outSec))]);
-  P.transactWith(proj, "StyleCut: place clip", () => [editor.createOverwriteItemAction(projectItem, P.secs(atSec), vIdx, aIdx)]);
+  P.transactWith(proj, "StyleCut: place clip", () => [ppro.SequenceEditor.getEditor(seq).createOverwriteItemAction(projectItem, P.secs(atSec), vIdx, aIdx)]);
   P.transactWith(proj, "StyleCut: reset source in/out", () => [clipItemClear(clip)]);
-  const main = await findItem(kind === "video" ? await seq.getVideoTrack(vIdx) : await seq.getAudioTrack(aIdx), atSec);
-  if (!main) return { item: null, method: "unverified" };
   const audioTracks = await seq.getAudioTrackCount();
-  const linked = kind === "video" && aIdx >= 0 && aIdx < audioTracks ? await findItem(await seq.getAudioTrack(aIdx), atSec) : null;
+  const targets = [{ k: kind, i: kind === "video" ? vIdx : aIdx }];
+  if (kind === "video" && aIdx >= 0 && aIdx < audioTracks) targets.push({ k: "audio", i: aIdx });
+  const look = async (t) => itemCovering(t.k === "video" ? await seq.getVideoTrack(t.i) : await seq.getAudioTrack(t.i), mid);
+  if (!(await look(targets[0]))) return { item: null, method: "unverified" };
   // Within half a frame of the sequence counts as placed exactly (Premiere snaps to frames).
   const frameSec = await safe(async () => Number((await seq.getTimebase()).ticksNumber ?? (await seq.getTimebase())) / TICKS_PER_SECOND, 1 / 30);
   const tol = (Number.isFinite(frameSec) && frameSec > 0 ? frameSec : 1 / 30) / 2 + 1e-6;
   const inOk = async (it) => Math.abs((await it.getInPoint()).seconds - inSec) < tol;
   const endOk = async (it) => Math.abs((await it.getEndTime()).seconds - (atSec + dur)) < tol;
   let method = "inout";
-  for (const it of [main, linked].filter(Boolean)) {
-    // Actions are created inside transactWith: creating them outside lockedAccess throws
-    // "Requires locked access" (live 27.0).
+  for (const t of targets) {
+    // Actions are created inside transactWith: creating them outside lockedAccess throws "Requires locked access".
+    let it = await look(t);
+    if (!it) continue;
     if (!(await inOk(it))) {
-      // Setting the in point trims the head, so the start moves too (live 27.0: a one-frame gap appeared);
-      // move the item back by the offset (createMoveAction is relative) and re-trim the tail.
+      // Setting the in point trims the head, so the start moves too (live: a one-frame gap appeared); move the
+      // item back by the offset (createMoveAction is relative) and re-trim the tail.
       P.transactWith(proj, "StyleCut: source in", () => [it.createSetInPointAction(P.secs(inSec))]);
-      const drift = atSec - (await it.getStartTime()).seconds;
-      if (Math.abs(drift) >= tol) P.transactWith(proj, "StyleCut: restore start", () => [it.createMoveAction(P.secs(drift))]);
+      it = await look(t);
+      const drift = it ? atSec - (await it.getStartTime()).seconds : 0;
+      if (it && Math.abs(drift) >= tol) P.transactWith(proj, "StyleCut: restore start", () => [it.createMoveAction(P.secs(drift))]);
       method = "trackitem";
+      it = await look(t);
     }
-    if (!(await endOk(it))) P.transactWith(proj, "StyleCut: trim", () => [it.createSetEndAction(P.secs(atSec + dur))]);
+    if (it && !(await endOk(it))) P.transactWith(proj, "StyleCut: trim", () => [it.createSetEndAction(P.secs(atSec + dur))]);
   }
-  if (!(await inOk(main)) || !(await endOk(main))) method = "unverified";
+  const main = await look(targets[0]);
+  if (!main || !(await inOk(main)) || !(await endOk(main))) method = "unverified";
   return { item: main, method };
+}
+
+// The clip on `track` that covers time `t` (seconds), if any.
+async function itemCovering(track, t) {
+  if (!track) return null;
+  for (const it of P.clipItems(track)) {
+    const st = (await it.getStartTime()).seconds, en = (await it.getEndTime()).seconds;
+    if (st - EPS <= t && t < en - EPS) return it;
+  }
+  return null;
 }
 const clipItemClear = (clip) => clip.createClearInOutPointsAction();
 
@@ -311,7 +329,6 @@ async function verifyText(param, expected) {
 
 async function placeTextLayers(proj, seq, texts, kept, plan, report) {
   if (!texts.length) return;
-  const editor = ppro.SequenceEditor.getEditor(seq);
   const far = Math.max(...plan.placements.map((p) => p.endSec), 0) + 3600;
   // 1. park every kept layer far beyond the end so moves never collide
   let k = 0;
@@ -330,7 +347,7 @@ async function placeTextLayers(proj, seq, texts, kept, plan, report) {
     const track = await seq.getVideoTrack(await original.getTrackIndex());
     for (let c = 1; c < n; c++) {
       const before = new Set(P.clipItems(track));
-      P.transactWith(proj, "StyleCut: duplicate text", () => [editor.createCloneTrackItemAction(original, P.secs(20 * c), 0, 0, true, false)]);
+      P.transactWith(proj, "StyleCut: duplicate text", () => [ppro.SequenceEditor.getEditor(seq).createCloneTrackItemAction(original, P.secs(20 * c), 0, 0, true, false)]);
       const copy = P.clipItems(track).find((x) => !before.has(x));
       if (copy) pools.get(base).push(copy);
     }
@@ -338,15 +355,19 @@ async function placeTextLayers(proj, seq, texts, kept, plan, report) {
   // 3. place each text in time order and replace its words
   const placed = new Set();
   for (const pl of texts.sort((a, b) => a.startSec - b.startSec)) {
-    const item = (pools.get(baseSlot(pl.slotId)) || []).shift();
+    let item = (pools.get(baseSlot(pl.slotId)) || []).shift();
     if (!item) { report.fail(pl, "text layer not found in the cloned sequence"); continue; }
     try {
+      const trackIndex = await item.getTrackIndex();
       const dur = (await item.getEndTime()).seconds - (await item.getStartTime()).seconds;
       // createMoveAction takes an OFFSET, not a target time (live 27.0).
       const delta = pl.startSec - (await item.getStartTime()).seconds;
       P.transactWith(proj, "StyleCut: place text", () => [item.createMoveAction(P.secs(delta))]);
+      // Wrappers can be invalid after a transaction: look the moved layer up again.
+      item = (await itemCovering(await seq.getVideoTrack(trackIndex), pl.startSec + Math.min(dur, pl.endSec - pl.startSec) / 2)) || item;
       if (Math.abs(dur - (pl.endSec - pl.startSec)) > EPS) {
         P.transactWith(proj, "StyleCut: text duration", () => [item.createSetEndAction(P.secs(pl.endSec))]);
+        item = (await itemCovering(await seq.getVideoTrack(trackIndex), (pl.startSec + pl.endSec) / 2)) || item;
         if (pl.endSec - pl.startSec < dur) report.warnings.push(`Text "${pl.text.text || pl.name || pl.slotId}" is shorter than in the reference; check its out-animation.`);
       }
       if (pl.text.text !== pl.text.original) {
