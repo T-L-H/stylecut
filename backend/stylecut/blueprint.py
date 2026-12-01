@@ -185,7 +185,7 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
     }
 
 
-GRAPHIC_TEXT_COMPONENTS = ("AE.ADBE Text", "AE.ADBE Graphic Group")
+GRAPHIC_TEXT_COMPONENTS = ("AE.ADBE Text", "AE.ADBE Graphic Group", "AE.ADBE Capsule")  # Capsule = Essential Graphics template (live 27.0)
 
 
 def is_graphic_text(clip: dict) -> bool:
