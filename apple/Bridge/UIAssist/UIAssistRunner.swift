@@ -157,7 +157,7 @@ final class UIAssistRunner: ObservableObject {
         }
         Input.pressShortcut(objectMaskShortcut)
         try? await Task.sleep(nanoseconds: 300_000_000)
-        Input.click(at: point)
+        Input.click(at: point, hoverSec: 1.5)
         try? await Task.sleep(nanoseconds: 1_500_000_000)  // selection preview
         // Live 27.0: the first Object Mask in a project shows an "Object Mask Data Storage" notice; dismiss it with OK.
         if let shot2 = await captureScreen(),
@@ -231,14 +231,26 @@ enum Input {
     // Live finding: after the Ctrl+R shortcut the next synthetic click inherited the Control flag and Premiere
     // opened its context menu instead of placing the Object Mask. Every event now carries explicit (empty) flags,
     // with a short pause so the modifier release settles first.
-    static func click(at p: UIPoint) {
+    // hoverSec: time to rest the pointer on the spot before clicking. Live finding: Premiere's Object Mask tool
+    // detects the object under a hovering pointer; a click that arrives together with the move is ignored.
+    static func click(at p: UIPoint, hoverSec: Double = 0) {
         let pt = CGPoint(x: p.x, y: p.y)
         usleep(150_000)
-        for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
-            let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: pt, mouseButton: .left)
+        func post(_ type: CGEventType, _ at: CGPoint) {
+            let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: .left)
             e?.flags = []
             e?.post(tap: .cghidEventTap)
         }
+        if hoverSec > 0 {
+            // A small approach so the app sees real movement over the frame, then rest on the target.
+            for d in stride(from: 12.0, through: 0.0, by: -3.0) { post(.mouseMoved, CGPoint(x: pt.x - d, y: pt.y - d)); usleep(30_000) }
+            usleep(useconds_t(hoverSec * 1_000_000))
+        } else {
+            post(.mouseMoved, pt)
+        }
+        post(.leftMouseDown, pt)
+        usleep(50_000)
+        post(.leftMouseUp, pt)
     }
 
     /// "cmd+r", "shift+o", "return", "o" … (US layout virtual key codes)
