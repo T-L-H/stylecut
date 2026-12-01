@@ -19,7 +19,6 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.stylecut.remote
         # Your Apple Developer team (same as Realm Walker); automatic signing for installing on the iPhone.
-        # Only on Remote: re-signing the Bridge would change its signature and re-trigger the Keychain prompt.
         DEVELOPMENT_TEAM: 469VLNP4K9
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1"
@@ -45,6 +44,11 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.stylecut.bridge
+        # Signed with the developer team (not ad-hoc) so the Keychain approval and the Accessibility / Screen
+        # Recording permissions survive rebuilds (ad-hoc builds get a new identity each time: live 2026-12-01).
+        DEVELOPMENT_TEAM: 469VLNP4K9
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "Apple Development"
         GENERATE_INFOPLIST_FILE: YES
         ENABLE_HARDENED_RUNTIME: YES
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "StyleCut Bridge receives footage from StyleCut Remote on your iPhone."
