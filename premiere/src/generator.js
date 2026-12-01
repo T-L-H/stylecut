@@ -522,12 +522,18 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal } =
     report.warnings.push("Camera audio from takes was placed on the last audio track (muted). Delete it if unwanted.");
   }
   await addTransitions(proj, seq, plan, report);
-  await P.setProps(proj, seq, {
-    "stylecut.role": "generated", "stylecut.planId": plan.planId,
-    "stylecut.referenceSequenceId": blueprint.referenceSequenceId,
-  });
+  const seqId = seq.guid.toString();
+  try {
+    await retryStale(async () => P.setProps(proj, (await P.sequenceById(proj, seqId)) || seq, {
+      "stylecut.role": "generated", "stylecut.planId": plan.planId,
+      "stylecut.referenceSequenceId": blueprint.referenceSequenceId,
+    }), report, "tagging the generated sequence", signal);
+  } catch (e) {
+    // The edit itself is done; a missing tag must not turn a finished sequence into a failed generation.
+    report.warnings.push(`The sequence could not be tagged as StyleCut output (${e.message}); it is complete otherwise.`);
+  }
   if (onProgress) onProgress(1);
-  return { sequenceId: seq.guid.toString(), sequenceName: plan.sequenceName, ...report.toJSON() };
+  return { sequenceId: seqId, sequenceName: plan.sequenceName, ...report.toJSON() };
 }
 
 module.exports = { generate, placeRange, keyframeTime, toValue, Report };
