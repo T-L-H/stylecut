@@ -228,11 +228,17 @@ final class UIAssistRunner: ObservableObject {
 
 /// Synthetic input via CGEvent (requires Accessibility permission). Coordinates: top-left origin, points.
 enum Input {
+    // Live finding: after the Ctrl+R shortcut the next synthetic click inherited the Control flag and Premiere
+    // opened its context menu instead of placing the Object Mask. Every event now carries explicit (empty) flags,
+    // with a short pause so the modifier release settles first.
     static func click(at p: UIPoint) {
         let pt = CGPoint(x: p.x, y: p.y)
-        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
-        CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
-        CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+        usleep(150_000)
+        for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+            let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: pt, mouseButton: .left)
+            e?.flags = []
+            e?.post(tap: .cghidEventTap)
+        }
     }
 
     /// "cmd+r", "shift+o", "return", "o" … (US layout virtual key codes)
@@ -249,6 +255,13 @@ enum Input {
             e?.flags = flags
             e?.post(tap: .cghidEventTap)
         }
+        if !flags.isEmpty {
+            // Release the modifiers explicitly so they don't stick to the next event.
+            let release = CGEvent(keyboardEventSource: nil, virtualKey: 0x3B, keyDown: false)
+            release?.type = .flagsChanged
+            release?.flags = []
+            release?.post(tap: .cghidEventTap)
+        }
     }
 
     static func typeText(_ s: String) {
@@ -256,6 +269,7 @@ enum Input {
             var u = UniChar(ch.value)
             for down in [true, false] {
                 let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
+                e?.flags = []
                 e?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &u)
                 e?.post(tap: .cghidEventTap)
             }
