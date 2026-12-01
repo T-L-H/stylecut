@@ -101,7 +101,14 @@ async function placeRange(proj, seq, projectItem, { inSec, outSec, atSec, vIdx, 
   for (const it of [main, linked].filter(Boolean)) {
     // Actions are created inside transactWith: creating them outside lockedAccess throws
     // "Requires locked access" (live 27.0).
-    if (!(await inOk(it))) { P.transactWith(proj, "StyleCut: source in", () => [it.createSetInPointAction(P.secs(inSec))]); method = "trackitem"; }
+    if (!(await inOk(it))) {
+      // Setting the in point trims the head, so the start moves too (live 27.0: a one-frame gap appeared);
+      // move the item back by the offset (createMoveAction is relative) and re-trim the tail.
+      P.transactWith(proj, "StyleCut: source in", () => [it.createSetInPointAction(P.secs(inSec))]);
+      const drift = atSec - (await it.getStartTime()).seconds;
+      if (Math.abs(drift) >= tol) P.transactWith(proj, "StyleCut: restore start", () => [it.createMoveAction(P.secs(drift))]);
+      method = "trackitem";
+    }
     if (!(await endOk(it))) P.transactWith(proj, "StyleCut: trim", () => [it.createSetEndAction(P.secs(atSec + dur))]);
   }
   if (!(await inOk(main)) || !(await endOk(main))) method = "unverified";
@@ -293,7 +300,8 @@ async function placeTextLayers(proj, seq, texts, kept, plan, report) {
   // 1. park every kept layer far beyond the end so moves never collide
   let k = 0;
   for (const it of kept.values()) {
-    P.transactWith(proj, "StyleCut: park text", () => [it.createMoveAction(P.secs(far + 100 * k++))]);
+    const delta = far + 100 * k++ - (await it.getStartTime()).seconds;
+    P.transactWith(proj, "StyleCut: park text", () => [it.createMoveAction(P.secs(delta))]);
   }
   // 2. repeated sections need copies: make them now, while everything is parked (no collisions)
   const pools = new Map();
@@ -318,7 +326,9 @@ async function placeTextLayers(proj, seq, texts, kept, plan, report) {
     if (!item) { report.fail(pl, "text layer not found in the cloned sequence"); continue; }
     try {
       const dur = (await item.getEndTime()).seconds - (await item.getStartTime()).seconds;
-      P.transactWith(proj, "StyleCut: place text", () => [item.createMoveAction(P.secs(pl.startSec))]);
+      // createMoveAction takes an OFFSET, not a target time (live 27.0).
+      const delta = pl.startSec - (await item.getStartTime()).seconds;
+      P.transactWith(proj, "StyleCut: place text", () => [item.createMoveAction(P.secs(delta))]);
       if (Math.abs(dur - (pl.endSec - pl.startSec)) > EPS) {
         P.transactWith(proj, "StyleCut: text duration", () => [item.createSetEndAction(P.secs(pl.endSec))]);
         if (pl.endSec - pl.startSec < dur) report.warnings.push(`Text "${pl.text.text || pl.name || pl.slotId}" is shorter than in the reference; check its out-animation.`);
@@ -333,7 +343,7 @@ async function placeTextLayers(proj, seq, texts, kept, plan, report) {
       report.placed += 1;
       report.texts = (report.texts || []).concat({ slotId: pl.slotId, text: pl.text.text, kind: pl.text.kind, atSec: pl.startSec });
     } catch (e) {
-      report.fail(pl, e.message);
+      report.fail(pl, e.message, e);
     }
   }
   // 4. layers (or spare copies) with no place in this song are removed (reported in the plan)

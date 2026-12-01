@@ -137,7 +137,8 @@ class TrackItem {
   createSetEndAction(t) { return action(() => { this.end = t.seconds; }); }
   createSetStartAction(t) { return action(() => { this.start = t.seconds; }); }
   createSetInPointAction(t) { return action(() => { this.inP = t.seconds; }); }
-  createMoveAction(t) { return action(() => { const d = this.end - this.start; this.start = t.seconds; this.end = this.start + d; }); }
+  // Relative, like Premiere 27.0: moves the item BY t.
+  createMoveAction(t) { return action(() => { this.start += t.seconds; this.end += t.seconds; }); }
   createSetDisabledAction(d) { return action(() => { this.disabled = d; }); }
   createAddVideoTransitionAction(tr, opts) {
     return action(() => {
