@@ -105,7 +105,7 @@ async function getProp(owner, name) {
 async function setProps(proj, owner, values) {
   const props = await ppro.Properties.getProperties(owner);
   transactWith(proj, "StyleCut: tag", () =>
-    Object.entries(values).map(([k, v]) => props.createSetValueAction(k, v, ppro.Constants.PropertyType.PERSISTENT)));
+    Object.entries(values).map(([k, v]) => props.createSetValueAction(k, String(v), ppro.Constants.PropertyType.PERSISTENT)));
 }
 
 module.exports = {

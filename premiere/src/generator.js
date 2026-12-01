@@ -78,6 +78,35 @@ async function findItem(track, startSec) {
   return null;
 }
 
+// Place source range [inSec, outSec) of a project item at atSec. Live finding (27.0): an overwrite created in
+// the same transaction as the project item's in/out change places the clip from source 0 at full length,
+// so the in/out is set in its own transaction first; if the placed item still has the wrong in point, the
+// track item(s) are corrected with createSetInPointAction + createSetEndAction.
+// Returns { item, method } where method is "inout", "trackitem" or "unverified".
+async function placeRange(proj, seq, projectItem, { inSec, outSec, atSec, vIdx, aIdx, kind = "video" }) {
+  const clip = ppro.ClipProjectItem.cast(projectItem);
+  const editor = ppro.SequenceEditor.getEditor(seq);
+  const dur = outSec - inSec;
+  P.transactWith(proj, "StyleCut: source range", () => [clip.createSetInOutPointsAction(P.secs(inSec), P.secs(outSec))]);
+  P.transactWith(proj, "StyleCut: place clip", () => [editor.createOverwriteItemAction(projectItem, P.secs(atSec), vIdx, aIdx)]);
+  P.transactWith(proj, "StyleCut: reset source in/out", () => [clipItemClear(clip)]);
+  const main = await findItem(kind === "video" ? await seq.getVideoTrack(vIdx) : await seq.getAudioTrack(aIdx), atSec);
+  if (!main) return { item: null, method: "unverified" };
+  const linked = kind === "video" && aIdx >= 0 ? await findItem(await seq.getAudioTrack(aIdx), atSec) : null;
+  const inOk = async (it) => Math.abs((await it.getInPoint()).seconds - inSec) < EPS * 4;
+  const endOk = async (it) => Math.abs((await it.getEndTime()).seconds - (atSec + dur)) < EPS * 4;
+  let method = "inout";
+  for (const it of [main, linked].filter(Boolean)) {
+    const acts = [];
+    if (!(await inOk(it))) { acts.push(it.createSetInPointAction(P.secs(inSec))); method = "trackitem"; }
+    if (acts.length) P.transactWith(proj, "StyleCut: source in", () => acts);
+    if (!(await endOk(it))) P.transactWith(proj, "StyleCut: trim", () => [it.createSetEndAction(P.secs(atSec + dur))]);
+  }
+  if (!(await inOk(main)) || !(await endOk(main))) method = "unverified";
+  return { item: main, method };
+}
+const clipItemClear = (clip) => clip.createClearInOutPointsAction();
+
 function toValue(v) {
   if (Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === "number")) return new ppro.PointF(v[0], v[1]);
   if (v && typeof v === "object" && "r" in v) return new ppro.Color(v.r, v.g, v.b, v.a);
@@ -166,25 +195,14 @@ async function placeOne(proj, seq, pl, items, report, opts) {
   const pid = pl.assetId ? items.byAsset[pl.assetId] : pl.reuseProjectItemId;
   const projectItem = pid ? items.byId.get(pid) : null;
   if (!projectItem) return report.fail(pl, pl.assetId ? "asset not imported into this project" : "no media for slot");
-  const clipItem = ppro.ClipProjectItem.cast(projectItem);
   const dur = pl.endSec - pl.startSec;
-  const editor = ppro.SequenceEditor.getEditor(seq);
   const vIdx = pl.trackKind === "video" ? pl.trackIndex : 0;
   const aIdx = pl.trackKind === "audio" ? pl.trackIndex : opts.cameraAudioTrack;
-  // 1. source range on the project item, 2. overwrite at the planned time, 3. clear the item's in/out
-  P.transactWith(proj, "StyleCut: place clip", () => [
-    clipItem.createSetInOutPointsAction(P.secs(pl.sourceInSec), P.secs(pl.sourceInSec + dur)),
-    editor.createOverwriteItemAction(projectItem, P.secs(pl.startSec), vIdx, aIdx),
-  ]);
-  P.transactWith(proj, "StyleCut: reset source in/out", () => [clipItem.createClearInOutPointsAction()]);
-  const track = pl.trackKind === "video" ? await seq.getVideoTrack(pl.trackIndex) : await seq.getAudioTrack(pl.trackIndex);
-  const item = await findItem(track, pl.startSec);
+  const { item, method } = await placeRange(proj, seq, projectItem, {
+    inSec: pl.sourceInSec, outSec: pl.sourceInSec + dur, atSec: pl.startSec, vIdx, aIdx, kind: pl.trackKind });
   if (!item) return report.fail(pl, "clip placed but not found on the track");
-  const end = await item.getEndTime();
-  const acts = [];
-  if (Math.abs(end.seconds - pl.endSec) > EPS) acts.push(item.createSetEndAction(P.secs(pl.endSec)));
-  if (pl.disabled) acts.push(item.createSetDisabledAction(true));
-  if (acts.length) P.transactWith(proj, "StyleCut: trim", () => acts);
+  if (method === "unverified") report.warnings.push(`${pl.name || pl.slotId}: source range could not be verified after placing; check lip-sync.`);
+  if (pl.disabled) P.transactWith(proj, "StyleCut: disable", () => [item.createSetDisabledAction(true)]);
   if (pl.speed != null && Math.abs(pl.speed - 1) > 1e-6) report.unsup(pl, "speed", `reference speed ${pl.speed} cannot be set through the API`);
   await rebuildComponents(proj, item, pl, pl.trackKind, report);
   if (pl.reframe) await applyReframe(proj, item, pl, report);
@@ -391,4 +409,4 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal } =
   return { sequenceId: seq.guid.toString(), sequenceName: plan.sequenceName, ...report.toJSON() };
 }
 
-module.exports = { generate, keyframeTime, toValue, Report };
+module.exports = { generate, placeRange, keyframeTime, toValue, Report };

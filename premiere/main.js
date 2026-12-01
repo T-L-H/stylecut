@@ -387,7 +387,8 @@ const actions = {
       const proj = await P.project();
       const seq = await proj.getActiveSequence();
       if (!seq) throw new Error("Open the reference sequence in the timeline first.");
-      const songId = $("#ref-song").value;
+      const songId = fieldValue($("#ref-song"));
+      if (!songId) throw new Error("Choose the song this reference is for.");
       await P.setProps(proj, seq, { "stylecut.role": "reference", "stylecut.songId": songId });
       await saveReference({ sequenceId: seq.guid.toString(), sequenceName: seq.name, songId, sessionId: null,
                             productionId: S.prod.production.productionId });
@@ -412,7 +413,7 @@ const actions = {
     S.analysis = await storage.readJson(meta("LearningSessions", S.session.session.sessionId, "analysis.json"));
   }),
   "ls-bookmark": () => task("Bookmark", async () => {
-    await S.session.bookmark($("#bm-note").value, $("#bm-cat").value);
+    await S.session.bookmark(fieldValue($("#bm-note")), fieldValue($("#bm-cat")));
     toast("Bookmarked");
   }),
   analyze: () => task("Analyze", async (prog) => {
@@ -443,7 +444,7 @@ const actions = {
   "tech-reject": (el) => updateTechnique(el.dataset.id, { userApproved: false, rejected: true }),
   "tech-fav": (el) => updateTechnique(el.dataset.id, { favorite: !S.techniques.find((t) => t.techniqueId === el.dataset.id).favorite }),
   "tech-rename": (el) => updateTechnique(el.dataset.id, { name: document.querySelector(`[data-tech-name="${el.dataset.id}"]`).value }),
-  "plan-one": () => planSongs([$("#map-song").value]),
+  "plan-one": () => planSongs([fieldValue($("#map-song"))]),
   "plan-all": () => planSongs(Array.from(document.querySelectorAll("[data-target]")).filter((c) => c.checked).map((c) => c.dataset.target)),
   exclude: (el) => { setOverride(S.mappingSong, el.dataset.slot, { exclude: true }); return planSongs([S.mappingSong]); },
   generate: () => task("Generate", async (prog) => {
@@ -532,7 +533,7 @@ function setOverride(songId, slotId, ov) {
 
 function planSongs(songIds) {
   return task("Plan", async (prog) => {
-    const aspectSel = $("#aspect") ? $("#aspect").value : "";
+    const aspectSel = $("#aspect") ? fieldValue($("#aspect")) : "";
     const aspect = aspectSel ? { width: Number(aspectSel.split(":")[0]), height: Number(aspectSel.split(":")[1]) } : null;
     const r = await (await backend()).run("plan_generation", {
       productionDir: S.dir, blueprintPath: S.reference.blueprintPath, targetSongIds: songIds, overrides,
@@ -559,10 +560,51 @@ function renderIndicator() {
   if (S.view === "learning") render();
 }
 
+// Live finding (UXP in Premiere 27.0): a <select> with no option marked `selected` reports value undefined and
+// selectedIndex -1, and every render() (task() renders before running) replaced the form the action then read.
+// So form values are carried across renders, and selects are read through fieldValue().
+function fieldKey(el) {
+  if (el.id) return `#${el.id}`;
+  for (const a of el.getAttributeNames ? el.getAttributeNames() : []) if (a.startsWith("data-")) return `[${a}="${el.getAttribute(a)}"]`;
+  return null;
+}
+function fieldValue(el) {
+  if (!el) return "";
+  if (el.tagName === "SELECT") {
+    if (el.value !== undefined && el.value !== null && el.value !== "") return el.value;
+    const opts = [...el.querySelectorAll("option")];
+    const hit = opts.find((o) => o.selected) || opts[el.selectedIndex] || null;
+    return hit ? (hit.value != null ? hit.value : hit.getAttribute("value") || "") : "";
+  }
+  return el.value == null ? "" : el.value;
+}
+function setFieldValue(el, v) {
+  if (el.tagName === "SELECT") {
+    const opts = [...el.querySelectorAll("option")];
+    const i = opts.findIndex((o) => (o.value != null ? o.value : o.getAttribute("value")) === v);
+    if (i >= 0) { opts.forEach((o, k) => { o.selected = k === i; }); el.selectedIndex = i; el.value = v; }
+  } else el.value = v;
+}
 function render() {
   $("#nav").innerHTML = SECTIONS.map(([id, label]) => `<a data-view="${id}" class="${id === S.view ? "active" : ""}">${label}</a>`).join("");
   $("#status-line").textContent = S.busy ? `${S.busy}…` : S.prod ? S.prod.production.name : "No production loaded";
+  const kept = new Map();
+  if (S.renderedView === S.view) {
+    for (const el of document.querySelectorAll("#view select, #view input, #view textarea")) {
+      const k = fieldKey(el);
+      if (k && el.type !== "checkbox") kept.set(k, fieldValue(el));
+    }
+  }
   try { $("#view").innerHTML = views[S.view](); } catch (e) { $("#view").innerHTML = `<div class="bad">${esc(e.message)}</div>`; }
+  S.renderedView = S.view;
+  for (const el of document.querySelectorAll("#view select")) {
+    const opts = [...el.querySelectorAll("option")];
+    if (opts.length && !opts.some((o) => o.selected)) { opts[0].selected = true; el.selectedIndex = 0; }
+  }
+  for (const [k, v] of kept) {
+    const el = document.querySelector(`#view ${k}`);
+    if (el && v !== "" && fieldValue(el) !== v) setFieldValue(el, v);
+  }
   renderIndicator();
 }
 
@@ -575,13 +617,13 @@ document.addEventListener("click", (ev) => {
 
 document.addEventListener("change", (ev) => {
   const el = ev.target;
-  if (el.id === "hist-filter") { S.historyFilter = el.value; render(); }
-  if (el.id === "map-song") { S.mappingSong = el.value; render(); }
-  if (el.dataset && el.dataset.override) { setOverride(S.mappingSong || $("#map-song").value, el.dataset.override, { takeId: el.value }); }
+  if (el.id === "hist-filter") { S.historyFilter = fieldValue(el); render(); }
+  if (el.id === "map-song") { S.mappingSong = fieldValue(el); render(); }
+  if (el.dataset && el.dataset.override) { setOverride(S.mappingSong || fieldValue($("#map-song")), el.dataset.override, { takeId: fieldValue(el) }); }
   if (el.dataset && el.dataset.section) {
     const [songId, idx] = el.dataset.section.split(":");
     const a = S.music[songId];
-    const sections = a.sections.map((s, i) => (i === Number(idx) ? { ...s, label: el.value || null, labelSource: "user" } : s));
+    const sections = a.sections.map((s, i) => (i === Number(idx) ? { ...s, label: fieldValue(el) || null, labelSource: "user" } : s));
     task("Correct", async () => {
       const r = await (await backend()).run("correct_music", { productionDir: S.dir, songId, corrections: { sections } });
       S.music[songId] = r.analysis;
