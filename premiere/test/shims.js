@@ -15,7 +15,12 @@ const uxpFs = {
   async rename(a, b) { return nodefs.promises.rename(strip(a), strip(b)); },
   async readdir(p) { return nodefs.promises.readdir(strip(p)); },
   async open(p, flag) { return nodefs.openSync(strip(p), flag); },
-  async write(fd, buf, off, len, pos) { return nodefs.writeSync(fd, buf, off, len, pos); },
+  // Same rules as UXP's fs.write (live): ArrayBuffer only, numeric position >= -1 (-1 = current position).
+  async write(fd, buf, off, len, pos) {
+    if (!(buf instanceof ArrayBuffer)) throw new Error("buffer should be ArrayBuffer");
+    if (typeof pos !== "number" || pos < -1) throw new Error("position should be a number and greater than or equal to -1.");
+    return { bytesWritten: nodefs.writeSync(fd, new Uint8Array(buf), off, len, pos === -1 ? null : pos) };
+  },
   async close(fd) { return nodefs.closeSync(fd); },
 };
 const uxp = { host: { version: "26.0-fake" }, versions: { uxp: "8.x-fake" }, storage: { localFileSystem: { getFolder: async () => null } } };

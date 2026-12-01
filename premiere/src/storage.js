@@ -28,14 +28,23 @@ async function writeJson(path, data) {
   await fs.rename(tmp, path);
 }
 
+// UTF-8 bytes as an ArrayBuffer. Live findings (UXP 9.4 in Premiere 27.0): there is no TextEncoder, and
+// fs.write() only accepts an ArrayBuffer and a numeric position (>= -1; -1 = current position / append).
+function utf8(s) {
+  const bin = unescape(encodeURIComponent(s));
+  const b = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+  return b.buffer;
+}
+
 // Append one JSON line (events, bookmarks). "a" opens for append, creating the file.
 async function appendJsonLine(path, obj) {
   const dir = path.slice(0, path.lastIndexOf("/"));
   await mkdirp(dir);
   const fd = await fs.open(path, "a");
   try {
-    const bytes = new TextEncoder().encode(JSON.stringify(obj) + "\n");
-    await fs.write(fd, bytes, 0, bytes.length, null);
+    const bytes = utf8(JSON.stringify(obj) + "\n");
+    await fs.write(fd, bytes, 0, bytes.byteLength, -1);
   } finally {
     await fs.close(fd);
   }

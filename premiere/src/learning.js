@@ -191,7 +191,8 @@ class LearningSession {
   _on(target, name, label, extra = {}) {
     const h = (e) => {
       if (!this.active) return;
-      this._event(label, { ...extra, payload: summarize(e) }, "presence_only");
+      this._event(label, { ...extra, payload: summarize(e) }, "presence_only")
+        .catch((err) => { this.writeErrors = (this.writeErrors || 0) + 1; console.error("StyleCut: event not recorded", err); });
       this.scheduleEventSnapshot();
     };
     try {
