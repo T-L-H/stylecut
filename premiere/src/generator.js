@@ -133,6 +133,26 @@ async function placeRange(proj, seq, projectItem, { inSec, outSec, atSec, vIdx, 
   return { item: main, method };
 }
 
+// Live finding (27.0): after a burst of edits Premiere can refuse ALL scripting objects for a while — even freshly
+// fetched ones — with "The script object is no longer valid.", then accept them again (measured: recovered after
+// ~15–60 s). So such steps are retried with back-off; fn must look everything up fresh on each call.
+const STALE = /no longer valid/i;
+const BACKOFF_SEC = [1, 2, 4, 8, 15, 30];
+async function retryStale(fn, report, what, signal) {
+  let waited = 0;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const r = await fn();
+      if (waited) report.warnings.push(`${what}: Premiere refused scripting for ~${waited}s; succeeded after waiting.`);
+      return r;
+    } catch (e) {
+      if (!STALE.test(String(e && e.message)) || attempt >= BACKOFF_SEC.length || (signal && signal.aborted)) throw e;
+      await new Promise((r) => setTimeout(r, BACKOFF_SEC[attempt] * 1000));
+      waited += BACKOFF_SEC[attempt];
+    }
+  }
+}
+
 // The clip on `track` that covers time `t` (seconds), if any.
 async function itemCovering(track, t) {
   if (!track) return null;
@@ -352,11 +372,15 @@ async function placeTextLayers(proj, seq, texts, kept, plan, report) {
   // 1. park every kept layer far beyond the end so moves never collide (createMoveAction is relative)
   let k = 0;
   for (const loc of kept.values()) {
-    const it = await locate(seq, loc);
-    if (!it) continue;
     const target = far + 100 * k++;
-    P.transactWith(proj, "StyleCut: park text", () => [it.createMoveAction(P.secs(target - loc.start))]);
-    loc.start = target;
+    try {
+      await retryStale(async () => {
+        const it = await locate(seq, loc);
+        if (!it) return;
+        P.transactWith(proj, "StyleCut: park text", () => [it.createMoveAction(P.secs(target - loc.start))]);
+        loc.start = target;
+      }, report, "text layer");
+    } catch (e) { report.warnings.push(`A text layer could not be moved aside: ${e.message}`); }
   }
   // 2. repeated sections need copies: make them now, while everything is parked (no collisions)
   const pools = new Map();
@@ -381,12 +405,18 @@ async function placeTextLayers(proj, seq, texts, kept, plan, report) {
     let item = loc ? await locate(seq, loc) : null;
     if (!item) { report.fail(pl, "text layer not found in the cloned sequence"); continue; }
     try {
-      P.transactWith(proj, "StyleCut: place text", () => [item.createMoveAction(P.secs(pl.startSec - loc.start))]);
-      loc.start = pl.startSec;
+      await retryStale(async () => {
+        const it = await locate(seq, loc);
+        if (!it) throw new Error("text layer not found in the cloned sequence");
+        if (Math.abs(loc.start - pl.startSec) > EPS) P.transactWith(proj, "StyleCut: place text", () => [it.createMoveAction(P.secs(pl.startSec - loc.start))]);
+        loc.start = pl.startSec;
+      }, report, pl.name || pl.slotId);
       const want = pl.endSec - pl.startSec;
       if (Math.abs(loc.dur - want) > EPS) {
-        item = await locate(seq, loc);
-        if (item) P.transactWith(proj, "StyleCut: text duration", () => [item.createSetEndAction(P.secs(pl.endSec))]);
+        await retryStale(async () => {
+          const it = await locate(seq, loc);
+          if (it) P.transactWith(proj, "StyleCut: text duration", () => [it.createSetEndAction(P.secs(pl.endSec))]);
+        }, report, pl.name || pl.slotId);
         if (want < loc.dur) report.warnings.push(`Text "${pl.text.text || pl.name || pl.slotId}" is shorter than in the reference; check its out-animation.`);
         loc.dur = want;
       }
@@ -450,7 +480,7 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal } =
   if (seq.guid.toString() === ref.guid.toString()) throw new Error("Refusing to edit the reference sequence.");
   const texts = plan.placements.filter((p) => p.text);
   const kept = await keepTextLayers(seq, texts);
-  await emptySequence(proj, seq, [...kept.values()]);
+  await retryStale(() => emptySequence(proj, seq, [...kept.values()]), report, "clearing the copied sequence", signal);
   await setAspect(proj, seq, plan.aspectRatio, report);
 
   const state = await loadItemMap(productionDir, proj.guid.toString());
@@ -479,13 +509,9 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal } =
     const pl = media[i];
     const opts = { cameraAudioTrack, cameraAudioSlots };
     try {
-      await placeOne(proj, seq, pl, items, report, opts);
+      await retryStale(() => placeOne(proj, seq, pl, items, report, opts), report, pl.name || pl.slotId, signal);
     } catch (e) {
-      // A stale-handle error is retried once with everything looked up again.
-      if (/no longer valid/i.test(String(e && e.message))) {
-        try { await placeOne(proj, seq, pl, items, report, opts); report.warnings.push(`${pl.name || pl.slotId}: placed on retry (stale Premiere handle).`); }
-        catch (e2) { report.fail(pl, e2.message, e2); }
-      } else report.fail(pl, e.message, e);
+      report.fail(pl, e.message, e);
     }
     if (onProgress) onProgress((i + 1) / (total + 1));
   }
