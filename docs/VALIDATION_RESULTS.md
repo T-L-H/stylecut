@@ -23,7 +23,15 @@ one label correction no longer marks every section "yours" · Bridge pipe EOF lo
 
 **D (later in the session):** PASS after three panel fixes (see D below).
 
-**Not done yet:** rest of E, F, H, G; relink (B); 3-minute snapshot timing.
+**E (later):** PASS. **F (later):** plan PASS; Generate FAILED live, fix pushed but **not yet re-run** (see F).
+
+**Not done yet:** re-run F after the fix, H, G; relink (B); 3-minute snapshot timing; move/trim events (D).
+
+**Resume here:** (1) Delete the leftover sequence "Demo Song B - StyleCut" (a half-built clone from the failed run, at
+the project root; its V2 graphic was removed during debugging). (2) Reload the plugin in UDT. (3) Replicate → Review
+Plans → Generate. (4) Compare "Song A Master" with `.backend/snapshot-songA.json`. (5) Section H, then G. The backend
+was started 09:13 and lacks the snapshot-diff fix (994692f); restart it via Bridge → Backend → Stop/Start before the
+next Learning Session analysis.
 
 Machine: MacBook Pro (Apple Silicon), macOS, Xcode 16.2. Premiere Pro **2027 (27.0.0)**, UXP 9.4.0, UXP Developer Tools 2.4.0.
 
@@ -176,6 +184,45 @@ Song A). Session `02317263-…` (14 snapshots, 18 events, 1 bookmark).
 - **Sync → Sync All Takes:** all four takes **−2.002 s**, `signal_analysis`, confidence high, "signal and metadata agree
   within 2 ms". Matches the 2.0 s pre-roll on the timeline.
 - Blueprint / Style / Techniques: not yet run.
+
+### E, continued (backend with the tempo fix)
+
+- Re-analyze: Song A **120.0 BPM** (alt 60/240), Song B **140.0 BPM** (alt 70/280). The Song A label correction
+  survived re-analysis (`manualCorrections` re-applied).
+- Labels corrected by hand to the true structure for both songs: verse / chorus / verse / chorus.
+- **Finding (fixed):** the panel could not scroll, so Song B's sections were unreachable even with the panel
+  maximized. UXP panels don't scroll `<body>`; `#view` is now the scroll container (flex column, `overflow-y: auto`).
+- **Analyze Reference** ("Song A Master", no session): Editing Blueprint v1, **23 clips, 0 transitions**. Roles: song
+  audio (A1), 10 performance clips alternating Wide/Close (angles right), 10 camera-audio clips (A2, performance),
+  City Intro = `shared`, graphic = `unmapped`. Unsupported list: `Text.Source Text` with the new reason. Slot timing
+  checks out: Close 6–10 s ↔ song 4–8 s, `song_locked`, slip 0.0, `sourceInSec` 6.0. No Object Mask (correct for this
+  sequence).
+- **Style:** average shot 3.5 s, median 4.0 s, 16.9 cuts/min, 100 % on the beat, rapid cuts 0.091 (the 0.5 s tail),
+  0 transitions, 0 speed changes, Wide 5 / Close 5, shot length by section unknown 2.0 s (intro) / verse 4.0 s /
+  chorus 3.13 s.
+- **Techniques:** "Gaussian Blur (Legacy)" fully reproducible (1 clip); "Vector Motion + Text" partial (Source Text
+  not reproducible). Nothing from D's Directional Blur (that session belongs to C Test).
+- Sync: see above (−2.002 s ×4).
+
+## F. Generation — FAILED live, fixed in code, re-run pending
+
+- Backup: saved, then copied to `~/Documents/Adobe/Premiere Pro/27.0/Test Project (backup before StyleCut generate
+  2026-12-01).prproj`.
+- Replicate → Review Plans (Demo Song B, same aspect): **23 clips**, mapping mapped 21 / shared 1 / manual 1 (graphic)
+  / needsReview 1, confidence `manual_review`. Placements use **Song B's** Wide/Close takes and WAV, retimed to
+  140 BPM (4 s shots → 3.43 s), source = song time + 2 s (lip-sync), Gaussian Blur carried to the matching Close
+  slot, graphic moved to 5.4–9.67 s. Oddities to look at: one 6.9 s Close shot (12.23–19.13 s) spans Song B's longer
+  first section; song audio ends at 37.10 s although Song B is 35.29 s long (37.29 s expected).
+  The plan card shows the mapping summary as raw JSON (cosmetic).
+- **Generate → failed:** "The script object is no longer valid." in `emptySequence`. The clone
+  "Demo Song B - StyleCut" was created (at the project root, not in Generated Sequences) but not emptied.
+  Cause: the `TrackItemSelection` given to `createEmptySelection`'s callback is valid only inside that
+  (synchronous) callback; the generator kept it and used it afterwards. Verified live on the leftover clone: filling
+  it and executing `createRemoveItemsAction` inside the callback removes the items.
+  → `ppro.removeItems()` does this, used for emptying the clone and removing unused text layers; the fake now
+  invalidates the selection after the callback (old code fails the test).
+- Reference unchanged: not yet compared (do after the re-run). Nothing in StyleCut wrote to "Song A Master": the
+  failed run only cloned it.
 
 ## Apps: StyleCut Bridge
 
