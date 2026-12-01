@@ -283,6 +283,16 @@ Song A). Session `02317263-…` (14 snapshots, 18 events, 1 bookmark).
   → Generator: picks the param whose words equal the reference's (templates have several), writes, then **verifies by
   reading back**; if the words didn't change it reports "type them in by hand" instead of claiming success. The snapshot
   survives the unreadable state (`__textUnreadable`). Blueprint treats `AE.ADBE Capsule` as a text layer.
+- **Further attempts (afternoon):** a freshly constructed `new MogrtText()` + `setText` + `createKeyframe` +
+  `createSetValueAction(kf, true)` (declared in `@adobe/premierepro@27.0.0`: "Construct a MogrtText with a single empty
+  text run") also returned `true` and also left the template showing its old words. Premiere's own installed
+  **Basic Title.mogrt**, inserted with `SequenceEditor.insertMogrtFromPath`, arrives as a native **"Graphic"** whose
+  words are not exposed as `MogrtText` at all (like Type-tool text). So on 27.0: native titles and Type-tool text cannot
+  be read or written through the API; After Effects–made templates (`AE.ADBE Capsule`) can be read but not written.
+  **Planned solution:** do text replacement through the UI assist. The Bridge already has on-device text recognition:
+  select the layer (panel), find the old words in Properties › Templates (or the Program Monitor text), click the field,
+  select all, type the new words, Return, and **verify on screen** that the new words now show. Built after §G works
+  live, since it needs the same Accessibility/Screen Recording permissions.
 - **"Time from Premiere transcript"** (the panel's `songTranscriptJSON`): transcription ran and `exportToJSON`
   returned `{"language":"und-zz","segments":[],"speakers":[]}` for the demo song (synthetic tones, no vocals). Saved
   as `docs/samples/transcript-demo-song-a.json`; the parser handles it.
@@ -310,6 +320,17 @@ Song A). Session `02317263-…` (14 snapshots, 18 events, 1 bookmark).
   `getSpeed()` returns **0.5**; the clip kept its 10–14 s slot. Matches the runner's `setSpeed()`.
 - Needs you: Accessibility/Screen Recording permission, the shortcut, calibration at Fit, a test click on the
   performer, Esc to stop, refusal on the reference sequence.
+
+## Reused items (new, 2026-12-01 afternoon)
+
+User suggestion: before analysis, StyleCut asks which clips on the reference timeline are reused in every song (an
+intro, an overlay, a logo). Built: Reference tab → "Reused in every song": select clips in the reference timeline →
+**Mark Selected Clips as Reused** (or **Nothing is reused**); per clip choose **same position** (e.g. an intro at 0:00)
+or **follow the music**. Analyze refuses to run until this is confirmed. Backend: marked clips get role `reused`,
+mapping reuses the same project item in every song with high confidence (never "manual review"), the plan keeps the
+reference time for "same position" and uses the normal beat/section anchoring for "follow the music"; marked text
+layers keep their words. Test added (overlay following the chorus, stamp fixed over the intro). **Not yet tried live**
+(the running backend predates it; restart it from the Bridge first).
 
 ## Apps: StyleCut Bridge
 
