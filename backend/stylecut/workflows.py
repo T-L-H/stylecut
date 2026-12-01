@@ -130,10 +130,15 @@ def set_lyrics(params, progress=None, cancel=None):
         lyrics._close_ends(doc["lines"], dur)
     elif params.get("lrc"):
         doc = lyrics.parse_lrc(params["lrc"], dur)
-    elif params.get("transcriptJson") and params.get("lyricsText"):
-        doc = lyrics.align(params["lyricsText"], lyrics.parse_transcript_json(params["transcriptJson"], dur), dur)
     elif params.get("transcriptJson"):
-        doc = lyrics.from_transcript_only(lyrics.parse_transcript_json(params["transcriptJson"], dur), dur)
+        words = lyrics.parse_transcript_json(params["transcriptJson"], dur)
+        if not words:
+            # Live 27.0: a track without recognisable singing exports {"language":"und-zz","segments":[]}.
+            # Never replace existing lyric timing with guesses in that case.
+            raise ValueError("Premiere's transcript found no words in this song (no recognisable vocals). "
+                             "Existing lyrics were kept; import an .lrc file to time them instead.")
+        doc = (lyrics.align(params["lyricsText"], words, dur) if params.get("lyricsText")
+               else lyrics.from_transcript_only(words, dur))
     else:
         raise ValueError("Provide lrc, lyricsText + transcriptJson, transcriptJson, or lines")
     if not doc["lines"]:

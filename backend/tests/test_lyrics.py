@@ -76,3 +76,18 @@ def test_time_units_detected_against_song_duration():
     js_t = json.dumps({"words": [{"text": "a", "start": 9.7 * 254016000000}]})
     assert abs(lyrics.parse_transcript_json(js_t, duration=22.4)[0]["start"] - 9.7) < 1e-9          # ticks
     assert [w["start"] for w in lyrics.parse_transcript_json(js)] == [9.7, 15.0]                     # no duration: word length
+
+
+def test_empty_premiere_transcript_keeps_existing_lyrics(tmp_path):
+    # live 27.0: music without vocals exports {"language":"und-zz","segments":[],"speakers":[]}
+    import pytest
+    from stylecut import workflows
+    from stylecut.production import Production
+    p = Production.create("T")
+    s = p.add_song("S")
+    p.ensure_folders(tmp_path)
+    p.save(tmp_path)
+    with pytest.raises(ValueError, match="no words"):
+        workflows.set_lyrics({"productionDir": str(tmp_path), "songId": s["songId"], "lyricsText": "a line",
+                              "transcriptJson": '{"language":"und-zz","segments":[],"speakers":[]}'})
+    assert not (tmp_path / "Metadata" / "Lyrics" / f"{s['songId']}.json").exists()
