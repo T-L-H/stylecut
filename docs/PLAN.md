@@ -7,8 +7,8 @@
 | 1 | Technical validation (desk research) | **Done** (API facts from official declarations/docs) | `docs/CAPABILITIES.md` |
 | 1b | Technical validation (live, on Mac) | **Next** | `docs/VALIDATION.md` |
 | 2 | Shared data model | **Done** | `schemas/`, `backend/stylecut/production.py` |
-| 3 | iPhone app | Not started — prototype audio routing first (risk R1) | `apple/` (to create) |
-| 4 | Mac Bridge | Not started | `apple/` (to create) |
+| 3 | iPhone app | **Written, not compiled** — verify audio routing first (risk R1) | `apple/Remote`, `apple/StyleCutKit` |
+| 4 | Mac Bridge | **Written, not compiled** | `apple/Bridge` |
 | 5 | Premiere foundation (panel, import, bins, identity) | **Built**, fake-tested | `premiere/` |
 | 6 | Learning Session foundation | **Built**, fake-tested | `premiere/src/learning.js`, `backend/stylecut/learning.py` |
 | 7 | Specialized tools investigation | Desk-done; live probe in VALIDATION §C | |

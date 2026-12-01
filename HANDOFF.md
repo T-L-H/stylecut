@@ -9,8 +9,9 @@ _Living document, updated at every milestone. Read this first when continuing on
 3. Panel logic: `cd premiere && npm test` (uses `../.venv/bin/python`) → expect 1 passing end-to-end test.
 4. **Live Premiere validation:** follow `docs/VALIDATION.md` A–F, record results in `docs/VALIDATION_RESULTS.md`,
    fix code where reality differs from the assumptions marked **Live** in `docs/CAPABILITIES.md`.
-5. **iOS audio-routing prototype** (risk R1 in `docs/PLAN.md`), then build Bridge + Remote per
-   `docs/PROTOCOL.md` and spec sections 5–6. Put Xcode projects under `apple/`.
+5. **Apple apps:** `brew install xcodegen && cd apple && xcodegen && open StyleCut.xcodeproj`. Code exists
+   for both apps but has never been compiled — fix compile errors first (`apple/README.md`), then test the
+   AirPods routing on a real iPhone (risk R1), then pairing + transfer + resume.
 
 ## Where things stand
 
@@ -24,8 +25,9 @@ _Living document, updated at every milestone. Read this first when continuing on
 | Backend: techniques, Blueprint, Style Profile, mapping, generation plan | Done | pytest (end-to-end retiming + lip-sync) |
 | Backend: job server (HTTP 127.0.0.1 + token, file-queue fallback) | Done | pytest |
 | Premiere panel: capability probe, snapshots, Learning Session recorder, import/bins/relink, generator, 15-section UI | Built | `node --test` against an in-memory fake of the 27.0 API + real backend. **Not yet run in real Premiere.** |
-| iOS app (StyleCut Remote) | Not started | Needs Xcode + iPhone |
-| Mac app (StyleCut Bridge) | Not started | Needs Xcode |
+| Swift package StyleCutKit (models, ProductionStore, ManifestMerge, wire protocol, TLS-PSK, ledger, pairing) + XCTests | Written | **Not compiled** (no Swift toolchain in the cloud container) → `cd apple/StyleCutKit && swift test` |
+| iOS app (StyleCut Remote): setup, matrix, angle-first recorder w/ AirPods + host-clock sync, takes, transfer client, AirDrop export | Written | **Not compiled**, needs iPhone + AirPods (risk R1) |
+| Mac app (StyleCut Bridge): pairing QR, TLS-PSK listener, resumable verified receiver, manifest owner, backend launcher, AirDrop import | Written | **Not compiled** |
 
 ## Facts about Premiere's API that shape everything
 
@@ -60,5 +62,6 @@ backend/stylecut/              production, music, sync, media, snapshot, learnin
 backend/tests/                 pytest suite
 premiere/                      UXP panel: manifest.json, index.html, styles.css, main.js, src/*.js
 premiere/test/                 Premiere fake + end-to-end panel test
+apple/                         StyleCutKit package, Remote (iOS), Bridge (macOS), project.yml (XcodeGen)
 docs/                          ARCHITECTURE, CAPABILITIES, PROTOCOL, VALIDATION, PLAN
 ```
