@@ -40,7 +40,9 @@ function normalizeValue(v) {
   if (typeof v === "object" && typeof v.getText === "function") {
     let uniform = true;
     try { uniform = v.isUniformStyling(); } catch (e) { /* older builds */ }
-    return { __text: v.getText(), uniform };
+    // Live 27.0: after a text write some MOGRT params throw "MogrtText is encoded in a format that is not
+    // supported by this version of the API" on getText(); report unreadable instead of failing the snapshot.
+    try { return { __text: v.getText(), uniform }; } catch (e) { return { __textUnreadable: String(e && e.message || e) }; }
   }
   if (typeof v === "object" && "value" in v && Object.keys(v).length <= 2) return normalizeValue(v.value);
   if (Array.isArray(v)) return v.map(normalizeValue);

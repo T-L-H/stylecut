@@ -280,17 +280,33 @@ async function keepTextLayers(seq, texts) {
   return kept;
 }
 
-async function textParam(item) {
+// The MOGRT text param to replace: the one whose words are the reference's (templates often have several text
+// fields, e.g. title, artist, time); else the first. Unreadable params are skipped.
+async function textParam(item, original = null) {
   const chain = await item.getComponentChain();
+  let first = null;
   for (let i = 0; i < chain.getComponentCount(); i++) {
     const c = chain.getComponentAtIndex(i);
     for (let k = 0; k < c.getParamCount(); k++) {
       const p = c.getParam(k);
       const v = await safe(() => p.getStartValue(), null);
-      if (v && typeof v.getText === "function") return { param: p, value: v };
+      if (!v || typeof v.getText !== "function") continue;
+      const t = await safe(() => v.getText(), null);
+      if (t == null) continue;
+      if (original != null && t === original) return { param: p, value: v };
+      if (!first) first = { param: p, value: v };
     }
   }
-  return null;
+  return first;
+}
+
+// Live finding (27.0): writing MogrtText with createSetValueAction(createKeyframe(mogrtText)) — Adobe's own sample
+// pattern — returned success but the template kept its old words, and the param then threw "MogrtText is encoded in
+// a format that is not supported by this version of the API" on read. So every write is verified by reading back.
+async function verifyText(param, expected) {
+  const v = await safe(() => param.getStartValue(), null);
+  const t = v && typeof v.getText === "function" ? await safe(() => v.getText(), null) : null;
+  return t === expected;
 }
 
 async function placeTextLayers(proj, seq, texts, kept, plan, report) {
@@ -334,10 +350,15 @@ async function placeTextLayers(proj, seq, texts, kept, plan, report) {
         if (pl.endSec - pl.startSec < dur) report.warnings.push(`Text "${pl.text.text || pl.name || pl.slotId}" is shorter than in the reference; check its out-animation.`);
       }
       if (pl.text.text !== pl.text.original) {
-        const tp = await textParam(item);
+        const tp = await textParam(item, pl.text.original);
         if (!tp) throw new Error("no editable text parameter on this layer");
         tp.value.setText(pl.text.text);
-        P.transactWith(proj, "StyleCut: replace text", () => [tp.param.createSetValueAction(tp.param.createKeyframe(tp.value), true)]);
+        P.transactWith(proj, "StyleCut: replace text", () => [tp.param.createSetValueAction(tp.param.createKeyframe(tp.value))]);
+        if (!(await verifyText(tp.param, pl.text.text))) {
+          report.warnings.push(`Text at ${pl.startSec.toFixed(2)}s: Premiere did not take the new words "${pl.text.text}"; ` +
+            `the layer still shows the reference words. Type them in by hand (Properties → Templates).`);
+          report.unsup(pl, "text", "MOGRT text write not applied by Premiere (verified by reading back)");
+        }
       }
       placed.add(item);
       report.placed += 1;
