@@ -73,7 +73,7 @@ actor Receiver {
                 ledgers[transferId] = nil
                 return Verified(transferId: transferId, ok: false, sha256: sha, relativePath: nil, error: BridgeError.hashMismatch.localizedDescription)
             }
-            guard let (_, doc) = try await store.load(entry.productionId) else { throw BridgeError.unknownProduction }
+            guard let doc = try await store.load(entry.productionId)?.1 else { throw BridgeError.unknownProduction }
             let manifest = try doc.decode(ProductionManifest.self)
             guard let asset = manifest.assets.first(where: { $0.assetId == entry.ledger.assetId }) else { throw BridgeError.unknownAsset }
             let folder = Organizer.destinationFolder(for: asset, in: manifest)

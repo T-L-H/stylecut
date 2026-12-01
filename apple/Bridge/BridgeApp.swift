@@ -21,7 +21,8 @@ final class BridgeModel: ObservableObject {
     @Published var pairing = PairingKeychain.loadOrCreate()
     @Published var service: BridgeService
     @Published var backend: BackendLauncher
-    @Published var productions: [(URL, ProductionManifest)] = []
+    struct ProductionEntry: Identifiable { var id: URL { dir }; let dir: URL; let manifest: ProductionManifest }
+    @Published var productions: [ProductionEntry] = []
     @Published var importMessage = ""
 
     init() {
@@ -37,7 +38,7 @@ final class BridgeModel: ObservableObject {
         Task { await refresh() }
     }
 
-    func refresh() async { productions = await service.store.allProductions() }
+    func refresh() async { productions = await service.store.allProductions().map { ProductionEntry(dir: $0.0, manifest: $0.1) } }
 
     func rotatePairing() {
         pairing = PairingKeychain.rotate()
@@ -111,7 +112,8 @@ struct ContentView: View {
     }
 
     var productionsView: some View {
-        List(model.productions, id: \.0) { dir, m in
+        List(model.productions) { entry in
+            let dir = entry.dir, m = entry.manifest
             VStack(alignment: .leading) {
                 Text(m.production.name).font(.headline)
                 let verified = m.assets.filter { $0.transferState == "verified" }.count

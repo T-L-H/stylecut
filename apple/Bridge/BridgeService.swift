@@ -81,7 +81,7 @@ final class PeerSession {
     }
 
     private func receive() {
-        connection.receiveMessage { [weak self] type, data, error in
+        connection.receiveStyleCut { [weak self] type, data, error in
             Task { @MainActor in
                 guard let self else { return }
                 if let error { self.service.note("Connection error: \(error)"); self.connection.cancel(); return }

@@ -33,7 +33,8 @@ public final class StyleCutFramer: NWProtocolFramerImplementation {
                 parsed = WireFraming.parseHeader(Data(buffer))
                 return WireFraming.headerSize
             }
-            guard ok, let (type, length) = parsed else { return WireFraming.headerSize }
+            guard ok, let header = parsed else { return WireFraming.headerSize }
+            let (type, length) = header
             let message = NWProtocolFramer.Message(styleCutType: type ?? .error)
             if !framer.deliverInputNoCopy(length: length, message: message, isComplete: true) { return 0 }
         }
@@ -86,7 +87,7 @@ public extension NWConnection {
     }
 
     /// Receive the next framed message. Call again from the handler to keep reading.
-    func receiveMessage(_ handler: @escaping (WireType?, Data?, NWError?) -> Void) {
+    func receiveStyleCut(_ handler: @escaping (WireType?, Data?, NWError?) -> Void) {
         receiveMessage { content, context, _, error in
             let msg = context?.protocolMetadata(definition: StyleCutFramer.definition) as? NWProtocolFramer.Message
             handler(msg?.styleCutType, content, error)

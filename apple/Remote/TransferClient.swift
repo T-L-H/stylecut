@@ -75,7 +75,7 @@ final class TransferClient: ObservableObject {
     }
 
     private func readLoop() {
-        connection?.receiveMessage { [weak self] type, data, error in
+        connection?.receiveStyleCut { [weak self] type, data, error in
             Task { @MainActor in
                 guard let self else { return }
                 if error != nil { self.connection?.cancel(); return }

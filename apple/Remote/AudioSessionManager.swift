@@ -29,7 +29,7 @@ final class AudioSessionManager: ObservableObject {
         let s = AVAudioSession.sharedInstance()
         let out = s.currentRoute.outputs.first
         let inp = s.currentRoute.inputs.first
-        isBluetoothOutput = [.bluetoothA2DP, .bluetoothLE, .bluetoothHFP].contains(out?.portType)
+        isBluetoothOutput = out.map { [AVAudioSession.Port.bluetoothA2DP, .bluetoothLE, .bluetoothHFP].contains($0.portType) } ?? false
         routeDescription = "Out: \(out?.portName ?? "none") · In: \(inp?.portName ?? "none")"
         var w: [String] = []
         if !isBluetoothOutput { w.append("Song is not playing through Bluetooth headphones — the microphone will record the music from the speaker/earpiece.") }

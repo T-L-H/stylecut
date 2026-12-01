@@ -239,7 +239,8 @@ struct RecordView: View {
 
     func stop() async {
         let calibration = rec.isCalibration
-        guard let (file, sync) = await rec.stop(audio: model.audio), let s = songId, let a = angleId else { return }
+        guard let result = await rec.stop(audio: model.audio), let s = songId, let a = angleId else { return }
+        let (file, sync) = result
         await model.addRecordedTake(song: s, angle: a, file: file, sync: sync, note: calibration ? "calibration: clap along to 1 s clicks" : "")
     }
 }
@@ -302,7 +303,9 @@ struct SharedSheet: View {
                 }
                 Section("Use in songs") {
                     ForEach(model.current?.manifest.songs ?? []) { s in
-                        Toggle(s.name, isOn: Binding(get: { songs.contains(s.songId) }, set: { $0 ? _ = songs.insert(s.songId) : _ = songs.remove(s.songId) }))
+                        Toggle(s.name, isOn: Binding(get: { songs.contains(s.songId) }, set: { on in
+                            if on { songs.insert(s.songId) } else { songs.remove(s.songId) }
+                        }))
                     }
                 }
                 Text("Shared footage is stored once and reused. Performance (lip-sync) takes are never reused across songs automatically.")

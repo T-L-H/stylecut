@@ -31,7 +31,7 @@ actor ManifestStore {
         guard let pid = phone["production"]?["productionId"]?.stringValue else { throw BridgeError.badManifest }
         var dir: URL
         var mac: JSONValue? = nil
-        if let (d, v) = try load(pid) { dir = d; mac = v }
+        if let loaded = try load(pid) { dir = loaded.0; mac = loaded.1 }
         else {
             let name = phone["production"]?["folderName"]?.stringValue ?? Slug.make(phone["production"]?["name"]?.stringValue ?? "Production", fallback: "Production")
             let taken = Set((try? FileManager.default.contentsOfDirectory(atPath: productionsDir.path)) ?? [])
@@ -45,8 +45,9 @@ actor ManifestStore {
     /// Record a verified asset: path, hash, size, media info. Only Mac-owned fields are touched.
     func markVerified(productionId: String, assetId: String, relativePath: String, sha256: String, byteSize: Int,
                       media: [String: JSONValue]) throws {
-        guard let (dir, doc) = try load(productionId) else { throw BridgeError.unknownProduction }
-        var v = doc
+        guard let loaded = try load(productionId) else { throw BridgeError.unknownProduction }
+        let dir = loaded.0
+        var v = loaded.1
         var assets = v["assets"]?.arrayValue ?? []
         guard let i = assets.firstIndex(where: { $0["assetId"]?.stringValue == assetId }) else { throw BridgeError.unknownAsset }
         assets[i]["relativePath"] = .string(relativePath)
@@ -60,7 +61,7 @@ actor ManifestStore {
     }
 
     func existingAsset(withHash sha: String, productionId: String) throws -> String? {
-        guard let (_, doc) = try load(productionId) else { return nil }
+        guard let doc = try load(productionId)?.1 else { return nil }
         return doc["assets"]?.arrayValue?.first(where: { $0["sha256"]?.stringValue == sha && $0["transferState"]?.stringValue == "verified" })?["relativePath"]?.stringValue
     }
 
