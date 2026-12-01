@@ -373,6 +373,19 @@ did not trigger it; it appeared partway through a generation, after many edits.
 fetched fresh), and retries a step with back-off (1, 2, 4, 8, 15, 30 s) on this error; the report says how long it
 waited. If it still fails: save, restart Premiere, reload the plugin.
 
+### Generation after the stale-object fixes (evening) — still unreliable, investigation open
+
+- With location-based lookups, fresh project items/chains/params and back-off retries, a run on a freshly restarted
+  Premiere still spends **10+ minutes** waiting out refusals (run 4 earlier took ~30 s and succeeded). Once the
+  generated sequence was nearly complete (all clips, some one frame early) but the last step failed; that step is now
+  non-fatal and in/out are aimed a quarter frame into the intended frame (no correction edits in the common case).
+- **Working theory (not yet proven):** Premiere 27.0 has a limited table of live scripting objects; creating many
+  wrappers (console probes, and now the generator's own repeated full-project and full-track lookups, each creating
+  item and TickTime objects) exhausts it, after which objects are refused until it recovers or Premiere restarts. The
+  degradation first appeared after a long stretch of console probing, and the fresh-lookup changes made runs slower,
+  not more reliable. **Next:** measure wrapper counts; cache lookups within a run and refetch only on a stale error;
+  avoid whole-track scans per step; compare with run 4's code path.
+
 ## Apps: StyleCut Bridge
 
 - **Finding (fixed):** Bridge → Backend → **Stop** ended the backend, but the Bridge kept showing "Running", stopped
