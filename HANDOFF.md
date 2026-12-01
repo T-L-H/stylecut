@@ -32,6 +32,12 @@ and unsigned builds of both apps (macOS). macOS minutes on a private repo count 
   `stylecut.cli run` jobs, `ffprobe`, `ls`, `cat`, `pgrep` for cloud sessions.
 - Use Premiere Pro **2027 (27.0.0)**; 2025 (25.3) is too old. Panel loads via UXP Developer Tools 2.4.
 - Backend transport from the panel is currently the file queue (UXP blocked `http://127.0.0.1:47820`).
+- Bridge: build with `cd apple && xcodebuild -project StyleCut.xcodeproj -scheme StyleCutBridge -configuration Debug
+  -derivedDataPath build -allowProvisioningUpdates build`; it is signed with the developer team, so Keychain approval and
+  Accessibility/Screen Recording survive rebuilds. If its window ignores clicks, quit and relaunch it.
+- Premiere 27.0 sometimes refuses all scripting objects for a while ("The script object is no longer valid."); the
+  generator waits and retries. If it persists: save, restart Premiere, reload the plugin in UDT.
+- Live validation state, findings and the resume list: `docs/VALIDATION_RESULTS.md` (top).
 
 ## Where things stand
 
@@ -47,10 +53,10 @@ and unsigned builds of both apps (macOS). macOS minutes on a private repo count 
 | Backend: clap calibration of real headphone delay (per output route, auto-applied by sync) | Done | pytest (synthetic claps with human jitter) |
 | Lyric text: LRC import, lyrics aligned to Premiere's on-device transcript, text-layer classification (lyric line / words / title / fixed), per-song replacement keeping all styling | Done (backend + panel) | pytest + panel test vs fake; **live**: VALIDATION §H |
 | Backend: job server (HTTP 127.0.0.1 + token, file-queue fallback) | Done | pytest |
-| Premiere panel: capability probe, snapshots, Learning Session recorder, import/bins/relink, generator, 15-section UI | Built | `node --test` against an in-memory fake of the 27.0 API + real backend. **Not yet run in real Premiere.** |
+| Premiere panel: capability probe, snapshots, Learning Session recorder, import/bins/relink, generator, 15-section UI, reused-items step | Built, **validated live in Premiere 27.0 (2026-12-01)** | `docs/VALIDATION_RESULTS.md` (A–H, G live); `node --test` against a fake that now mimics the live 27.0 rules (locked access, selection lifetime, relative moves, UXP fs) |
 | Swift package StyleCutKit (models, ProductionStore, ManifestMerge, wire protocol, TLS-PSK, ledger, pairing) + XCTests | Written | ✅ Compiles + XCTests pass on macOS in GitHub Actions (`.github/workflows/ci.yml`) |
 | iOS app (StyleCut Remote): setup, matrix, angle-first recorder w/ AirPods + host-clock sync, takes, transfer client, AirDrop export | Written | ✅ Builds for iOS Simulator in CI (unsigned). Not run on a device yet: needs iPhone + AirPods (risk R1) |
-| Mac app (StyleCut Bridge): pairing QR, TLS-PSK listener, resumable verified receiver, manifest owner, backend launcher, AirDrop import | Written | ✅ Builds for macOS in CI (unsigned). Not run yet |
+| Mac app (StyleCut Bridge): pairing QR, TLS-PSK listener, resumable verified receiver, manifest owner, backend launcher, AirDrop import, UI assist | Runs; UI assist validated live | Team-signed (469VLNP4K9) so Keychain/permissions survive rebuilds; Object Mask + speed assist work live |
 
 ## Facts about Premiere's API that shape everything
 
