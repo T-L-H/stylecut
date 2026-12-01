@@ -128,7 +128,8 @@ views.media = () => {
   const row = (a) => `<tr><td>${esc(a.originalFilename)}</td><td>${esc(a.category || "")}</td>
     <td>${a.video ? `${a.video.width}×${a.video.height} @ ${a.video.frameRate}` : ""}</td>
     <td class="${a.transferState === "verified" ? "ok" : "warn"}">${esc(a.transferState)}</td></tr>`;
-  return `<h3>Shared footage</h3><div class="card"><table>${byKind("shared").map((a) => row(a) +
+  return `<div class="row"><button data-action="analyze-video">Analyze Video (scenes, black frames, subject)</button></div>
+    <h3>Shared footage</h3><div class="card"><table>${byKind("shared").map((a) => row(a) +
       `<tr><td colspan="4" class="src">Assigned to: ${(a.sharedSongIds || []).map(songName).join(", ") || "all songs"}</td></tr>`).join("") || '<tr><td class="muted">None</td></tr>'}</table></div>
     <h3>Performance takes</h3><div class="card"><table>${S.prod.takes.map((t) => {
       const a = S.prod.assets.find((x) => x.assetId === t.assetId) || { originalFilename: "(no file)", transferState: "on_device" };
@@ -416,6 +417,11 @@ const actions = {
     if (manual !== "") params.manualOffsetSec = Number(manual);
     await b.run("sync_take", params);
     S.prod = await importer.loadProduction(S.dir);
+  }),
+  "analyze-video": () => task("Video", async (prog) => {
+    const r = await (await backend()).run("analyze_video", { productionDir: S.dir }, prog);
+    const issues = Object.values(r.summary).filter((x) => x.decodeErrors || x.blackSpans).length;
+    toast(`Analyzed ${r.analyzed} clip(s); ${issues} with black frames or decode errors; ${r.errors.length} failed.`, r.errors.length > 0);
   }),
   "music-one": (el) => task("Music", async (prog) => {
     const r = await (await backend()).run("analyze_music", { productionDir: S.dir, songId: el.dataset.id, force: true }, prog);

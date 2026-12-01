@@ -128,6 +128,22 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
   const after = JSON.stringify((await takeSnapshot([ref])).sequences);
   assert.ok(after === before, "generation must not change the reference sequence");
 
+  // ---- a 16:9 version of the same song: frame changes, clips get subject-aware Motion values
+  const pr2 = job("plan_generation", { productionDir: dir, blueprintPath: ar.blueprintPath, targetSongIds: [song2.songId],
+                                       aspectRatio: { width: 16, height: 9 } });
+  const plan2 = JSON.parse(fs.readFileSync(pr2.plans[0].planPath, "utf-8"));
+  assert.deepStrictEqual(plan2.targetFrame, { width: 1920, height: 1080 });
+  const res2 = await generate(dir, plan2, blueprint);
+  assert.strictEqual(res2.failed.length, 0, JSON.stringify(res2.failed));
+  const gen2 = project.sequences.find((s) => s.guid.toString() === res2.sequenceId);
+  assert.strictEqual(gen2.w, 1920);
+  assert.strictEqual(gen2.h, 1080);
+  const perf = gen2.video[0].getTrackItems(1).find((c) => c.projectItem === takeAsset("Song_Two/Close"));
+  const motion = perf.chain.comps.find((c) => c.matchName === "AE.ADBE Motion");
+  assert.ok(Math.abs(motion.params[1].static - 177.778) < 0.01, `scale ${motion.params[1].static}`);  // cover 1920/1080
+  const after2 = JSON.stringify((await takeSnapshot([ref])).sequences);
+  assert.ok(after2 === before, "second generation must not change the reference sequence");
+
   const caps = await probe();
   assert.strictEqual(caps.api["ObjectMaskUtils.hasObjectMask"], true);
   assert.strictEqual(caps.events.undoRedo, false);

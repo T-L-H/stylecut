@@ -57,6 +57,7 @@
 |---|---|---|
 | Schema & production model | pytest: dynamic sizes (1×1 … 30×3), add/remove/rename/reorder, destructive-op confirmation, integrity, round-trip validation | ✅ |
 | Music analysis | pytest on synthetic songs with known tempo/bars/structure | ✅ |
+| Video analysis + reframing | pytest with FFmpeg-generated clips (black lead-in, cuts, moving subject); reframe geometry (cover, clamp, subject centring) | ✅ |
 | Sync | pytest with simulated room capture (reverb, high-pass, noise), silent-mic case, decision rules | ✅ |
 | Learning Session | pytest on synthetic snapshot sequences incl. the spec's experiment scenario | ✅ |
 | Blueprint → mapping → plan | pytest: retiming to a different tempo/structure, lip-sync, shared reuse, missing footage, cross-song restriction | ✅ |

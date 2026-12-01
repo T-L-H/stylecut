@@ -36,7 +36,8 @@ def main(out):
         for ang in (wide, close):
             rel = f"Songs/{s['folderName']}/{ang['folderName']}/take1.mov"
             (out / rel).write_bytes(b"")
-            asset = p.add_asset("performance", "take1.mov", relativePath=rel, transferState="verified")
+            asset = p.add_asset("performance", "take1.mov", relativePath=rel, transferState="verified",
+                                video={"width": 1080, "height": 1920, "frameRate": 30.0})
             t = p.add_take(s["songId"], ang["angleId"], asset_id=asset["assetId"])
             t["sync"] = {"appliedOffsetSec": -2.0, "appliedSource": "signal_analysis"}
             p.set_preferred(t["takeId"])

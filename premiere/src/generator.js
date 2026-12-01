@@ -185,8 +185,45 @@ async function placeOne(proj, seq, pl, items, report, opts) {
   if (acts.length) P.transactWith(proj, "StyleCut: trim", () => acts);
   if (pl.speed != null && Math.abs(pl.speed - 1) > 1e-6) report.unsup(pl, "speed", `reference speed ${pl.speed} cannot be set through the API`);
   await rebuildComponents(proj, item, pl, pl.trackKind, report);
+  if (pl.reframe) await applyReframe(proj, item, pl, report);
   report.placed += 1;
   return item;
+}
+
+// Subject-aware reframing from the backend (aspect-ratio change). Motion is located by display name
+// "Motion" or a match name containing "Motion"; Position/Scale by display name, else params 0/1.
+// Position units follow whatever the clip currently reports (normalised 0..1 or pixels).
+async function applyReframe(proj, item, pl, report) {
+  const chain = await item.getComponentChain();
+  let motion = null;
+  for (let i = 0; i < chain.getComponentCount(); i++) {
+    const c = chain.getComponentAtIndex(i);
+    const dn = await safe(() => c.getDisplayName(), "");
+    const mn = await safe(() => c.getMatchName(), "");
+    if (dn === "Motion" || /Motion/i.test(mn)) { motion = c; break; }
+  }
+  if (!motion) { report.unsup(pl, "reframe", "Motion component not found"); return; }
+  const params = [];
+  for (let i = 0; i < motion.getParamCount(); i++) params.push(motion.getParam(i));
+  const byName = (n, fallback) => params.find((p) => p.displayName === n) || params[fallback];
+  const pos = byName("Position", 0), scale = byName("Scale", 1);
+  if (!pos || !scale) { report.unsup(pl, "reframe", "Position/Scale parameters not found"); return; }
+  if (pos.isTimeVarying() || scale.isTimeVarying()) {
+    report.warnings.push(`${pl.name || pl.slotId}: Motion is keyframed; reframe not applied automatically.`);
+    return;
+  }
+  const cur = await safe(() => pos.getStartValue(), null);
+  const curV = cur && cur.value !== undefined ? (cur.value.value !== undefined ? cur.value.value : cur.value) : null;
+  const normalised = Array.isArray(curV) && Math.max(Math.abs(curV[0]), Math.abs(curV[1])) <= 1.5;
+  const [x, y] = normalised ? pl.reframe.positionNorm : pl.reframe.positionPx;
+  try {
+    P.transactWith(proj, "StyleCut: reframe", () => [
+      pos.createSetValueAction(pos.createKeyframe(new ppro.PointF(x, y)), true),
+      scale.createSetValueAction(scale.createKeyframe(pl.reframe.scalePercent), true),
+    ]);
+  } catch (e) {
+    report.unsup(pl, "reframe", e.message);
+  }
 }
 
 async function addTransitions(proj, seq, plan, report) {

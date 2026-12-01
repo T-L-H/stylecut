@@ -18,7 +18,7 @@ import json
 from pathlib import Path
 
 from . import blueprint as bp
-from . import learning, mapping, media, music, plan, sync, techniques
+from . import learning, mapping, media, music, plan, sync, techniques, video
 from .production import Production
 from .util import atomic_write_json, now_iso, read_json, sha256_file
 
@@ -111,6 +111,47 @@ def correct_music(params, progress=None, cancel=None):
 
 def load_music(prod_dir: Path, song_id: str) -> dict | None:
     p = prod_dir / "Metadata" / "MusicAnalysis" / f"{song_id}.json"
+    return read_json(p) if p.exists() else None
+
+
+# ------------------------------------------------------------------ video
+
+def analyze_video(params, progress=None, cancel=None):
+    """params: productionDir, assetIds? (default: every verified performance/shared asset) [, force].
+    Cached per asset in Metadata/VideoAnalysis/<assetId>.json (keyed by sha256)."""
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    ids = params.get("assetIds") or [a["assetId"] for a in prod.assets if a["kind"] in ("performance", "shared")
+                                      and a.get("relativePath") and a.get("transferState") in ("verified", "imported_manually")]
+    out, errors = {}, []
+    for n, aid in enumerate(ids):
+        _check(cancel)
+        a = prod.asset(aid)
+        path = prod_dir / (a.get("relativePath") or "")
+        cache = prod_dir / "Metadata" / "VideoAnalysis" / f"{aid}.json"
+        if cache.exists() and not params.get("force"):
+            c = read_json(cache)
+            if c.get("assetSha256") == a.get("sha256"):
+                out[aid] = c
+                continue
+        try:
+            res = video.analyze(path)
+            res["assetSha256"] = a.get("sha256")
+            atomic_write_json(cache, res)
+            out[aid] = res
+        except Exception as e:
+            errors.append({"assetId": aid, "error": str(e)})
+        if progress:
+            progress((n + 1) / max(1, len(ids)))
+    return {"analyzed": len(out), "errors": errors,
+            "summary": {aid: {"subject": r["subject"], "sceneCuts": len(r["sceneCuts"]), "blackSpans": len(r["blackSpans"]),
+                              "decodeErrors": r["decodeErrors"]} for aid, r in out.items()}}
+
+
+def load_video_analysis(prod_dir: Path, asset_id: str | None) -> dict | None:
+    if not asset_id:
+        return None
+    p = prod_dir / "Metadata" / "VideoAnalysis" / f"{asset_id}.json"
     return read_json(p) if p.exists() else None
 
 
@@ -280,6 +321,7 @@ def plan_generation(params, progress=None, cancel=None):
                             fill_unmatched_sections=bool(params.get("fillUnmatchedSections")))
         if tgt_music is None:
             p["warnings"].insert(0, "Target song has no music analysis; timing scaled without beats (low confidence).")
+        _add_reframing(p, blue, prod, prod_dir)
         p["mapping"] = m
         path = prod_dir / "Metadata" / "Plans" / f"{p['planId']}.json"
         atomic_write_json(path, p)
@@ -288,6 +330,34 @@ def plan_generation(params, progress=None, cancel=None):
         if progress:
             progress((n + 1) / len(targets))
     return {"plans": results}
+
+
+def _add_reframing(p: dict, blue: dict, prod: Production, prod_dir: Path) -> None:
+    """When the target aspect differs from the reference frame, attach a subject-aware reframe to each
+    video placement whose source dimensions are known. The panel applies it to Motion and flags it for review."""
+    ar = p.get("aspectRatio")
+    rw, rh = blue.get("frameWidth"), blue.get("frameHeight")
+    if not ar or not rw or not rh or abs(ar["width"] / ar["height"] - rw / rh) < 1e-3:
+        return
+    dst_w, dst_h = video.target_frame(rw, rh, ar)
+    p["targetFrame"] = {"width": dst_w, "height": dst_h}
+    missing = 0
+    for pl in p["placements"]:
+        if pl["trackKind"] != "video" or not pl.get("assetId"):
+            continue
+        a = prod.asset_or_none(pl["assetId"])
+        va = load_video_analysis(prod_dir, pl["assetId"])
+        dims = (va and va.get("width") and (va["width"], va["height"])) or \
+               (a and a.get("video") and (a["video"].get("width"), a["video"].get("height")))
+        if not dims or not dims[0]:
+            missing += 1
+            continue
+        pl["reframe"] = video.reframe(dims[0], dims[1], dst_w, dst_h, (va or {}).get("subject"))
+        if pl["reframe"]["confidence"] in ("low", "manual_review"):
+            pl["warnings"].append(f"reframing uses a {pl['reframe']['subjectSource']} subject estimate; check framing")
+    if missing:
+        p["warnings"].append(f"{missing} clip(s) have no known source size; they keep the reference transform (check framing).")
+    p["warnings"].append(f"Reframed for {ar['width']}:{ar['height']} ({dst_w}x{dst_h}); all transforms are editable and should be reviewed.")
 
 
 def record_generation(params, progress=None, cancel=None):
@@ -309,6 +379,7 @@ def record_generation(params, progress=None, cancel=None):
 
 REGISTRY = {
     "probe_media": probe_media,
+    "analyze_video": analyze_video,
     "hash_file": hash_file,
     "analyze_music": analyze_music,
     "correct_music": correct_music,

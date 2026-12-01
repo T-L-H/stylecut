@@ -23,6 +23,7 @@ _Living document, updated at every milestone. Read this first when continuing on
 | Backend: performance sync (log-mel correlation + onset refinement, drift, discontinuities, metadata clocks, decision rules) | Done | pytest (simulated room audio, real AAC/MOV via FFmpeg) |
 | Backend: snapshot matching/diff, Learning Session analysis, experiments | Done | pytest (incl. spec §9.7 scenario) |
 | Backend: techniques, Blueprint, Style Profile, mapping, generation plan | Done | pytest (end-to-end retiming + lip-sync) |
+| Backend: video analysis (scene cuts, black frames, decode errors, motion, subject via local face cascade/motion) + subject-aware reframing for other aspect ratios | Done | pytest (FFmpeg-generated clips); panel test generates a 16:9 version of a 9:16 reference |
 | Backend: job server (HTTP 127.0.0.1 + token, file-queue fallback) | Done | pytest |
 | Premiere panel: capability probe, snapshots, Learning Session recorder, import/bins/relink, generator, 15-section UI | Built | `node --test` against an in-memory fake of the 27.0 API + real backend. **Not yet run in real Premiere.** |
 | Swift package StyleCutKit (models, ProductionStore, ManifestMerge, wire protocol, TLS-PSK, ledger, pairing) + XCTests | Written | **Not compiled** (no Swift toolchain in the cloud container) → `cd apple/StyleCutKit && swift test` |
