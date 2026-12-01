@@ -4,6 +4,7 @@ import StyleCutKit
 /// AirDrop fallback (docs/PROTOCOL.md): <Name>.stylecutpkg = zip of manifest.json + media/<assetId>.<ext>.
 /// The manifest carries each file's SHA-256 so the Bridge can verify every file it imports.
 enum PackageExporter {
+    @MainActor
     static func export(_ p: ProductionStore, model: RemoteModel) throws -> URL {
         var store = p
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("pkg-\(UUID().uuidString)/\(store.manifest.production.folderName ?? "Production")")
