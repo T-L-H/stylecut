@@ -29,6 +29,5 @@ project.yml    XcodeGen spec → `brew install xcodegen && xcodegen` → StyleCu
 
 - Calibration routine for Bluetooth latency (spec 5.4) — sync currently relies on signal analysis + metadata.
 - Background transfer continuation (`BGProcessingTask`); transfers resume when the app is foregrounded.
-- Angle reference images (picker + display on the recording screen); the model field exists.
 - Optional macOS screen capture during Learning Sessions (ScreenCaptureKit).
 - Bridge "Unassigned" UI for packages without a manifest (files are kept in `Unassigned/`).
