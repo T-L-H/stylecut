@@ -399,7 +399,7 @@ const actions = {
       const proj = await P.project();
       const seq = await P.sequenceById(proj, S.reference.sequenceId);
       if (!seq) throw new Error("Reference sequence not found.");
-      S.session = new LearningSession(S.dir, S.prod.production.productionId, { onChange: () => renderIndicator() });
+      S.session = new LearningSession(S.dir, S.prod.production.productionId, { onChange: () => onSessionChange() });
       const sess = await S.session.start(seq);
       await saveReference({ sessionId: sess.sessionId });
     });
@@ -557,7 +557,13 @@ async function updateTechnique(id, changes) {
 function renderIndicator() {
   const rec = S.session && S.session.active;
   $("#session-indicator").classList.toggle("hidden", !rec);
-  if (S.view === "learning") render();
+}
+// Session state changed: update the indicator and, on the Learning view, the view itself.
+// (Live finding: renderIndicator() used to call render(), which calls renderIndicator() -> stack overflow
+// as soon as the Learning view was shown; every click on it was lost.)
+function onSessionChange() {
+  renderIndicator();
+  if (S.view === "learning" && !S.busy) render();
 }
 
 // Live finding (UXP in Premiere 27.0): a <select> with no option marked `selected` reports value undefined and
@@ -638,7 +644,7 @@ document.addEventListener("change", (ev) => {
   }
   if (S.settings.activeSession && S.prod) {
     // a session was recording when the panel closed: recover it as "interrupted"
-    S.session = new LearningSession(S.dir, S.prod.production.productionId, { onChange: () => renderIndicator() });
+    S.session = new LearningSession(S.dir, S.prod.production.productionId, { onChange: () => onSessionChange() });
     try {
       await S.session.recover(S.settings.activeSession.dir);
       toast("Recovered an interrupted Learning Session. Resume it from the Learning tab.");
