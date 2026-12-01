@@ -7,8 +7,8 @@
 | 1 | Technical validation (desk research) | **Done** (API facts from official declarations/docs) | `docs/CAPABILITIES.md` |
 | 1b | Technical validation (live, on Mac) | **Next** | `docs/VALIDATION.md` |
 | 2 | Shared data model | **Done** | `schemas/`, `backend/stylecut/production.py` |
-| 3 | iPhone app | **Written, not compiled** — verify audio routing first (risk R1) | `apple/Remote`, `apple/StyleCutKit` |
-| 4 | Mac Bridge | **Written, not compiled** | `apple/Bridge` |
+| 3 | iPhone app | **Builds in CI**; device testing next — verify audio routing first (risk R1) | `apple/Remote`, `apple/StyleCutKit` |
+| 4 | Mac Bridge | **Builds in CI**; not run yet | `apple/Bridge` |
 | 5 | Premiere foundation (panel, import, bins, identity) | **Built**, fake-tested | `premiere/` |
 | 6 | Learning Session foundation | **Built**, fake-tested | `premiere/src/learning.js`, `backend/stylecut/learning.py` |
 | 7 | Specialized tools investigation | Desk-done; live probe in VALIDATION §C | |
@@ -20,7 +20,7 @@
 | 13 | Timeline generation | **Built**, fake-tested | `premiere/src/generator.js`, `plan.py` |
 | 14 | Batch generation | **Built** (sequential, cancellable, per-song report) | panel "Replicate" |
 | 15 | End-to-end with real media | Pending hardware | |
-| 16 | UI assist (Object Mask + speed via on-screen automation) | Planned — see section below | `apple/Bridge/UIAssist/` (to create) |
+| 16 | UI assist (Object Mask + speed via on-screen automation) | Core done: Object Mask attribution (backend), geometry + request/result messages (StyleCutKit, tested). Screen reading + clicking: on the Mac | `StyleCutKit/UIAssist.swift`, `apple/Bridge/UIAssist/` (to create) |
 
 ## Recommended order on the Mac (laptop session)
 

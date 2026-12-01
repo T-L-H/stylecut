@@ -147,3 +147,39 @@ final class OrganizerTests: XCTestCase {
         XCTAssertEqual(Organizer.destinationFolder(for: shared, in: p.manifest), "Shared/intro")
     }
 }
+
+final class UIAssistTests: XCTestCase {
+    func testLetterboxedMonitorRect() {
+        // 9:16 frame in a wide monitor view: pillarboxed, centred
+        let r = ProgramMonitorGeometry.videoRect(in: UIRect(x: 100, y: 50, width: 800, height: 450), frameWidth: 1080, frameHeight: 1920)
+        XCTAssertEqual(r.height, 450, accuracy: 1e-9)
+        XCTAssertEqual(r.width, 253.125, accuracy: 1e-9)
+        XCTAssertEqual(r.x, 100 + (800 - 253.125) / 2, accuracy: 1e-9)
+    }
+
+    func testSubjectPointThroughReframe() {
+        // 16:9 source reframed into 9:16 (scale 177.78 %), media centre shifted left so the subject (x=0.7) is centred
+        let s = 1080.0 / 1080.0 * 1920.0 / 1080.0 * 100   // cover scale
+        let w = 1920.0 * s / 100
+        let pos = UIPoint(x: 540 - (0.7 - 0.5) * w, y: 960)
+        let view = UIRect(x: 0, y: 0, width: 1080, height: 1920)  // 1:1 monitor for easy maths
+        let p = ProgramMonitorGeometry.subjectScreenPoint(subjectNorm: UIPoint(x: 0.7, y: 0.5), sourceWidth: 1920, sourceHeight: 1080,
+                                                          scalePercent: s, positionPx: pos, frameWidth: 1080, frameHeight: 1920, monitorView: view)!
+        XCTAssertEqual(p.x, 540, accuracy: 1e-6)
+        XCTAssertEqual(p.y, 960, accuracy: 1e-6)
+        // subject cropped out of frame -> nil, never a blind click
+        XCTAssertNil(ProgramMonitorGeometry.subjectScreenPoint(subjectNorm: UIPoint(x: 0.05, y: 0.5), sourceWidth: 1920, sourceHeight: 1080,
+                                                               scalePercent: s, positionPx: pos, frameWidth: 1080, frameHeight: 1920, monitorView: view))
+    }
+
+    func testRequestSafety() throws {
+        var r = UIAssistRequest(requestId: "r", action: .objectMask, sequenceId: "a", referenceSequenceId: "a", slotId: "s",
+                                atSec: 1, trackIndex: 0, subject: UIPoint(x: 0.5, y: 0.5), frameWidth: 1080, frameHeight: 1920)
+        XCTAssertEqual(r.refusalReason(), "target is the reference sequence")
+        r.sequenceId = "b"
+        XCTAssertNil(r.refusalReason())
+        let round = try JSONDecoder().decode(UIAssistRequest.self, from: JSONEncoder().encode(r))
+        XCTAssertEqual(round, r)
+        XCTAssertTrue(String(data: try JSONEncoder().encode(r), encoding: .utf8)!.contains("\"object_mask\""))
+    }
+}

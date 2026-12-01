@@ -9,9 +9,9 @@ _Living document, updated at every milestone. Read this first when continuing on
 3. Panel logic: `cd premiere && npm test` (uses `../.venv/bin/python`) → expect 1 passing end-to-end test.
 4. **Live Premiere validation:** follow `docs/VALIDATION.md` A–F, record results in `docs/VALIDATION_RESULTS.md`,
    fix code where reality differs from the assumptions marked **Live** in `docs/CAPABILITIES.md`.
-5. **Apple apps:** `brew install xcodegen && cd apple && xcodegen && open StyleCut.xcodeproj`. Code exists
-   for both apps but has never been compiled — fix compile errors first (`apple/README.md`), then test the
-   AirPods routing on a real iPhone (risk R1), then pairing + transfer + resume.
+5. **Apple apps:** `brew install xcodegen && cd apple && xcodegen && open StyleCut.xcodeproj`, set your signing
+   team. Both apps already build in CI; next is running them: AirPods routing on a real iPhone (risk R1),
+   then pairing + transfer + resume.
 6. **UI assist (new, phase 16 in `docs/PLAN.md`):** reproduce Object Masks (and speed changes) that the API
    cannot, by reading Premiere's screen locally (Apple Vision text recognition + `CGEvent` clicks) and
    verifying each step through the API. Claude computer use is an opt-in fallback and the tool to develop
@@ -31,9 +31,9 @@ _Living document, updated at every milestone. Read this first when continuing on
 | Backend: clap calibration of real headphone delay (per output route, auto-applied by sync) | Done | pytest (synthetic claps with human jitter) |
 | Backend: job server (HTTP 127.0.0.1 + token, file-queue fallback) | Done | pytest |
 | Premiere panel: capability probe, snapshots, Learning Session recorder, import/bins/relink, generator, 15-section UI | Built | `node --test` against an in-memory fake of the 27.0 API + real backend. **Not yet run in real Premiere.** |
-| Swift package StyleCutKit (models, ProductionStore, ManifestMerge, wire protocol, TLS-PSK, ledger, pairing) + XCTests | Written | **Not compiled** (no Swift toolchain in the cloud container) → `cd apple/StyleCutKit && swift test` |
-| iOS app (StyleCut Remote): setup, matrix, angle-first recorder w/ AirPods + host-clock sync, takes, transfer client, AirDrop export | Written | **Not compiled**, needs iPhone + AirPods (risk R1) |
-| Mac app (StyleCut Bridge): pairing QR, TLS-PSK listener, resumable verified receiver, manifest owner, backend launcher, AirDrop import | Written | **Not compiled** |
+| Swift package StyleCutKit (models, ProductionStore, ManifestMerge, wire protocol, TLS-PSK, ledger, pairing) + XCTests | Written | ✅ Compiles + XCTests pass on macOS in GitHub Actions (`.github/workflows/ci.yml`) |
+| iOS app (StyleCut Remote): setup, matrix, angle-first recorder w/ AirPods + host-clock sync, takes, transfer client, AirDrop export | Written | ✅ Builds for iOS Simulator in CI (unsigned). Not run on a device yet: needs iPhone + AirPods (risk R1) |
+| Mac app (StyleCut Bridge): pairing QR, TLS-PSK listener, resumable verified receiver, manifest owner, backend launcher, AirDrop import | Written | ✅ Builds for macOS in CI (unsigned). Not run yet |
 
 ## Facts about Premiere's API that shape everything
 

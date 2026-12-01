@@ -1,8 +1,8 @@
 # StyleCut Apple apps
 
-> **Status: written in a Linux container without a Swift toolchain — not yet compiled.**
-> Expect a round of compile fixes in Xcode. The design is fixed by `../docs/PROTOCOL.md` and mirrors
-> the tested Python logic in `../backend/stylecut/production.py`.
+> **Status:** StyleCutKit compiles and its XCTests pass; both apps build unsigned (iOS Simulator, macOS) in
+> GitHub Actions (`.github/workflows/ci.yml`). Nothing has run on a device yet. The design is fixed by
+> `../docs/PROTOCOL.md` and mirrors the tested Python logic in `../backend/stylecut/production.py`.
 
 ```
 StyleCutKit/   Swift package shared by both apps: models (schema mirror), ProductionStore, ManifestMerge,
@@ -17,7 +17,7 @@ project.yml    XcodeGen spec → `brew install xcodegen && xcodegen` → StyleCu
 
 ## First steps on the Mac
 
-1. `cd apple/StyleCutKit && swift test` — fix compile errors until green.
+1. `cd apple/StyleCutKit && swift test` (already green in CI).
 2. `cd apple && xcodegen && open StyleCut.xcodeproj`; set your Team for signing on both targets.
 3. **Audio-routing prototype on a real iPhone + AirPods (risk R1):** run StyleCut Remote, record a take with
    AirPods connected, and check: the route label says Out: AirPods / In: iPhone Microphone, the song is

@@ -13,8 +13,8 @@ No generative AI. No cloud. Deterministic, transparent, and it never touches you
 | Shared data model (JSON Schema) | `schemas/` | ✅ |
 | Processing backend (Python: music, sync, editing analysis, planning, job server) | `backend/` | ✅ tested |
 | Premiere Pro 2026 panel (UXP) | `premiere/` | ✅ built, fake-tested · live validation pending |
-| StyleCut Remote (iPhone) | `apple/Remote` | ✍️ written, not yet compiled |
-| StyleCut Bridge (Mac) | `apple/Bridge` | ✍️ written, not yet compiled |
+| StyleCut Remote (iPhone) | `apple/Remote` | ✅ builds in CI · device testing pending |
+| StyleCut Bridge (Mac) | `apple/Bridge` | ✅ builds in CI · not run yet |
 
 Start here: **[HANDOFF.md](HANDOFF.md)** · [Architecture](docs/ARCHITECTURE.md) ·
 [Capabilities & limits](docs/CAPABILITIES.md) · [Protocols](docs/PROTOCOL.md) ·
