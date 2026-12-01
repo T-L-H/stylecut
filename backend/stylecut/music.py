@@ -19,6 +19,25 @@ DEFAULT_SR = 22050
 HOP = 512
 
 
+def refine_tempo(tempo: float, beat_times: np.ndarray) -> float:
+    """librosa's global tempo is quantised to its tempogram bins (live validation: 117.45 for a 120 bpm song,
+    143.56 for 140). When the tracked beats are steady, the slope of beat time vs. beat index is far more precise."""
+    if len(beat_times) < 8:
+        return tempo
+    ibi = np.diff(beat_times)
+    med = float(np.median(ibi))
+    if med <= 0:
+        return tempo
+    steady = np.abs(ibi - med) < 0.15 * med
+    if steady.mean() < 0.8:
+        return tempo
+    # cumulative beat index allows for the odd skipped beat (gap ≈ 2× median)
+    idx = np.concatenate([[0], np.cumsum(np.maximum(1, np.round(ibi / med)))])
+    slope = float(np.polyfit(idx, beat_times, 1)[0])
+    refined = 60.0 / slope if slope > 0 else tempo
+    return refined if abs(refined - tempo) / tempo < 0.08 else tempo
+
+
 def analyze(y: np.ndarray, sr: int = DEFAULT_SR, *, beats_per_bar: int = 4, n_sections: int | None = None,
             progress=None) -> dict:
     if y.ndim > 1:
@@ -30,6 +49,7 @@ def analyze(y: np.ndarray, sr: int = DEFAULT_SR, *, beats_per_bar: int = 4, n_se
     tempo, beat_frames = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr, hop_length=HOP, units="frames")
     tempo = float(np.atleast_1d(tempo)[0])
     beat_times = librosa.frames_to_time(beat_frames, sr=sr, hop_length=HOP)
+    tempo = refine_tempo(tempo, beat_times)
     _p(progress, 0.35)
 
     onsets = librosa.onset.onset_detect(onset_envelope=onset_env, sr=sr, hop_length=HOP, units="time", backtrack=False)
