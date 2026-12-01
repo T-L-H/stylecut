@@ -98,7 +98,12 @@ async function placeRange(proj, seq, projectItem, { inSec, outSec, atSec, vIdx, 
   const clip = ppro.ClipProjectItem.cast(projectItem);
   const dur = outSec - inSec;
   const mid = atSec + dur / 2;
-  P.transactWith(proj, "StyleCut: source range", () => [clip.createSetInOutPointsAction(P.secs(inSec), P.secs(outSec))]);
+  // Live finding (27.0): the overwrite sometimes starts one frame early (source 5.4 s -> 5.367 s at 30 fps) even
+  // with exact tick values: Premiere floors the in point. Aim a quarter frame into the intended frame so flooring or
+  // rounding both land on it; this avoids the correction edits below in the common case.
+  const seqFrame = await safe(async () => Number((await seq.getTimebase()).ticksNumber ?? (await seq.getTimebase())) / TICKS_PER_SECOND, 1 / 30);
+  const nudge = (Number.isFinite(seqFrame) && seqFrame > 0 ? seqFrame : 1 / 30) / 4;
+  P.transactWith(proj, "StyleCut: source range", () => [clip.createSetInOutPointsAction(P.secs(inSec + nudge), P.secs(outSec + nudge))]);
   P.transactWith(proj, "StyleCut: place clip", () => [ppro.SequenceEditor.getEditor(seq).createOverwriteItemAction(projectItem, P.secs(atSec), vIdx, aIdx)]);
   P.transactWith(proj, "StyleCut: reset source in/out", () => [clipItemClear(clip)]);
   const audioTracks = await seq.getAudioTrackCount();
