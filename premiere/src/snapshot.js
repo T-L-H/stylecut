@@ -23,6 +23,13 @@ async function readParam(param, index, errors, label) {
   const start = await safe(() => param.getStartValue(), undefined, errors, `${label}.getStartValue`);
   if (start === undefined) p.readable = false;
   else p.value = normalizeValue(start && start.value !== undefined ? start.value : start);
+  // Live finding (27.0): a Type-tool graphic's "Source Text" (component AE.ADBE Text) returns null from
+  // getStartValue, refuses keyframe calls and getValueAtTime throws, so its words are not readable.
+  // Only Essential Graphics templates (MOGRT) hand back a MogrtText. Report it as unreadable, not as null.
+  if (p.value === null && p.displayName === "Source Text") {
+    p.readable = false;
+    p.unreadableReason = "Type-tool text is not exposed by Premiere's API; use an Essential Graphics (MOGRT) title for lyric replacement";
+  }
   return p;
 }
 

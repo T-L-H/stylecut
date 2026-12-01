@@ -119,7 +119,7 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
             for p in comp.get("params") or []:
                 if p.get("readable") is False:
                     unsupported.append({"property": f"{comp.get('displayName') or comp['matchName']}.{p.get('displayName') or p['index']}",
-                                        "reason": "parameter value not readable through UXP", "clipRef": c.get("ref")})
+                                        "reason": p.get("unreadableReason") or "parameter value not readable through UXP", "clipRef": c.get("ref")})
         slots.append({
             "slotId": c.get("ref") or new_id()[:8],
             "clipRef": c.get("ref"),

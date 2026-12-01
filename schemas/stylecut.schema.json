@@ -344,7 +344,8 @@
         "timeVarying": { "type": ["boolean", "null"] },
         "value": { "description": "Static value (getStartValue / getValueAtTime). Null when unreadable." },
         "keyframes": { "type": "array", "items": { "type": "object", "required": ["ticks"], "properties": { "ticks": { "$ref": "#/$defs/ticks" }, "value": {}, "interpolation": { "type": ["integer", "null"] } } } },
-        "readable": { "type": "boolean" }
+        "readable": { "type": "boolean" },
+        "unreadableReason": { "type": "string", "description": "Why the value could not be read (live API limits)." }
       }
     },
     "TransitionState": {
