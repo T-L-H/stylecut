@@ -86,7 +86,15 @@ final class UIAssistRunner: ObservableObject {
 
     // MARK: request loop
 
+    // Re-checked on every poll so the UI updates as soon as the user grants a permission (live: the label stayed
+    // "not granted" until the view happened to redraw).
+    @Published var accessibilityGranted = AXIsProcessTrusted()
+    @Published var screenRecordingGranted = CGPreflightScreenCaptureAccess()
+
     private func poll() async {
+        let ax = AXIsProcessTrusted(), sr = CGPreflightScreenCaptureAccess()
+        if ax != accessibilityGranted { accessibilityGranted = ax }
+        if sr != screenRecordingGranted { screenRecordingGranted = sr }
         guard enabled, !calibrating else { return }
         let files = (try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil))?
             .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
@@ -139,7 +147,12 @@ final class UIAssistRunner: ObservableObject {
             return .init(requestId: req.requestId, status: .needsUser, detail: "subject is outside the visible frame")
         }
         // Make sure the Program panel is visible before clicking into it.
-        guard let shot = await captureScreen(), Self.findText(in: shot.image, matching: { $0.hasPrefix("Program") }) != nil else {
+        guard let shot = await captureScreen() else {
+            // Live: without Screen Recording permission the capture fails; say so instead of "not visible".
+            return .init(requestId: req.requestId, status: .needsUser,
+                         detail: "Allow Screen Recording for StyleCut Bridge (System Settings › Privacy & Security › Screen & System Audio Recording), then retry")
+        }
+        guard Self.findText(in: shot.image, matching: { $0.hasPrefix("Program") }) != nil else {
             return .init(requestId: req.requestId, status: .needsUser, detail: "Program Monitor not visible on screen")
         }
         Input.pressShortcut(objectMaskShortcut)
@@ -165,7 +178,11 @@ final class UIAssistRunner: ObservableObject {
         // Clip is selected by the panel. Speed/Duration dialog: Cmd-R (default shortcut).
         Input.pressShortcut("cmd+r")
         try? await Task.sleep(nanoseconds: 800_000_000)
-        guard let shot = await captureScreen(), Self.findText(in: shot.image, matching: { $0.contains("Speed") }) != nil else {
+        guard let shot = await captureScreen() else {
+            return .init(requestId: req.requestId, status: .needsUser,
+                         detail: "Allow Screen Recording for StyleCut Bridge (System Settings › Privacy & Security › Screen & System Audio Recording), then retry")
+        }
+        guard Self.findText(in: shot.image, matching: { $0.contains("Speed") }) != nil else {
             return .init(requestId: req.requestId, status: .needsUser, detail: "Speed/Duration dialog did not appear")
         }
         Input.typeText(String(format: "%.2f", (req.speed ?? 1) * 100))

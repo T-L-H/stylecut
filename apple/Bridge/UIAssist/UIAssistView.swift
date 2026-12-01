@@ -14,8 +14,12 @@ struct UIAssistView: View {
             }
             Section("Permissions") {
                 HStack {
-                    Text(runner.hasAccessibility ? "Accessibility: granted" : "Accessibility: not granted")
-                    if !runner.hasAccessibility { Button("Grant…") { runner.requestAccessibility() } }
+                    Text(runner.accessibilityGranted ? "Accessibility: granted" : "Accessibility: not granted")
+                    if !runner.accessibilityGranted { Button("Grant…") { runner.requestAccessibility() } }
+                }
+                HStack {
+                    Text(runner.screenRecordingGranted ? "Screen Recording: granted" : "Screen Recording: not granted")
+                    if !runner.screenRecordingGranted { Button("Grant…") { _ = CGRequestScreenCaptureAccess() } }
                 }
                 Text("Screen Recording is requested the first time the assist reads the screen. Screenshots stay on this Mac.")
                     .font(.caption).foregroundStyle(.secondary)
