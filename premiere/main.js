@@ -41,8 +41,8 @@ function toast(msg, isError = false) {
 
 async function task(label, fn) {
   if (S.busy) return toast(`Busy: ${S.busy}`);
-  S.busy = label; S.progress = 0; render();
-  try { const r = await fn((p) => { S.progress = p; renderProgress(); }); S.log.push({ at: new Date().toISOString(), task: label, ok: true }); return r; }
+  S.busy = label; S.progress = 0; S.progressLabel = ""; render();
+  try { const r = await fn((p, step) => { S.progress = p; if (step !== undefined) S.progressLabel = step; renderProgress(); }); S.log.push({ at: new Date().toISOString(), task: label, ok: true }); return r; }
   catch (e) {
     console.error(e);
     toast(`${label} failed: ${e.message}`, true);
@@ -75,6 +75,8 @@ async function writeDiagnostics() {
 function renderProgress() {
   const bar = document.querySelector(".progress > div");
   if (bar) bar.style.width = `${Math.round(S.progress * 100)}%`;
+  const step = document.querySelector(".progress-label");
+  if (step) step.textContent = S.progressLabel || "";
 }
 
 const songName = (id) => (S.prod && (S.prod.songs.find((s) => s.songId === id) || {}).name) || "?";
@@ -361,7 +363,7 @@ views.generate = () => {
       <label><input type="checkbox" id="fill-sections"> Fill extra sections by repeating</label></div>
     <div class="row"><button data-action="plan-all">1. Review Plans</button>
       <button class="primary" data-action="generate" ${S.plans.some((p) => p.plan) ? "" : "disabled"}>2. Generate Sequences</button></div>
-    ${S.busy ? `<div class="progress"><div style="width:${S.progress * 100}%"></div></div>` : ""}</div>
+    ${S.busy ? `<div class="progress"><div style="width:${S.progress * 100}%"></div></div><div class="muted progress-label">${esc(S.progressLabel || "")}</div>` : ""}</div>
     ${S.plans.map((p) => p.plan ? `<div class="card"><div class="row"><b class="grow">${esc(songName(p.songId))}</b>${pill(p.plan.confidence)}</div>
       <div class="muted">${p.plan.placements.length} clips · mapping ${esc(JSON.stringify(p.plan.mapping.summary))}</div>
       ${p.plan.warnings.map((w) => `<div class="warn">${esc(w)}</div>`).join("")}
@@ -498,7 +500,8 @@ const actions = {
     const ready = S.plans.filter((p) => p.plan);
     let i = 0;
     for (const p of ready) {
-      const res = await generate(S.dir, p.plan, S.blueprint, { onProgress: (x) => prog((i + x) / ready.length) });
+      const res = await generate(S.dir, p.plan, S.blueprint, {
+        onProgress: (x, step) => prog((i + x) / ready.length, step ? `${songName(p.songId)}: ${step}` : undefined) });
       p.result = res;
       const b = await backend();
       await b.run("record_generation", { productionDir: S.dir, planId: p.plan.planId, result: { ...res, generatedId: uuid() } });

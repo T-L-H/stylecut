@@ -51,6 +51,7 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
   const v = ref.video[0], a = ref.audio[0];
   const TI = fake.__TrackItem;
   const intro = byAsset(prod.assets.find((x) => x.kind === "shared").assetId);
+  intro.noAudio = true;  // a silent intro (live: its subclip must be cut without audio)
   v.items.push(new TI(v, intro, 0, 2, 5, "video"));
   v.items.push(new TI(v, takeAsset("Song_One/Wide"), 2, 10, 2, "video"));
   v.items.push(new TI(v, takeAsset("Song_One/Close"), 10, 18, 10, "video"));
@@ -130,8 +131,25 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
   const pr = job("plan_generation", { productionDir: dir, blueprintPath: ar.blueprintPath, targetSongIds: [song2.songId] });
   const plan = JSON.parse(fs.readFileSync(pr.plans[0].planPath, "utf-8"));
   const before = JSON.stringify((await takeSnapshot([ref])).sequences);
-  const res = await generate(dir, plan, blueprint);
+  // Strict stale mode: every wrapper dies at every transaction (worst case seen live in 27.0). The generator must
+  // never touch a wrapper from before a transaction: no refused calls at all, not even ones a retry would recover.
+  const walk0 = fake.__getItemsCalls;
+  await require("../src/ppro").allProjectItems(project);
+  const oneWalk = fake.__getItemsCalls - walk0;
+  fake.__strictStale = true; fake.__staleHits = 0;
+  const calls0 = fake.__getItemsCalls;
+  const tx0 = project.transactions.length;
+  let res;
+  try { res = await generate(dir, plan, blueprint, { retryDelaysSec: [0] }); } finally { fake.__strictStale = false; }
+  // Live 27.0: walking the bins while clips are edited makes Premiere refuse edits: a fixed number of walks per run
+  // (start, finding the subclips, again for silent clips, their bin), never one per clip.
+  assert.ok(fake.__getItemsCalls - calls0 <= 4 * oneWalk, `bins walked ${fake.__getItemsCalls - calls0} times (one walk = ${oneWalk})`);
+  // Phases, not clips: a fixed handful of transactions however many clips the plan has.
+  const genTx = project.transactions.slice(tx0);
+  assert.ok(genTx.length <= 25, `${genTx.length} transactions: ${genTx.join(", ")}`);
   assert.strictEqual(res.failed.length, 0, JSON.stringify(res.failed));
+  assert.strictEqual(fake.__staleHits, 0, `a wrapper was used after a transaction: ${fake.__staleWhere}`);
+  assert.strictEqual(res.staleRetries, 0);
   const gen = project.sequences.find((s) => s.guid.toString() === res.sequenceId);
   assert.strictEqual(gen.name, "Song Two - StyleCut");
   assert.strictEqual(gen.props["stylecut.role"], "generated");
@@ -140,7 +158,8 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
   // chorus of Song Two starts after 6 bars at 150 bpm (9.6 s) + 2 s intro
   const ch = clips.find((c) => Math.abs(c.start - 11.6) < 1 / 30);
   assert.ok(ch, clips.map((c) => c.start).join(","));
-  assert.strictEqual(ch.projectItem, takeAsset("Song_Two/Close"));       // target song's own take
+  assert.strictEqual(ch.projectItem.master, takeAsset("Song_Two/Close")); // a subclip of the target song's own take
+  assert.ok(ch.projectItem.parent.name === "Song Two - StyleCut", "subclips filed in a bin of their own");
   assert.ok(Math.abs(ch.inP - (9.6 + 2.0)) < 1 / 30, `lip-sync in point ${ch.inP}`);
   const g = ch.chain.comps.find((c) => c.matchName === "PR.ADBE Glow");
   assert.ok(g, "glow rebuilt");
@@ -162,7 +181,7 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
   const refTexts = ref.video[1].getTrackItems(1).map((t) => t.chain.comps[2].params[0].static.getText());
   assert.deepStrictEqual(refTexts.sort(), ["Song One", "WE RUN THROUGH THE CITY LIGHTS"], "reference text untouched");
   const songClip = gen.audio[0].getTrackItems(1)[0];
-  assert.strictEqual(songClip.projectItem, byAsset(song2.audioAssetId));
+  assert.strictEqual(songClip.projectItem.master, byAsset(song2.audioAssetId));
   // ---- the reference sequence is untouched
   const after = JSON.stringify((await takeSnapshot([ref])).sequences);
   assert.ok(after === before, "generation must not change the reference sequence");
@@ -201,18 +220,45 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
                                        aspectRatio: { width: 16, height: 9 } });
   const plan2 = JSON.parse(fs.readFileSync(pr2.plans[0].planPath, "utf-8"));
   assert.deepStrictEqual(plan2.targetFrame, { width: 1920, height: 1080 });
-  const res2 = await generate(dir, plan2, blueprint);
+  fake.__strictStale = true; fake.__staleHits = 0;
+  let res2;
+  try { res2 = await generate(dir, plan2, blueprint, { retryDelaysSec: [0] }); } finally { fake.__strictStale = false; }
+  assert.strictEqual(fake.__staleHits, 0, "a wrapper was used after a transaction (16:9)");
   assert.strictEqual(res2.failed.length, 0, JSON.stringify(res2.failed));
   const gen2 = project.sequences.find((s) => s.guid.toString() === res2.sequenceId);
   assert.strictEqual(gen2.w, 1920);
   assert.strictEqual(gen2.h, 1080);
-  const perf = gen2.video[0].getTrackItems(1).find((c) => c.projectItem === takeAsset("Song_Two/Close"));
+  const perf = gen2.video[0].getTrackItems(1).find((c) => c.projectItem.master === takeAsset("Song_Two/Close"));
   const motion = perf.chain.comps.find((c) => c.matchName === "AE.ADBE Motion");
   assert.ok(Math.abs(motion.params[1].static - 177.778) < 0.01, `scale ${motion.params[1].static}`);  // cover 1920/1080
   const after2 = JSON.stringify((await takeSnapshot([ref])).sequences);
   assert.ok(after2 === before, "UI assist and the second generation must not change the reference sequence");
 
+  // ---- the strict mode itself: a wrapper held across a transaction is refused, a fresh one works
+  fake.__strictStale = true;
+  try {
+    const pj = await fake.Project.getActiveProject();
+    const held = await pj.getSequence(fake.Guid.fromString(res.sequenceId));
+    pj.lockedAccess(() => pj.executeTransaction(() => {}, "noop"));
+    await assert.rejects(async () => held.getVideoTrackCount(), /no longer valid/);
+    const fresh = await (await fake.Project.getActiveProject()).getSequence(fake.Guid.fromString(res.sequenceId));
+    assert.ok((await fresh.getVideoTrackCount()) >= 2);
+  } finally { fake.__strictStale = false; }
+
   const caps = await probe();
   assert.strictEqual(caps.api["ObjectMaskUtils.hasObjectMask"], true);
   assert.strictEqual(caps.events.undoRedo, false);
+});
+
+test("an incomplete track item list (live 27.0: null entries while Premiere is busy) is retried, not reported", async () => {
+  const { Live, Report, itemCovering } = require("../src/generator");
+  fake.__project = fake.__project || new fake.__Project();
+  const item = { getStartTime: async () => fake.TickTime.createWithSeconds(1), getEndTime: async () => fake.TickTime.createWithSeconds(3) };
+  let calls = 0;
+  const track = { getTrackItems: () => (++calls === 1 ? [item, null] : [item]) };
+  const report = new Report({ warnings: [] });
+  const live = new Live(null, report, { delays: [0, 0] });
+  const found = await live.read("find", async () => itemCovering(track, 2));
+  assert.strictEqual(found, item);
+  assert.strictEqual(report.staleRetries, 1);
 });

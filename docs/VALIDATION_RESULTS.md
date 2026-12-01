@@ -28,6 +28,9 @@ one label correction no longer marks every section "yours" · Bridge pipe EOF lo
 (StyleCut now verifies and flags it); Type-tool text is unreadable. **G:** the parts that don't need the Bridge are
 checked; the live Bridge run needs you (permissions, shortcut, calibration).
 
+**Generation reliability (evening):** solved. See "Generation reliability" below. A phased generator runs a
+261-placement stress edit in 3.1 s with nothing failed and exact lip-sync.
+
 **Not done yet:** G live run through the Bridge; the real-iPhone pass; F's 16:9 and Undo checks; H's generation with a
 template title (blocked by the write problem) and "Fill extra sections"; relink (B); 3-minute snapshot timing;
 move/trim events (D).
@@ -362,29 +365,79 @@ reference time for "same position" and uses the normal beat/section anchoring fo
 layers keep their words. Test added (overlay following the chorus, stamp fixed over the intro). **Not yet tried live**
 (the running backend predates it; restart it from the Bridge first).
 
-## Premiere 27.0 stability: transient "The script object is no longer valid."
+## Generation reliability — SOLVED (2026-12-01 evening): phased generator, stress-tested at 261 placements
 
-During repeated generations (evening), Premiere began refusing scripting objects with "The script object is no longer
-valid.". Not only old handles: for a while even freshly fetched track items, project items and editors were refused,
-then accepted again (measured with a retry loop: recovered ~14 s after the first retry, ~1–2 min after the run). Once
-it persisted until Premiere was restarted (save, quit, reopen: everything worked again). Deleting a sequence alone
-did not trigger it; it appeared partway through a generation, after many edits.
-→ Generator: never keeps wrappers across transactions (items looked up by location, editor/chains/components/params
-fetched fresh), and retries a step with back-off (1, 2, 4, 8, 15, 30 s) on this error; the report says how long it
-waited. If it still fails: save, restart Premiere, reload the plugin.
+**Symptom.** After the first successful run, generations crawled for 10+ minutes or failed: Premiere answered "The
+script object is no longer valid." even for freshly fetched objects, recovering after 15 s–2 min (once only after a
+restart).
 
-### Generation after the stale-object fixes (evening) — still unreliable, investigation open
+**What it actually was** (measured in the UDT console, Song A Master never edited):
+- **Premiere returns the same wrapper object for an item on every lookup** (`pi === pi2`, `cast(pi) === cast(pi2)`),
+  so "fetching fresh" never gives a new object. The earlier fresh-lookup changes could not help.
+- **Refusals are Premiere being busy, per item, not dead objects.** The same held wrapper is refused and then accepted
+  again (53 s later in one test). After placing 260 subclips, 10 of 26 clips refused an effect append while the other
+  16 accepted it.
+- **Many small transactions with pauses between them cause it; compound transactions don't.** 200 back-to-back in/out
+  transactions with no pause: fine. The same with 20 ms pauses: refused after 10 cycles, then 53 s busy. The old
+  generator issued ~100 transactions in 238 ms with awaits between them, and failed there.
+- **Walking the bins between edits makes it worse.** in/out cycles with a bin walk per lookup failed after 2–19
+  cycles; with the wrapper kept from one walk: 60/60.
+- **Batched work is fast and clean.** 10 subclips in one transaction took 6 ms, 10 overwrites 7 ms (exact positions,
+  durations and in points), 10 param writes 1 ms.
+- **Filing many new project items keeps Premiere busy for minutes.** Moving 260 subclips into a bin made a following
+  effect step wait about 2 minutes (under 1 s without the move), and the next generation's copy of the reference
+  waited about 3.5 minutes.
+- **Other 27.0 facts found on the way:**
+  - Right after a big transaction, `getTrackItems` can return `null` entries.
+  - A subclip that asks for audio from a clip without audio (City_Intro) "succeeds" but creates nothing.
+  - `createSetEndAction` made in the same compound as the move is checked against the old (parked) start, and
+    fails with "Invalid parameter."
+  - Tagging a sequence right after a 279-clip edit was refused for over a minute.
 
-- With location-based lookups, fresh project items/chains/params and back-off retries, a run on a freshly restarted
-  Premiere still spends **10+ minutes** waiting out refusals (run 4 earlier took ~30 s and succeeded). Once the
-  generated sequence was nearly complete (all clips, some one frame early) but the last step failed; that step is now
-  non-fatal and in/out are aimed a quarter frame into the intended frame (no correction edits in the common case).
-- **Working theory (not yet proven):** Premiere 27.0 has a limited table of live scripting objects; creating many
-  wrappers (console probes, and now the generator's own repeated full-project and full-track lookups, each creating
-  item and TickTime objects) exhausts it, after which objects are refused until it recovers or Premiere restarts. The
-  degradation first appeared after a long stretch of console probing, and the fresh-lookup changes made runs slower,
-  not more reliable. **Next:** measure wrapper counts; cache lookups within a run and refetch only on a stale error;
-  avoid whole-track scans per step; compare with run 4's code path.
+**The generator now** (`premiere/src/generator.js`):
+- **Phases, one transaction each:**
+  1. cut source ranges as subclips
+  2. place all clips
+  3. check and correct
+  4. add effects
+  5. write effect settings
+  6. set interpolation
+  7. text layers: park, copy, move, set length, replace words
+  8. transitions
+  9. file the subclips
+
+  The editor gets about 15 undo steps instead of hundreds.
+- **Source ranges are cut as subclips** (soft boundaries: they stay extendable and their in points read in take time)
+  instead of editing each take's own in/out. Subclips are filed into `StyleCut/Generated/<sequence>` at the very end.
+- **Bins are walked a fixed number of times per run** (at the start, then to find the new subclips), never per clip.
+- **`batchEdit`:**
+  - A refused entry is set aside; the rest go through in the same transaction, and only the refused ones are
+    retried with back-off (up to ~4 min).
+  - If Premiere rejects the whole compound, the entries are redone one by one, so one bad setting doesn't cost the
+    rest.
+  - A phase that still fails is reported, and the run continues.
+- **Panel:** shows each step under the progress bar, and "Premiere is busy; waiting (N s)…" while it waits.
+- The sequence is tagged right after it is copied. Null entries in track item lists count as "busy" and are retried.
+- **Tests:** the fake can now model every wrapper going stale after every transaction (strict mode, worst case), and
+  the test asserts no wrapper is used after a transaction. Subclips, item moves and the 27.0 quirks above are in the
+  fake. Tests also assert a fixed number of bin walks and at most 25 transactions per generation. The old generator
+  fails the strict test; the new one passes.
+
+**Live results (Premiere 27.0, Demo production):**
+
+| Run | Placements | Time | Failed | Refusals | Notes |
+|---|---|---|---|---|---|
+| Demo Song B via the panel | 23 | ~7 s | 0 | 0 | 22 clips exact (start, end, in point), blur on the 5.4 s clip, text 5.40–9.67 s, 22 subclips filed |
+| Stress (cut every 8 frames, Wide/Close + camera audio, blur on every 5th) | 261 | **3.1 s** | 0 | 2 (1 s) | V1 130, A2 129, no gaps, lip-sync offset 0 on every clip, 26/26 blurs, 260 subclips filed |
+| Stress, earlier code (filing first) | 261 | 125 s | 0 | 15 | effects waited ~2 min for busy clips |
+
+The "Stress C" sequence is left in Test Project to look at (260 subclips in `StyleCut/Generated/Stress C`).
+
+**Still open:**
+- **Regenerating with the same sequence name** keeps the earlier run's subclips in the same bin. Cleanup on regenerate
+  is a follow-up.
+- **Running several songs in a row:** the next song's copy may wait while Premiere files the previous song's
+  subclips. That is handled by the waits, but it is slow; filing once at the end of a batch would avoid it.
 
 ## Apps: StyleCut Bridge
 

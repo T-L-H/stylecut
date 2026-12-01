@@ -24,6 +24,30 @@ class Guid { constructor(s) { this.s = s; } toString() { return this.s; } static
 class PointF { constructor(x = 0, y = 0) { this.x = x; this.y = y; } }
 class Color { constructor(r = 0, g = 0, b = 0, a = 1) { this.red = r; this.green = g; this.blue = b; this.alpha = a; } }
 class RectF { constructor() { this.width = 0; this.height = 0; } }
+// Strict stale mode (opt-in, premierepro.__strictStale = true): the worst case seen live in 27.0. Every wrapper handed
+// out before a transaction throws "The script object is no longer valid." when one of its methods is called after it.
+// Code that passes in this mode never carries a wrapper across a transaction. Counts in premierepro.__staleHits.
+let GEN = 0;
+const RAW = Symbol("raw");
+const unwrap = (v) => (v && v[RAW]) || v;
+function wrap(v) {
+  if (!premierepro.__strictStale) return v;
+  if (v && typeof v.then === "function") return v.then(wrap);
+  if (Array.isArray(v)) return v.map(wrap);
+  if (!v || typeof v !== "object" || v[RAW] || !WRAPPED.some((C) => v instanceof C)) return v;
+  const born = GEN;
+  return new Proxy(v, {
+    get(t, k) {
+      if (k === RAW) return t;
+      const val = t[k];
+      if (typeof val !== "function") return val;
+      return (...args) => {
+        if (born !== GEN) { premierepro.__staleHits += 1; premierepro.__staleWhere = `${t.constructor.name}.${String(k)} ${new Error().stack.split("\n").slice(2, 6).join(" <- ")}`; throw new Error("The script object is no longer valid."); }
+        return wrap(val.apply(t, args.map(unwrap)));
+      };
+    },
+  });
+}
 // Like Premiere 27.0: creating an action outside Project.lockedAccess throws "Requires locked access".
 let LOCKED = 0;
 const action = (apply) => {
@@ -100,12 +124,31 @@ class ProjectItem {
     this.items = []; this.parent = null; this.inP = null; this.outP = null; this.offline = false;
   }
   getId() { return this.id; }
-  async getItems() { return this.items; }
+  async getItems() { premierepro.__getItemsCalls += 1; return this.items; }
   createBinAction(name) { return action(() => { const b = new ProjectItem(name, Constants.ProjectItemType.BIN); b.parent = this; this.items.push(b); }); }
   async getMediaFilePath() { return this.mediaPath; }
   createSetInOutPointsAction(i, o) { return action(() => { this.inP = i.seconds; this.outP = o.seconds; }); }
   createClearInOutPointsAction() { return action(() => { this.inP = null; this.outP = null; }); }
   createSetNameAction(n) { return action(() => { this.name = n; if (this.sequence) this.sequence.name = n; }); }
+  // Like 27.0 with soft boundaries: a new item next to the master with the range as its in/out; track items placed
+  // from it report in points in master time.
+  createSubClipAction(name, start, end, hard, opts = {}) {
+    return action(() => {
+      // Like 27.0: asking for audio from media without audio (a graphic or silent clip) creates nothing.
+      if (opts.takeAudio !== false && opts.takeVideo !== false && this.noAudio) return;
+      const sub = new ProjectItem(name, Constants.ProjectItemType.CLIP, this.mediaPath, this.duration);
+      sub.inP = start.seconds; sub.outP = end.seconds; sub.master = this;
+      sub.takeVideo = opts.takeVideo !== false; sub.takeAudio = opts.takeAudio !== false;
+      sub.parent = this.parent; (this.parent || premierepro.__project.root).items.push(sub);
+    });
+  }
+  createMoveItemAction(item, newParent) {
+    return action(() => {
+      const it = unwrap(item), to = unwrap(newParent);
+      if (it.parent) it.parent.items = it.parent.items.filter((x) => x !== it);
+      it.parent = to; to.items.push(it);
+    });
+  }
   async isOffline() { return this.offline; }
   async canChangeMediaPath() { return true; }
   async changeMediaFilePath(p) { this.mediaPath = p; this.offline = false; return true; }
@@ -134,7 +177,8 @@ class TrackItem {
   async isAdjustmentLayer() { return false; }
   async getTrackIndex() { return this.track.index; }
   async getComponentChain() { return this.chain; }
-  createSetEndAction(t) { return action(() => { this.end = t.seconds; }); }
+  // Like 27.0: an end at or before the item's current start is refused when the action is made.
+  createSetEndAction(t) { if (t.seconds <= this.start) throw new Error("Invalid parameter."); return action(() => { this.end = t.seconds; }); }
   createSetStartAction(t) { return action(() => { this.start = t.seconds; }); }
   createSetInPointAction(t) { return action(() => { this.inP = t.seconds; }); }
   // Relative, like Premiere 27.0: moves the item BY t.
@@ -215,7 +259,7 @@ class TrackItemSelection {
   constructor() { this.items = []; }
   // Like Premiere 27.0: the selection is only valid inside the callback.
   static createEmptySelection(cb) { const s = new TrackItemSelection(); cb(s); s.dead = true; return true; }
-  addItem(it) { if (this.dead) throw new Error("The script object is no longer valid."); this.items.push(it); return true; }
+  addItem(it) { if (this.dead) throw new Error("The script object is no longer valid."); this.items.push(unwrap(it)); return true; }
   removeItem(it) { this.items = this.items.filter((x) => x !== it); return true; }
   async getTrackItems() { return this.items; }
 }
@@ -225,7 +269,7 @@ function cloneChain(chain) {
 }
 class SequenceEditor {
   constructor(seq) { this.seq = seq; }
-  static getEditor(seq) { return new SequenceEditor(seq); }
+  static getEditor(seq) { return wrap(new SequenceEditor(unwrap(seq))); }
   createCloneTrackItemAction(item, timeOffset, vOff, aOff, alignToVideo, isInsert) {
     return action(() => {
       const track = item.track;
@@ -240,11 +284,12 @@ class SequenceEditor {
       const s = time.seconds;
       const inP = pi.inP != null ? pi.inP : 0;
       const dur = (pi.outP != null ? pi.outP : pi.duration) - inP;
-      const hasVideo = !/\.(wav|mp3|aif|m4a)$/i.test(pi.mediaPath || "");
+      const hasVideo = !/\.(wav|mp3|aif|m4a)$/i.test(pi.mediaPath || "") && pi.takeVideo !== false;
       if (hasVideo) {
         while (this.seq.video.length <= vIdx) this.seq.video.push(new Track(this.seq, "video", this.seq.video.length));
         this.seq.video[vIdx].overwrite(new TrackItem(this.seq.video[vIdx], pi, s, s + dur, inP, "video"));
       }
+      if (pi.takeAudio === false) { this.seq.project.dirty = true; return; }
       while (this.seq.audio.length <= aIdx) this.seq.audio.push(new Track(this.seq, "audio", this.seq.audio.length));
       this.seq.audio[aIdx].overwrite(new TrackItem(this.seq.audio[aIdx], pi, s, s + dur, inP, "audio"));
       this.seq.project.dirty = true;
@@ -280,15 +325,17 @@ class Project {
     cb({ addAction: (a) => { actions.push(a); return true; }, get empty() { return actions.length === 0; } });
     for (const a of actions) a.__apply();
     this.transactions.push(label);
+    GEN += 1;
     return true;
   }
 }
 
 const listeners = [];
 const premierepro = {
-  Project: { getActiveProject: async () => premierepro.__project },
+  Project: { getActiveProject: async () => wrap(premierepro.__project) },
   TickTime, Guid, PointF, Color, RectF, Constants, SequenceEditor, TrackItemSelection,
   FolderItem: { cast: castItem }, ProjectItem: { cast: castItem }, ClipProjectItem: { cast: castItem },
+  __strictStale: false, __staleHits: 0, __getItemsCalls: 0,
   VideoFilterFactory: {
     createComponent: async (m) => { if (!EFFECTS[m]) throw new Error(`unknown effect ${m}`); return EFFECTS[m](); },
     getMatchNames: async () => Object.keys(EFFECTS),
@@ -322,5 +369,9 @@ const premierepro = {
   __EFFECTS: EFFECTS, __Param: Param, __Keyframe: Keyframe, __TrackItem: TrackItem, __ProjectItem: ProjectItem,
   __Sequence: Sequence, __Project: Project, __Component: Component, __MogrtText: MogrtText,
 };
+
+// Project items are left out: live, Premiere hands out the same wrapper for an item on every lookup and the generator
+// keeps them for a run (re-walking the bins during edits is what breaks; tests count getItems calls instead).
+const WRAPPED = [Project, Sequence, Track, TrackItem, Chain, Component, Param, SequenceEditor];
 
 module.exports = premierepro;

@@ -37,8 +37,9 @@ async function itemAt(track, startSec) {
 
 const methodLog = [];
 async function overwrite(proj, seq, projectItem, inSec, outSec, atSec, vIdx, aIdx, kind = "video") {
-  const { placeRange } = require("../src/generator");
-  const { method } = await placeRange(proj, seq, projectItem, { inSec, outSec, atSec, vIdx, aIdx, kind });
+  const { placeRange, Live, Report } = require("../src/generator");
+  const live = new Live(seq.guid.toString(), new Report({ warnings: [] }));
+  const { method } = await placeRange(live, projectItem.getId(), { inSec, outSec, atSec, vIdx, aIdx, kind });
   methodLog.push(`${projectItem.name}@${atSec}:${method}`);
 }
 

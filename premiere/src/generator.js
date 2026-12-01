@@ -11,7 +11,7 @@
 const P = require("./ppro");
 const { ppro } = P;
 const { loadItemMap } = require("./importer");
-const { safe, TICKS_PER_SECOND } = require("./util");
+const { TICKS_PER_SECOND } = require("./util");
 
 const EPS = 0.5 / 120; // half a frame at 120 fps, in seconds
 
@@ -23,6 +23,7 @@ class Report {
     this.unsupported = [];
     this.uiAssist = [];   // actions the API cannot do (Object Mask): for the UI assist (phase 16) or by hand
     this.warnings = [...(plan.warnings || [])];
+    this.staleRetries = 0;  // steps Premiere refused once ("no longer valid") and that were redone with fresh objects
   }
   fail(slot, why, err = null) {
     const where = err && err.stack ? String(err.stack).split("\n").slice(1, 4).map((l) => l.trim()) : undefined;
@@ -31,143 +32,276 @@ class Report {
   unsup(slot, what, why) { this.unsupported.push({ slotId: slot.slotId, property: what, reason: why }); }
   toJSON() {
     return { placed: this.placed, failed: this.failed, unsupported: this.unsupported, warnings: this.warnings,
-             uiAssist: this.uiAssist, texts: this.texts || [],
+             uiAssist: this.uiAssist, texts: this.texts || [], staleRetries: this.staleRetries,
              status: this.failed.length === 0 ? (this.unsupported.length ? "partial" : "succeeded") : this.placed ? "partial" : "failed" };
   }
 }
 
-async function cloneReference(proj, ref, name) {
-  const before = new Set((await proj.getSequences()).map((s) => s.guid.toString()));
-  P.transact(proj, "StyleCut: clone reference", (c) => c.addAction(ref.createCloneAction()));
-  const created = (await proj.getSequences()).filter((s) => !before.has(s.guid.toString()));
-  if (created.length !== 1) throw new Error(`Expected one cloned sequence, found ${created.length}`);
-  const seq = created[0];
-  const item = await seq.getProjectItem();
-  P.transact(proj, "StyleCut: name sequence", (c) => c.addAction(item.createSetNameAction(name)));
-  return seq;
-}
-
-async function emptySequence(proj, seq, keepLocs = []) {
-  const keep = async (kind, idx, it) => {
-    if (kind !== "video") return false;
-    const st = (await it.getStartTime()).seconds;
-    return keepLocs.some((l) => l.trackIndex === idx && Math.abs(l.start - st) < EPS * 4);
-  };
-  const all = [];
-  const vt = await P.videoTracks(seq), at = await P.audioTracks(seq);
-  for (const [kind, tracks] of [["video", vt], ["audio", at]]) {
-    for (let i = 0; i < tracks.length; i++) {
-      for (const it of P.clipItems(tracks[i])) if (!(await keep(kind, i, it))) all.push(it);
-    }
-  }
-  P.removeItems(proj, seq, all, "StyleCut: clear clone");
-}
-
-async function setAspect(proj, seq, aspect, report) {
-  if (!aspect) return;
-  const frame = await seq.getFrameSize();
-  const want = aspect.width / aspect.height;
-  if (Math.abs(frame.width / frame.height - want) < 1e-3) return;
-  const long = Math.max(frame.width, frame.height);
-  const rect = new ppro.RectF();
-  if (want >= 1) { rect.width = long; rect.height = Math.round(long / want / 2) * 2; }
-  else { rect.height = long; rect.width = Math.round(long * want / 2) * 2; }
-  const settings = await seq.getSettings();
-  await settings.setVideoFrameRect(rect);
-  P.transact(proj, "StyleCut: aspect ratio", (c) => c.addAction(seq.createSetSettingsAction(settings)));
-  report.warnings.push(`Frame changed to ${rect.width}x${rect.height}; transforms were copied from the reference frame and need review.`);
-}
-
-async function findItem(track, startSec) {
-  for (const it of P.clipItems(track)) {
-    const st = await it.getStartTime();
-    if (Math.abs(st.seconds - startSec) < EPS * 4) return it;
-  }
-  return null;
-}
-
-// Place source range [inSec, outSec) of a project item at atSec. Live finding (27.0): an overwrite created in
-// the same transaction as the project item's in/out change places the clip from source 0 at full length,
-// so the in/out is set in its own transaction first; if the placed item still has the wrong in point, the
-// track item(s) are corrected with createSetInPointAction + createSetEndAction.
-// Returns { item, method } where method is "inout", "trackitem" or "unverified".
-async function placeRange(proj, seq, projectItem, { inSec, outSec, atSec, vIdx, aIdx, kind = "video" }) {
-  // Live finding (27.0): track-item and editor wrappers can become invalid after any transaction ("The script
-  // object is no longer valid."). So nothing is reused across transactions: the editor is fetched inside each
-  // action builder and items are looked up again (by the middle of their planned range) before every step.
-  const clip = ppro.ClipProjectItem.cast(projectItem);
-  const dur = outSec - inSec;
-  const mid = atSec + dur / 2;
-  // Live finding (27.0): the overwrite sometimes starts one frame early (source 5.4 s -> 5.367 s at 30 fps) even
-  // with exact tick values: Premiere floors the in point. Aim a quarter frame into the intended frame so flooring or
-  // rounding both land on it; this avoids the correction edits below in the common case.
-  const seqFrame = await safe(async () => Number((await seq.getTimebase()).ticksNumber ?? (await seq.getTimebase())) / TICKS_PER_SECOND, 1 / 30);
-  const nudge = (Number.isFinite(seqFrame) && seqFrame > 0 ? seqFrame : 1 / 30) / 4;
-  P.transactWith(proj, "StyleCut: source range", () => [clip.createSetInOutPointsAction(P.secs(inSec + nudge), P.secs(outSec + nudge))]);
-  P.transactWith(proj, "StyleCut: place clip", () => [ppro.SequenceEditor.getEditor(seq).createOverwriteItemAction(projectItem, P.secs(atSec), vIdx, aIdx)]);
-  P.transactWith(proj, "StyleCut: reset source in/out", () => [clipItemClear(clip)]);
-  const audioTracks = await seq.getAudioTrackCount();
-  const targets = [{ k: kind, i: kind === "video" ? vIdx : aIdx }];
-  if (kind === "video" && aIdx >= 0 && aIdx < audioTracks) targets.push({ k: "audio", i: aIdx });
-  const look = async (t) => itemCovering(t.k === "video" ? await seq.getVideoTrack(t.i) : await seq.getAudioTrack(t.i), mid);
-  if (!(await look(targets[0]))) return { item: null, method: "unverified" };
-  // Within half a frame of the sequence counts as placed exactly (Premiere snaps to frames).
-  const frameSec = await safe(async () => Number((await seq.getTimebase()).ticksNumber ?? (await seq.getTimebase())) / TICKS_PER_SECOND, 1 / 30);
-  const tol = (Number.isFinite(frameSec) && frameSec > 0 ? frameSec : 1 / 30) / 2 + 1e-6;
-  const inOk = async (it) => Math.abs((await it.getInPoint()).seconds - inSec) < tol;
-  const endOk = async (it) => Math.abs((await it.getEndTime()).seconds - (atSec + dur)) < tol;
-  let method = "inout";
-  for (const t of targets) {
-    // Actions are created inside transactWith: creating them outside lockedAccess throws "Requires locked access".
-    let it = await look(t);
-    if (!it) continue;
-    if (!(await inOk(it))) {
-      // Setting the in point trims the head, so the start moves too (live: a one-frame gap appeared); move the
-      // item back by the offset (createMoveAction is relative) and re-trim the tail.
-      P.transactWith(proj, "StyleCut: source in", () => [it.createSetInPointAction(P.secs(inSec))]);
-      it = await look(t);
-      const drift = it ? atSec - (await it.getStartTime()).seconds : 0;
-      if (it && Math.abs(drift) >= tol) P.transactWith(proj, "StyleCut: restore start", () => [it.createMoveAction(P.secs(drift))]);
-      method = "trackitem";
-      it = await look(t);
-    }
-    if (it && !(await endOk(it))) P.transactWith(proj, "StyleCut: trim", () => [it.createSetEndAction(P.secs(atSec + dur))]);
-  }
-  const main = await look(targets[0]);
-  if (!main || !(await inOk(main)) || !(await endOk(main))) method = "unverified";
-  return { item: main, method };
-}
-
-// Live finding (27.0): after a burst of edits Premiere can refuse ALL scripting objects for a while — even freshly
-// fetched ones — with "The script object is no longer valid.", then accept them again (measured: recovered after
-// ~15–60 s). So such steps are retried with back-off; fn must look everything up fresh on each call.
+// ---------------------------------------------------------------- live access
+// Live findings (27.0, docs/VALIDATION_RESULTS.md "Generation reliability"): Premiere hands out the SAME wrapper object
+// for an item on every lookup, so "fetching fresh" never yields a new object. What fails is Premiere itself: while it
+// is busy with work our edits queued, it refuses the busy items ("The script object is no longer valid.") and then
+// accepts the very same wrapper again — seconds to minutes later. Hundreds of small transactions with awaits between
+// them (and bin walks between edits) kept it busy; a few compound transactions did not. So: phases of one transaction
+// each (see batchEdit), the bins walked a fixed number of times per run, refused items set aside and retried with
+// back-off while the rest go on. Sequences and projects are still fetched by id for every step (cheap), and no wrapper
+// is carried from before a transaction into a later one (the test fake enforces this).
 const STALE = /no longer valid/i;
-const BACKOFF_SEC = [1, 2, 4, 8, 15, 30];
-async function retryStale(fn, report, what, signal) {
-  let waited = 0;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      const r = await fn();
-      if (waited) report.warnings.push(`${what}: Premiere refused scripting for ~${waited}s; succeeded after waiting.`);
-      return r;
-    } catch (e) {
-      if (!STALE.test(String(e && e.message)) || attempt >= BACKOFF_SEC.length || (signal && signal.aborted)) throw e;
-      await new Promise((r) => setTimeout(r, BACKOFF_SEC[attempt] * 1000));
-      waited += BACKOFF_SEC[attempt];
+// Up to ~4 minutes: live (27.0), after placing 260 subclips Premiere stayed busy for over a minute.
+const RETRY_SEC = [0, 0.25, 0.5, 1, 2, 4, 8, 15, 30, 30, 30, 30, 30, 30];
+const isStale = (e) => STALE.test(String(e && e.message));
+const sleep = (sec) => new Promise((r) => setTimeout(r, sec * 1000));
+
+// Like util.safe, but a stale-object error is passed on so the step is redone instead of reading as "missing".
+async function soft(fn, fallback = null) {
+  try { return await fn(); } catch (e) { if (isStale(e)) throw e; return fallback; }
+}
+
+// The last steps of the running generation, for the Diagnostics tab and the UDT console (window.__stylecutTrace):
+// a step without "ms" is the one in progress.
+const trace = [];
+function traceStep(label, attempt) {
+  const step = { t: Date.now(), label, attempt };
+  trace.push(step);
+  if (trace.length > 3000) trace.shift();
+  return step;
+}
+if (typeof globalThis !== "undefined") globalThis.__stylecutTrace = trace;
+
+class Live {
+  constructor(seqId, report, { signal = null, delays = RETRY_SEC, items = null, onWait = null } = {}) {
+    this.seqId = seqId; this.report = report; this.signal = signal; this.delays = delays; this.onWait = onWait;
+    this.items = items;  // project item id -> wrapper, from ONE bin walk at the start of the run (see projectItems)
+  }
+
+  async ctx() {
+    const proj = await P.project();
+    if (!this.seqId) return { proj, seq: null };
+    const seq = await P.sequenceById(proj, this.seqId);
+    if (!seq) throw new Error("The generated sequence is no longer in the project.");
+    return { proj, seq };
+  }
+
+  // Live finding (27.0): walking the bins (FolderItem.getItems) while project items are being edited (in/out set and
+  // cleared for every placement) drives Premiere into refusing in/out and effect actions for 20 s and more — on every
+  // route, even items reached through the timeline: 2–19 edit cycles with a walk per lookup vs 60/60 with a wrapper
+  // kept from one walk. Premiere hands out the SAME wrapper object for an item on every lookup anyway, so re-fetching
+  // gains nothing. So the bins are walked once, before the first edit, and project items are kept for the run.
+  async projectItems() {
+    if (!this.items) {
+      const proj = await P.project();
+      this.items = new Map((await P.allProjectItems(proj)).map((e) => [e.item.getId(), e.item]));
     }
+    return this.items;
+  }
+
+  async projectItem(proj, pid) {
+    return (await this.projectItems()).get(pid) || null;
+  }
+
+  // Run fn(ctx) with fresh objects; redo it (fresh again) while Premiere reports stale objects.
+  async run(label, fn) {
+    let waited = 0;
+    for (let attempt = 0; ; attempt++) {
+      const step = traceStep(label, attempt);
+      try {
+        const r = await fn(await this.ctx());
+        step.ms = Date.now() - step.t;
+        if (waited >= 2) this.report.warnings.push(`${label}: Premiere refused scripting for ~${Math.round(waited)}s; succeeded after waiting.`);
+        return r;
+      } catch (e) {
+        step.ms = Date.now() - step.t; step.err = String(e && e.message);
+        if (!isStale(e) || attempt >= this.delays.length || (this.signal && this.signal.aborted)) throw e;
+        this.report.staleRetries += 1;
+        const d = this.delays[attempt];
+        if (d && this.onWait) this.onWait(label, Math.round(waited + d));
+        if (d) await sleep(d);
+        waited += d;
+      }
+    }
+  }
+
+  read(label, fn) { return this.run(label, fn); }
+
+  // One undoable edit. build(ctx) looks up what it needs (async) and returns a synchronous action maker, or null when
+  // there is nothing to do. The maker runs inside lockedAccess right away, so no wrapper crosses a transaction and a
+  // retried step never repeats an edit that went through. Returns whether a transaction ran.
+  edit(label, build) {
+    return this.run(label, async (ctx) => {
+      const make = await build(ctx);
+      if (!make) return false;
+      P.transactWith(ctx.proj, label, make);
+      return true;
+    });
   }
 }
 
-// The clip on `track` that covers time `t` (seconds), if any.
+// The clip on `track` that covers time `t` (seconds), if any. Track items come in timeline order, so a binary search
+// on start times finds it in a few calls on long tracks; a full scan backs it up.
 async function itemCovering(track, t) {
   if (!track) return null;
-  for (const it of P.clipItems(track)) {
-    const st = (await it.getStartTime()).seconds, en = (await it.getEndTime()).seconds;
-    if (st - EPS <= t && t < en - EPS) return it;
+  const items = P.clipItems(track);
+  const covers = async (it) => {
+    const st = (await it.getStartTime()).seconds;
+    return st - EPS <= t && t < (await it.getEndTime()).seconds - EPS;
+  };
+  let lo = 0, hi = items.length - 1, cand = -1;
+  while (lo <= hi) {
+    const m = (lo + hi) >> 1;
+    if ((await items[m].getStartTime()).seconds - EPS <= t) { cand = m; lo = m + 1; } else hi = m - 1;
   }
+  if (cand >= 0 && (await covers(items[cand]))) return items[cand];
+  for (const it of items) if (await covers(it)) return it;
   return null;
 }
-const clipItemClear = (clip) => clip.createClearInOutPointsAction();
+
+const trackOf = (seq, kind, index) => (kind === "video" ? seq.getVideoTrack(index) : seq.getAudioTrack(index));
+
+async function frameSec(seq) {
+  const tb = await soft(() => seq.getTimebase(), null);
+  const f = Number(tb && tb.ticksNumber !== undefined ? tb.ticksNumber : tb) / TICKS_PER_SECOND;
+  return Number.isFinite(f) && f > 0 ? f : 1 / 30;
+}
+
+// ---------------------------------------------------------------- sequence setup
+
+async function cloneReference(live, refId, name) {
+  const before = await live.read("listing sequences", async ({ proj }) => new Set((await proj.getSequences()).map((s) => s.guid.toString())));
+  await live.edit("StyleCut: clone reference", async ({ proj }) => {
+    const ref = await P.sequenceById(proj, refId);
+    if (!ref) throw new Error("Reference sequence not found in this project.");
+    return () => [ref.createCloneAction()];
+  });
+  const created = await live.read("finding the copy", async ({ proj }) =>
+    (await proj.getSequences()).map((s) => s.guid.toString()).filter((g) => !before.has(g)));
+  if (created.length !== 1) throw new Error(`Expected one cloned sequence, found ${created.length}`);
+  const id = created[0];
+  await live.edit("StyleCut: name sequence", async ({ proj }) => {
+    const item = await (await P.sequenceById(proj, id)).getProjectItem();
+    return () => [item.createSetNameAction(name)];
+  });
+  return id;
+}
+
+async function emptySequence(live, keepLocs = []) {
+  await live.run("clearing the copied sequence", async ({ proj, seq }) => {
+    const all = [];
+    for (const [kind, count] of [["video", await seq.getVideoTrackCount()], ["audio", await seq.getAudioTrackCount()]]) {
+      for (let i = 0; i < count; i++) {
+        for (const it of P.clipItems(await trackOf(seq, kind, i))) {
+          const st = (await it.getStartTime()).seconds;
+          const keep = kind === "video" && keepLocs.some((l) => l.trackIndex === i && Math.abs(l.start - st) < EPS * 4);
+          if (!keep) all.push(it);
+        }
+      }
+    }
+    P.removeItems(proj, seq, all, "StyleCut: clear clone");
+  });
+}
+
+async function setAspect(live, aspect, report) {
+  if (!aspect) return;
+  const changed = await live.run("StyleCut: aspect ratio", async ({ proj, seq }) => {
+    const frame = await seq.getFrameSize();
+    const want = aspect.width / aspect.height;
+    if (Math.abs(frame.width / frame.height - want) < 1e-3) return null;
+    const long = Math.max(frame.width, frame.height);
+    const rect = new ppro.RectF();
+    if (want >= 1) { rect.width = long; rect.height = Math.round(long / want / 2) * 2; }
+    else { rect.height = long; rect.width = Math.round(long * want / 2) * 2; }
+    const settings = await seq.getSettings();
+    await settings.setVideoFrameRect(rect);
+    P.transactWith(proj, "StyleCut: aspect ratio", () => [seq.createSetSettingsAction(settings)]);
+    return rect;
+  });
+  if (changed) report.warnings.push(`Frame changed to ${changed.width}x${changed.height}; transforms were copied from the reference frame and need review.`);
+}
+
+// ---------------------------------------------------------------- placing clips
+
+// Place source range [inSec, outSec) of project item `pid` at atSec. Live finding (27.0): an overwrite created in
+// the same transaction as the project item's in/out change places the clip from source 0 at full length, so the
+// in/out is set in its own transaction first; if the placed item still has the wrong in point, the track item(s) are
+// corrected with createSetInPointAction + createMoveAction + createSetEndAction.
+// Returns { found, method } where method is "inout", "trackitem" or "unverified".
+async function placeRange(live, pid, { inSec, outSec, atSec, vIdx, aIdx, kind = "video" }) {
+  const dur = outSec - inSec;
+  const mid = atSec + dur / 2;
+  const frame = await live.read("sequence timebase", ({ seq }) => frameSec(seq));
+  const media = async (proj) => {
+    const pi = await live.projectItem(proj, pid);
+    if (!pi) throw new Error("The clip is no longer in the project.");
+    return { pi, clip: ppro.ClipProjectItem.cast(pi) };
+  };
+  // Live finding (27.0): Premiere floors the in point (source 5.4 s landed on 5.367 s at 30 fps even with exact ticks).
+  // Aim a quarter frame into the intended frame so flooring or rounding both land on it.
+  const nudge = frame / 4;
+  await live.edit("StyleCut: source range", async ({ proj }) => {
+    const { clip } = await media(proj);
+    return () => [clip.createSetInOutPointsAction(P.secs(inSec + nudge), P.secs(outSec + nudge))];
+  });
+  try {
+    await live.edit("StyleCut: place clip", async ({ proj, seq }) => {
+      const { pi } = await media(proj);
+      return () => [ppro.SequenceEditor.getEditor(seq).createOverwriteItemAction(pi, P.secs(atSec), vIdx, aIdx)];
+    });
+  } finally {
+    try {
+      await live.edit("StyleCut: reset source in/out", async ({ proj }) => {
+        const { clip } = await media(proj);
+        return () => [clip.createClearInOutPointsAction()];
+      });
+    } catch (e) {
+      live.report.warnings.push(`In/out points of a source clip could not be cleared (${e.message}); clear them in the Project panel.`);
+    }
+  }
+  const audioTracks = await live.read("track count", ({ seq }) => seq.getAudioTrackCount());
+  const targets = [{ k: kind, i: kind === "video" ? vIdx : aIdx }];
+  if (kind === "video" && aIdx >= 0 && aIdx < audioTracks) targets.push({ k: "audio", i: aIdx });
+  const look = async (seq, t) => itemCovering(await trackOf(seq, t.k, t.i), mid);
+  // Within half a frame of the sequence counts as placed exactly (Premiere snaps to frames).
+  const tol = frame / 2 + 1e-6;
+  const state = (t) => live.read("checking the placed clip", async ({ seq }) => {
+    const it = await look(seq, t);
+    if (!it) return null;
+    return {
+      start: (await it.getStartTime()).seconds,
+      inOk: Math.abs((await it.getInPoint()).seconds - inSec) < tol,
+      endOk: Math.abs((await it.getEndTime()).seconds - (atSec + dur)) < tol,
+    };
+  });
+  if (!(await state(targets[0]))) return { found: false, method: "unverified" };
+  let method = "inout";
+  for (const t of targets) {
+    let s = await state(t);
+    if (!s) continue;
+    if (!s.inOk) {
+      // Setting the in point trims the head, so the start moves too (live: a one-frame gap appeared); move the item
+      // back by the offset (createMoveAction is relative; the offset is measured inside the step) and re-trim the tail.
+      await live.edit("StyleCut: source in", async ({ seq }) => {
+        const it = await look(seq, t);
+        return it && (() => [it.createSetInPointAction(P.secs(inSec))]);
+      });
+      await live.edit("StyleCut: restore start", async ({ seq }) => {
+        const it = await look(seq, t);
+        if (!it) return null;
+        const drift = atSec - (await it.getStartTime()).seconds;
+        return Math.abs(drift) >= tol ? () => [it.createMoveAction(P.secs(drift))] : null;
+      });
+      method = "trackitem";
+      s = await state(t);
+    }
+    if (s && !s.endOk) {
+      await live.edit("StyleCut: trim", async ({ seq }) => {
+        const it = await look(seq, t);
+        return it && (() => [it.createSetEndAction(P.secs(atSec + dur))]);
+      });
+    }
+  }
+  const main = await state(targets[0]);
+  if (!main || !main.inOk || !main.endOk) method = "unverified";
+  return { found: Boolean(main), method };
+}
 
 function toValue(v) {
   if (Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === "number")) return new ppro.PointF(v[0], v[1]);
@@ -186,133 +320,365 @@ function keyframeTime(kfTicks, pl) {
   return P.secs(pl.sourceInSec + (t - refIn) * scale);
 }
 
-// getComp(): the component, fetched fresh (27.0 invalidates wrappers after transactions).
-async function applyParams(proj, getComp, saved, pl, slotReport, label) {
-  const n = await safe(async () => (await getComp()).getParamCount(), 0);
-  for (const sp of saved.params || []) {
-    if (sp.index >= n) { slotReport.unsup(pl, `${label}.${sp.displayName || sp.index}`, "parameter missing on target"); continue; }
-    if (sp.readable === false) { slotReport.unsup(pl, `${label}.${sp.displayName || sp.index}`, "value was not readable on the reference"); continue; }
-    if (sp.displayName === "" && !(sp.keyframes && sp.keyframes.length)) continue;  // internal state params (see snapshot diff)
+// ---------------------------------------------------------------- batched phases
+// Live findings (27.0, docs/VALIDATION_RESULTS.md "Generation reliability"): once our edits leave Premiere with
+// background work queued, it refuses the edited project items, components and params ("The script object is no
+// longer valid.") for seconds to a minute — and then accepts the very same wrapper again. A run of hundreds of small
+// transactions with awaits between them hit it after ~100 edits (238 ms in); the same work as a few compound
+// transactions never did (10 subclips in 6 ms, 10 placements in 7 ms, 10 param writes in 1 ms), and 200
+// back-to-back transactions without yielding were fine while 20 ms pauses between them were not.
+// So the generator works in phases: each phase reads what it needs and runs ONE transaction. That also leaves the
+// editor a handful of undo steps instead of hundreds.
+
+// Run one phase as a single transaction. collect(ctx) reads what the phase needs (it may run more than once, so it
+// must not change anything) and returns entries {key, make}; make() runs inside lockedAccess and returns actions.
+// Live finding (27.0): busyness is per item — after a 260-clip placement, 10 of 26 clips refused an append while the
+// other 16 took it. So an entry Premiere refuses is set aside, the rest go through, and only the refused ones are
+// retried with back-off; one still refused after the whole wait is reported, never blocking the others.
+// If Premiere rejects the compound (one bad action), the entries are redone one by one so one bad setting does not
+// cost the rest. Returns Map key -> error message for the entries that failed.
+async function batchEdit(live, label, collect) {
+  const failures = new Map();
+  let pending = null;  // keys still to do after a round (null: all)
+  let waited = 0;
+  for (let round = 0; ; round++) {
+    const deferred = new Set();
+    const maker = (entries) => () => entries.flatMap((en) => {
+      try { return en.make(); } catch (e) {
+        if (isStale(e)) deferred.add(en.key); else failures.set(en.key, e.message);
+        return [];
+      }
+    });
+    const pick = async (ctx) => (await collect(ctx)).filter((en) => !pending || pending.has(en.key));
     try {
-      let param = (await getComp()).getParam(sp.index);
-      if (sp.keyframes && sp.keyframes.length) {
-        P.transactWith(proj, "StyleCut: keyframes", () => {
-          const acts = [param.createSetTimeVaryingAction(true)];
-          for (const kf of sp.keyframes) {
-            const k = param.createKeyframe(toValue(kf.value));
-            k.position = keyframeTime(kf.ticks, pl);
-            acts.push(param.createAddKeyframeAction(k));
-          }
-          return acts;
-        });
-        for (const kf of sp.keyframes) {
-          if (kf.interpolation == null) continue;
-          param = (await getComp()).getParam(sp.index);
-          P.transactWith(proj, "StyleCut: interpolation", () => [
-            param.createSetInterpolationAtKeyframeAction(keyframeTime(kf.ticks, pl), kf.interpolation, false)]);
-        }
-      } else if (sp.value !== null && sp.value !== undefined) {
-        P.transactWith(proj, "StyleCut: param", () => [param.createSetValueAction(param.createKeyframe(toValue(sp.value)), true)]);
-      }
+      await live.edit(label, async (ctx) => { deferred.clear(); const entries = await pick(ctx); return entries.length ? maker(entries) : null; });
     } catch (e) {
-      slotReport.unsup(pl, `${label}.${sp.displayName || sp.index}`, e.message);
-    }
-  }
-}
-
-// getItem(): the placed track item, looked up fresh. Components are addressed by index, never held.
-async function rebuildComponents(proj, getItem, pl, kind, report) {
-  const chainNow = async () => (await getItem()).getComponentChain();
-  const used = new Set();  // component indices already matched
-  for (const saved of pl.components || []) {
-    let chain = await chainNow();
-    let idx = -1;
-    for (let i = 0; i < chain.getComponentCount(); i++) {
-      if (used.has(i)) continue;
-      if ((await safe(() => chain.getComponentAtIndex(i).getMatchName(), "")) === saved.matchName) { idx = i; break; }
-    }
-    if (idx < 0) {
-      try {
-        const comp = kind === "video"
-          ? await ppro.VideoFilterFactory.createComponent(saved.matchName)
-          : await ppro.AudioFilterFactory.createComponentByDisplayName(saved.displayName, await getItem());
-        P.transactWith(proj, "StyleCut: add effect", () => [chain.createAppendComponentAction(comp)]);
-        chain = await chainNow();
-        idx = chain.getComponentCount() - 1;
-      } catch (e) {
-        report.unsup(pl, saved.displayName || saved.matchName, `effect could not be created: ${e.message}`);
-        continue;
+      if (isStale(e) || !/rejected transaction/i.test(String(e && e.message))) throw e;
+      deferred.clear();
+      for (const key of (await live.read(label, pick)).map((en) => en.key)) {
+        failures.delete(key);
+        try {
+          await live.edit(label, async (ctx) => { const en = (await pick(ctx)).find((x) => x.key === key); return en ? maker([en]) : null; });
+        } catch (err) {
+          if (isStale(err)) throw err;
+          failures.set(key, err.message);
+        }
       }
     }
-    used.add(idx);
-    const at = idx;
-    await applyParams(proj, async () => (await chainNow()).getComponentAtIndex(at), saved, pl, report, saved.displayName || saved.matchName);
+    if (!deferred.size) break;
+    const d = live.delays[round + 1];
+    if (d === undefined || (live.signal && live.signal.aborted)) {
+      for (const key of deferred) failures.set(key, `Premiere kept this item busy for ~${Math.round(waited)} s`);
+      break;
+    }
+    live.report.staleRetries += 1;
+    if (d && live.onWait) live.onWait(`${label} (${deferred.size} item(s))`, Math.round(waited + d));
+    if (d) await sleep(d);
+    waited += d;
+    pending = deferred;
   }
+  if (waited >= 2) live.report.warnings.push(`${label}: some items were busy in Premiere for ~${Math.round(waited)} s; done after waiting.`);
+  return failures;
 }
 
-async function placeOne(proj, seq, pl, items, report, opts) {
-  const pid = pl.assetId ? items.byAsset[pl.assetId] : pl.reuseProjectItemId;
-  const projectItem = pid ? await items.get(pid) : null;
-  if (!projectItem) return report.fail(pl, pl.assetId ? "asset not imported into this project" : "no media for slot");
-  const dur = pl.endSec - pl.startSec;
-  const vIdx = pl.trackKind === "video" ? pl.trackIndex : 0;
-  // A take's camera audio goes where the reference had it (its own audio slot at the same time) when the plan has
-  // one, so it is not placed twice; otherwise to the extra muted track.
-  const aIdx = pl.trackKind === "audio" ? pl.trackIndex
-    : (opts.cameraAudioSlots && opts.cameraAudioSlots.get(`${pl.assetId || pl.reuseProjectItemId}@${pl.startSec.toFixed(3)}`)) ?? opts.cameraAudioTrack;
-  const { item, method } = await placeRange(proj, seq, projectItem, {
-    inSec: pl.sourceInSec, outSec: pl.sourceInSec + dur, atSec: pl.startSec, vIdx, aIdx, kind: pl.trackKind });
-  if (!item) return report.fail(pl, "clip placed but not found on the track");
-  if (method === "unverified") report.warnings.push(`${pl.name || pl.slotId}: source range could not be verified after placing; check lip-sync.`);
-  const getItem = async () => (await itemCovering(pl.trackKind === "video" ? await seq.getVideoTrack(pl.trackIndex)
-    : await seq.getAudioTrack(pl.trackIndex), pl.startSec + dur / 2)) || item;
-  if (pl.disabled) { const it = await getItem(); P.transactWith(proj, "StyleCut: disable", () => [it.createSetDisabledAction(true)]); }
-  if (pl.speed != null && Math.abs(pl.speed - 1) > 1e-6) report.unsup(pl, "speed", `reference speed ${pl.speed} cannot be set through the API`);
-  await rebuildComponents(proj, getItem, pl, pl.trackKind, report);
-  if (pl.reframe) await applyReframe(proj, await getItem(), pl, report);
-  for (const a of pl.uiAssist || []) {
-    report.uiAssist.push({ slotId: pl.slotId, name: pl.name, action: a.action, atSec: pl.startSec, endSec: pl.endSec,
-                           trackIndex: pl.trackIndex, subject: a.subject || null, sourceSize: a.sourceSize || null,
-                           status: "pending" });
+const subclipName = (seqName, i, pl) => `${seqName} · ${String(i + 1).padStart(3, "0")} ${pl.name || pl.slotId}`;
+
+// Source ranges are cut as subclips (soft boundaries: the editor can still extend the clips, and their in points read
+// in take time) instead of setting each take's own in/out before every placement. Placements then never edit the
+// takes, and all of them fit in one transaction. The subclips are filed in StyleCut/Generated/<sequence name>.
+async function placeMedia(live, media, byAsset, opts, report, seqName, progress) {
+  const items = await live.projectItems();
+  const jobs = [];
+  media.forEach((pl, i) => {
+    const pid = pl.assetId ? byAsset[pl.assetId] : pl.reuseProjectItemId;
+    if (!pid || !items.get(pid)) { report.fail(pl, pl.assetId ? "asset not imported into this project" : "no media for slot"); return; }
+    const isAudio = pl.trackKind === "audio";
+    // A take's camera audio goes where the reference had it (its own audio slot at the same time) when the plan has
+    // one — that slot places it, so the video takes no audio; otherwise it goes to the extra muted track.
+    const slotTrack = isAudio ? undefined : opts.cameraAudioSlots.get(`${pl.assetId || pl.reuseProjectItemId}@${pl.startSec.toFixed(3)}`);
+    jobs.push({
+      key: `job${i}`, pl, pid, name: subclipName(seqName, i, pl), dur: pl.endSec - pl.startSec,
+      vIdx: isAudio ? 0 : pl.trackIndex,
+      aIdx: isAudio ? pl.trackIndex : (slotTrack ?? opts.cameraAudioTrack),
+      takeVideo: !isAudio, takeAudio: isAudio || slotTrack === undefined,
+    });
+  });
+  if (!jobs.length) return [];
+  const frame = await live.read("sequence timebase", ({ seq }) => frameSec(seq));
+  // Live finding (27.0): Premiere floors in points (source 5.4 s landed on 5.367 s at 30 fps even with exact ticks).
+  // Aim a quarter frame into the intended frame so flooring or rounding both land on it.
+  const nudge = frame / 4;
+  const known = new Set(items.keys());
+
+  // 1. cut every source range
+  const cutFailed = await batchEdit(live, "StyleCut: cut source ranges", async () => jobs.map((j) => ({
+    key: j.key,
+    make: () => [ppro.ClipProjectItem.cast(items.get(j.pid)).createSubClipAction(j.name, P.secs(j.pl.sourceInSec + nudge),
+      P.secs(j.pl.sourceInSec + j.dur + nudge), false, { takeVideo: j.takeVideo, takeAudio: j.takeAudio })],
+  })));
+  // 2. find them (one walk of the bins) and file them away
+  const find = async () => {
+    const fresh = await live.read("finding the subclips", async ({ proj }) =>
+      (await P.allProjectItems(proj)).filter((e) => !known.has(e.item.getId())));
+    for (const j of jobs) { const hit = fresh.find((e) => e.item.name === j.name); j.sub = hit ? hit.item : null; }
+  };
+  await find();
+  // Live finding (27.0): asking for audio from a clip that has none (a graphic or silent intro) succeeds but creates
+  // no subclip. Such video ranges are cut again without audio.
+  const silent = jobs.filter((j) => !j.sub && j.takeVideo && j.takeAudio);
+  if (silent.length) {
+    for (const j of silent) j.takeAudio = false;
+    await batchEdit(live, "StyleCut: cut source ranges (video only)", async () => silent.map((j) => ({
+      key: j.key,
+      make: () => [ppro.ClipProjectItem.cast(items.get(j.pid)).createSubClipAction(j.name, P.secs(j.pl.sourceInSec + nudge),
+        P.secs(j.pl.sourceInSec + j.dur + nudge), false, { takeVideo: true, takeAudio: false })],
+    })));
+    await find();
   }
-  report.placed += 1;
-  return item;
+  for (const j of jobs) {
+    if (!j.sub) report.fail(j.pl, `the source range could not be cut${cutFailed.has(j.key) ? `: ${cutFailed.get(j.key)}` : ""}`);
+  }
+  const cut = jobs.filter((j) => j.sub);
+  progress(0.2, "Cut source ranges");
+
+  // 3. place every clip; audio slots come first in `media`, so a video slot's camera audio never replaces them
+  const placeFailed = await batchEdit(live, "StyleCut: place clips", async ({ seq }) => cut.map((j) => ({
+    key: j.key,
+    make: () => [ppro.SequenceEditor.getEditor(seq).createOverwriteItemAction(j.sub, P.secs(j.pl.startSec), j.vIdx, j.aIdx)],
+  })));
+  for (const j of cut) if (placeFailed.has(j.key)) report.fail(j.pl, `Premiere did not place the clip: ${placeFailed.get(j.key)}`);
+  progress(0.35, "Placed clips");
+
+  // 4. check every placement; correct the rare one that is off by a frame
+  const tol = frame / 2 + 1e-6;
+  const placed = [];
+  for (const j of cut.filter((x) => !placeFailed.has(x.key))) {
+    j.itemOf = async (seq) => {
+      const it = await itemCovering(await trackOf(seq, j.pl.trackKind, j.pl.trackIndex), j.pl.startSec + j.dur / 2);
+      if (!it) throw new Error("the placed clip is no longer on its track");
+      return it;
+    };
+    const state = () => live.read("checking placed clips", async ({ seq }) => {
+      const it = await itemCovering(await trackOf(seq, j.pl.trackKind, j.pl.trackIndex), j.pl.startSec + j.dur / 2);
+      if (!it) return null;
+      const start = (await it.getStartTime()).seconds;
+      return { start, inOk: Math.abs((await it.getInPoint()).seconds - j.pl.sourceInSec) < tol,
+               startOk: Math.abs(start - j.pl.startSec) < tol, endOk: Math.abs((await it.getEndTime()).seconds - j.pl.endSec) < tol };
+    });
+    let s = await state();
+    if (!s) { report.fail(j.pl, "clip placed but not found on the track"); continue; }
+    if (!s.inOk || !s.startOk || !s.endOk) {
+      await correctPlacement(live, j, tol);
+      s = await state();
+      if (!s || !s.inOk || !s.startOk || !s.endOk) report.warnings.push(`${j.pl.name || j.pl.slotId}: source range could not be verified after placing; check lip-sync.`);
+    }
+    placed.push(j);
+  }
+  return placed;
 }
 
-// Subject-aware reframing from the backend (aspect-ratio change). Motion is located by display name
-// "Motion" or a match name containing "Motion"; Position/Scale by display name, else params 0/1.
-// Position units follow whatever the clip currently reports (normalised 0..1 or pixels).
-async function applyReframe(proj, item, pl, report) {
-  const chain = await item.getComponentChain();
-  let motion = null;
+// Off-by-a-frame placement: set the in point, move the start back (createMoveAction is relative, so the offset is
+// measured inside the step) and re-trim the tail. One small transaction each; this is the rare path.
+async function correctPlacement(live, j, tol) {
+  const at = async (seq) => itemCovering(await trackOf(seq, j.pl.trackKind, j.pl.trackIndex), j.pl.startSec + j.dur / 2);
+  await live.edit("StyleCut: source in", async ({ seq }) => {
+    const it = await at(seq);
+    if (!it || Math.abs((await it.getInPoint()).seconds - j.pl.sourceInSec) < tol) return null;
+    return () => [it.createSetInPointAction(P.secs(j.pl.sourceInSec))];
+  });
+  await live.edit("StyleCut: restore start", async ({ seq }) => {
+    const it = await at(seq);
+    if (!it) return null;
+    const drift = j.pl.startSec - (await it.getStartTime()).seconds;
+    return Math.abs(drift) >= tol ? () => [it.createMoveAction(P.secs(drift))] : null;
+  });
+  await live.edit("StyleCut: trim", async ({ seq }) => {
+    const it = await at(seq);
+    if (!it || Math.abs((await it.getEndTime()).seconds - j.pl.endSec) < tol) return null;
+    return () => [it.createSetEndAction(P.secs(j.pl.endSec))];
+  });
+}
+
+async function fileSubclipsAt(live, subs, seqName) {
+  if (!subs.length) return;
+  // one level per step: creating a bin is a transaction, and the project wrapper is fetched fresh after each
+  let bin = await live.read("project root", async ({ proj }) => ppro.FolderItem.cast(await proj.getRootItem()));
+  for (const name of ["StyleCut", "Generated", seqName]) {
+    const parent = bin;
+    bin = await live.run("StyleCut: bin for subclips", ({ proj }) => P.findOrCreateBin(proj, parent, name));
+  }
+  await live.edit("StyleCut: file subclips", async ({ proj }) => {
+    const root = ppro.FolderItem.cast(await proj.getRootItem());
+    return () => subs.map((s) => root.createMoveItemAction(s, bin));
+  });
+}
+
+// ---------------------------------------------------------------- effects, in three transactions for all clips
+
+function paramActions(param, sp, pl) {
+  if (sp.keyframes && sp.keyframes.length) {
+    const acts = [param.createSetTimeVaryingAction(true)];
+    for (const kf of sp.keyframes) {
+      const k = param.createKeyframe(toValue(kf.value));
+      k.position = keyframeTime(kf.ticks, pl);
+      acts.push(param.createAddKeyframeAction(k));
+    }
+    return acts;
+  }
+  return [param.createSetValueAction(param.createKeyframe(toValue(sp.value)), true)];
+}
+
+const effectLabel = (saved) => saved.displayName || saved.matchName;
+const isMotion = (dn, mn) => dn === "Motion" || /Motion/i.test(mn || "");
+
+async function rebuildEffects(live, jobs, report, progress) {
+  // a. which saved components each clip already has (by match name, in order) and which must be appended
+  const readNames = () => live.read("reading effects", async ({ seq }) => {
+    const out = [];
+    for (const j of jobs) {
+      const chain = await (await j.itemOf(seq)).getComponentChain();
+      const names = [];
+      for (let i = 0; i < chain.getComponentCount(); i++) names.push(await soft(() => chain.getComponentAtIndex(i).getMatchName(), ""));
+      out.push(names);
+    }
+    return out;
+  });
+  // saved component -> index on the clip: the first unused component with the same match name
+  const mapComps = (j, names) => {
+    const used = new Set();
+    for (const c of j.comps) {
+      const idx = names.findIndex((m, i) => !used.has(i) && m === c.saved.matchName);
+      if (idx < 0) { c.idx = null; continue; }
+      used.add(idx);
+      c.idx = idx;
+    }
+  };
+  const layout = await readNames();
+  jobs.forEach((j, k) => {
+    j.comps = (j.pl.components || []).map((saved) => ({ saved }));
+    mapComps(j, layout[k]);
+    for (const c of j.comps) c.append = c.idx == null;
+  });
+  // b. append the missing effects
+  const appends = jobs.flatMap((j) => j.comps.filter((c) => c.append).map((c, n) => ({ j, c, key: `${j.key}.add${n}` })));
+  if (appends.length) {
+    const created = new Map();
+    const failed = await batchEdit(live, "StyleCut: add effects", async ({ seq }) => {
+      const entries = [];
+      for (const a of appends) {
+        let comp, chain;
+        try {
+          const item = await a.j.itemOf(seq);
+          comp = a.j.pl.trackKind === "video"
+            ? await ppro.VideoFilterFactory.createComponent(a.c.saved.matchName)
+            : await ppro.AudioFilterFactory.createComponentByDisplayName(a.c.saved.displayName, item);
+          chain = await item.getComponentChain();
+        } catch (e) {
+          if (isStale(e)) throw e;
+          created.set(a.key, e.message);
+          continue;
+        }
+        entries.push({ key: a.key, make: () => [chain.createAppendComponentAction(comp)] });
+      }
+      return entries;
+    });
+    for (const a of appends) {
+      const why = created.get(a.key) || failed.get(a.key);
+      if (why) { a.c.failed = true; report.unsup(a.j.pl, effectLabel(a.c.saved), `effect could not be created: ${why}`); }
+    }
+    // indices from the clips themselves: busy clips may have taken their effects in a later round
+    const after = await readNames();
+    jobs.forEach((j, k) => mapComps(j, after[k]));
+    for (const j of jobs) for (const c of j.comps) if (c.idx == null && !c.failed) { c.failed = true; report.unsup(j.pl, effectLabel(c.saved), "effect not found on the clip after adding it"); }
+  }
+  progress(0.5, "Added effects");
+
+  // c. every setting of every clip (values and keyframes), plus disabled clips and reframing
+  const settingsFor = async (seq) => {
+    const entries = [];
+    for (const j of jobs) {
+      const item = await j.itemOf(seq);
+      const chain = await item.getComponentChain();
+      for (const c of j.comps) {
+        if (c.failed || c.idx == null) continue;
+        const comp = chain.getComponentAtIndex(c.idx);
+        const n = comp.getParamCount();
+        for (const sp of c.saved.params || []) {
+          const label = `${effectLabel(c.saved)}.${sp.displayName || sp.index}`;
+          if (sp.index >= n) { entries.push({ key: `${j.key}|${label}|skip`, skip: "parameter missing on target", j, label, make: () => [] }); continue; }
+          if (sp.readable === false) { entries.push({ key: `${j.key}|${label}|skip`, skip: "value was not readable on the reference", j, label, make: () => [] }); continue; }
+          if (sp.displayName === "" && !(sp.keyframes && sp.keyframes.length)) continue;  // internal state params (see snapshot diff)
+          if (!(sp.keyframes && sp.keyframes.length) && (sp.value === null || sp.value === undefined)) continue;
+          const param = comp.getParam(sp.index);
+          entries.push({ key: `${j.key}|${label}|${c.idx}.${sp.index}`, j, label, make: () => paramActions(param, sp, j.pl) });
+        }
+      }
+      if (j.pl.disabled) entries.push({ key: `${j.key}|disable`, j, label: "disabled", make: () => [item.createSetDisabledAction(true)] });
+      if (j.pl.reframe) entries.push(await reframeEntry(chain, j, report));
+    }
+    return entries.filter(Boolean);
+  };
+  const skips = await live.read("reading effect settings", async ({ seq }) =>
+    (await settingsFor(seq)).filter((e) => e.skip).map((e) => ({ j: e.j, label: e.label, skip: e.skip })));
+  for (const s of skips) report.unsup(s.j.pl, s.label, s.skip);
+  const failed = await batchEdit(live, "StyleCut: effect settings", async ({ seq }) => (await settingsFor(seq)).filter((e) => !e.skip));
+  const byKey = new Map(jobs.map((j) => [j.key, j]));
+  for (const [key, why] of failed) report.unsup(byKey.get(key.split("|")[0]).pl, key.split("|")[1], why);
+  progress(0.62, "Effect settings");
+
+  // d. keyframe interpolation (the keyframes exist now)
+  const interp = await batchEdit(live, "StyleCut: interpolation", async ({ seq }) => {
+    const entries = [];
+    for (const j of jobs) {
+      const chain = await (await j.itemOf(seq)).getComponentChain();
+      for (const c of j.comps) {
+        if (c.failed || c.idx == null) continue;
+        for (const sp of c.saved.params || []) {
+          const kfs = (sp.keyframes || []).filter((kf) => kf.interpolation != null);
+          if (!kfs.length || failed.has(`${j.key}|${effectLabel(c.saved)}.${sp.displayName || sp.index}|${c.idx}.${sp.index}`)) continue;
+          const param = chain.getComponentAtIndex(c.idx).getParam(sp.index);
+          entries.push({ key: `${j.key}|${effectLabel(c.saved)}.${sp.displayName || sp.index} interpolation`,
+            make: () => kfs.map((kf) => param.createSetInterpolationAtKeyframeAction(keyframeTime(kf.ticks, j.pl), kf.interpolation, false)) });
+        }
+      }
+    }
+    return entries;
+  });
+  for (const [key, why] of interp) report.unsup(byKey.get(key.split("|")[0]).pl, key.split("|")[1], why);
+}
+
+// Subject-aware reframing from the backend (aspect-ratio change). Motion is located by display name "Motion" or a
+// match name containing "Motion"; Position/Scale by display name, else params 0/1. Position units follow whatever the
+// clip currently reports (normalised 0..1 or pixels). Returns a batch entry, or null (reported) when it cannot apply.
+async function reframeEntry(chain, j, report) {
+  const pl = j.pl;
   for (let i = 0; i < chain.getComponentCount(); i++) {
     const c = chain.getComponentAtIndex(i);
-    const dn = await safe(() => c.getDisplayName(), "");
-    const mn = await safe(() => c.getMatchName(), "");
-    if (dn === "Motion" || /Motion/i.test(mn)) { motion = c; break; }
-  }
-  if (!motion) { report.unsup(pl, "reframe", "Motion component not found"); return; }
-  const params = [];
-  for (let i = 0; i < motion.getParamCount(); i++) params.push(motion.getParam(i));
-  const byName = (n, fallback) => params.find((p) => p.displayName === n) || params[fallback];
-  const pos = byName("Position", 0), scale = byName("Scale", 1);
-  if (!pos || !scale) { report.unsup(pl, "reframe", "Position/Scale parameters not found"); return; }
-  if (pos.isTimeVarying() || scale.isTimeVarying()) {
-    report.warnings.push(`${pl.name || pl.slotId}: Motion is keyframed; reframe not applied automatically.`);
-    return;
-  }
-  const cur = await safe(() => pos.getStartValue(), null);
-  const curV = cur && cur.value !== undefined ? (cur.value.value !== undefined ? cur.value.value : cur.value) : null;
-  const normalised = Array.isArray(curV) && Math.max(Math.abs(curV[0]), Math.abs(curV[1])) <= 1.5;
-  const [x, y] = normalised ? pl.reframe.positionNorm : pl.reframe.positionPx;
-  try {
-    P.transactWith(proj, "StyleCut: reframe", () => [
+    if (!isMotion(await soft(() => c.getDisplayName(), ""), await soft(() => c.getMatchName(), ""))) continue;
+    const names = [];
+    for (let k = 0; k < c.getParamCount(); k++) names.push(c.getParam(k).displayName);
+    const pick = (n, fallback) => { const x = names.indexOf(n); return x >= 0 ? x : fallback < names.length ? fallback : -1; };
+    const posIdx = pick("Position", 0), scaleIdx = pick("Scale", 1);
+    if (posIdx < 0 || scaleIdx < 0) { report.unsup(pl, "reframe", "Position/Scale parameters not found"); return null; }
+    const pos = c.getParam(posIdx), scale = c.getParam(scaleIdx);
+    // keyframed Motion — now, or by the reference's settings applied in the same transaction — is left alone
+    const savedKeyed = (pl.components || []).some((s) => isMotion(s.displayName, s.matchName) &&
+      (s.params || []).some((p) => ["Position", "Scale"].includes(p.displayName) && p.keyframes && p.keyframes.length));
+    if (savedKeyed || pos.isTimeVarying() || scale.isTimeVarying()) {
+      report.warnings.push(`${pl.name || pl.slotId}: Motion is keyframed; reframe not applied automatically.`);
+      return null;
+    }
+    const cur = await soft(() => pos.getStartValue(), null);
+    const curV = cur && cur.value !== undefined ? (cur.value.value !== undefined ? cur.value.value : cur.value) : null;
+    const normalised = Array.isArray(curV) && Math.max(Math.abs(curV[0]), Math.abs(curV[1])) <= 1.5;
+    const [x, y] = normalised ? pl.reframe.positionNorm : pl.reframe.positionPx;
+    return { key: `${j.key}|reframe`, j, label: "reframe", make: () => [
       pos.createSetValueAction(pos.createKeyframe(new ppro.PointF(x, y)), true),
       scale.createSetValueAction(scale.createKeyframe(pl.reframe.scalePercent), true),
-    ]);
-  } catch (e) {
-    report.unsup(pl, "reframe", e.message);
+    ] };
   }
+  report.unsup(pl, "reframe", "Motion component not found");
+  return null;
 }
 
 // ---------------------------------------------------------------- text layers
@@ -321,224 +687,316 @@ async function applyReframe(proj, item, pl, report) {
 
 const baseSlot = (id) => String(id).split("~")[0];
 
-async function keepTextLayers(seq, texts) {
-  // base slotId -> location {trackIndex, start, dur} of the layer in the clone. Locations, not track-item
-  // wrappers: 27.0 invalidates wrappers after transactions ("The script object is no longer valid").
-  const kept = new Map();
-  for (const pl of texts) {
-    const base = baseSlot(pl.slotId);
-    if (kept.has(base)) continue;
-    const track = await seq.getVideoTrack(pl.trackIndex);
-    for (const it of P.clipItems(track)) {
-      const st = (await it.getStartTime()).seconds;
-      if (Math.abs(st - pl.refStartSec) < EPS * 4) {
-        kept.set(base, { trackIndex: pl.trackIndex, start: st, dur: (await it.getEndTime()).seconds - st });
-        break;
+// base slotId -> location {trackIndex, start, dur} of the layer in the clone (locations, never wrappers).
+async function keepTextLayers(live, texts) {
+  return live.read("finding text layers", async ({ seq }) => {
+    const kept = new Map();
+    for (const pl of texts) {
+      const base = baseSlot(pl.slotId);
+      if (kept.has(base)) continue;
+      for (const it of P.clipItems(await seq.getVideoTrack(pl.trackIndex))) {
+        const st = (await it.getStartTime()).seconds;
+        if (Math.abs(st - pl.refStartSec) < EPS * 4) {
+          kept.set(base, { trackIndex: pl.trackIndex, start: st, dur: (await it.getEndTime()).seconds - st });
+          break;
+        }
       }
     }
-  }
-  return kept;
+    return kept;
+  });
 }
 
 const locate = async (seq, loc) => itemCovering(await seq.getVideoTrack(loc.trackIndex), loc.start + loc.dur / 2);
 
-// The MOGRT text param to replace: the one whose words are the reference's (templates often have several text
-// fields, e.g. title, artist, time); else the first. Unreadable params are skipped.
-async function textParam(item, original = null) {
+// The MOGRT text params of a layer as [{param, value, text}]. Unreadable params are skipped.
+async function textParams(item) {
   const chain = await item.getComponentChain();
-  let first = null;
+  const out = [];
   for (let i = 0; i < chain.getComponentCount(); i++) {
     const c = chain.getComponentAtIndex(i);
     for (let k = 0; k < c.getParamCount(); k++) {
       const p = c.getParam(k);
-      const v = await safe(() => p.getStartValue(), null);
+      const v = await soft(() => p.getStartValue(), null);
       if (!v || typeof v.getText !== "function") continue;
-      const t = await safe(() => v.getText(), null);
-      if (t == null) continue;
-      if (original != null && t === original) return { param: p, value: v };
-      if (!first) first = { param: p, value: v };
+      const t = await soft(() => v.getText(), null);
+      if (t != null) out.push({ param: p, value: v, text: t });
     }
   }
-  return first;
+  return out;
 }
 
-// Live finding (27.0): writing MogrtText with createSetValueAction(createKeyframe(mogrtText)) — Adobe's own sample
-// pattern — returned success but the template kept its old words, and the param then threw "MogrtText is encoded in
-// a format that is not supported by this version of the API" on read. So every write is verified by reading back.
-async function verifyText(param, expected) {
-  const v = await safe(() => param.getStartValue(), null);
-  const t = v && typeof v.getText === "function" ? await safe(() => v.getText(), null) : null;
-  return t === expected;
-}
+// The text param to replace: the one whose words are the reference's (templates often have several text fields,
+// e.g. title, artist, time); else the first.
+const pickText = (params, original) => params.find((p) => original != null && p.text === original) || params[0] || null;
 
-async function placeTextLayers(proj, seq, texts, kept, plan, report) {
+async function placeTextLayers(live, texts, kept, plan, report) {
   if (!texts.length) return;
   const far = Math.max(...plan.placements.map((p) => p.endSec), 0) + 3600;
-  // 1. park every kept layer far beyond the end so moves never collide (createMoveAction is relative)
-  let k = 0;
-  for (const loc of kept.values()) {
-    const target = far + 100 * k++;
-    try {
-      await retryStale(async () => {
-        const it = await locate(seq, loc);
-        if (!it) return;
-        P.transactWith(proj, "StyleCut: park text", () => [it.createMoveAction(P.secs(target - loc.start))]);
-        loc.start = target;
-      }, report, "text layer");
-    } catch (e) { report.warnings.push(`A text layer could not be moved aside: ${e.message}`); }
+  // 1. park every kept layer far beyond the end, 1000 s apart, so later moves never collide (moves are relative)
+  const parks = [...kept.values()].map((loc, k) => ({ key: `park${k}`, loc, target: far + 1000 * k }));
+  try {
+    const failed = await batchEdit(live, "StyleCut: park text", async ({ seq }) => {
+      const entries = [];
+      for (const p of parks) {
+        const it = await locate(seq, p.loc);
+        if (it) entries.push({ key: p.key, make: () => [it.createMoveAction(P.secs(p.target - p.loc.start))] });
+      }
+      return entries;
+    });
+    const where = await live.read("finding parked text", async ({ seq }) => {
+      const out = [];
+      for (const p of parks) out.push(!failed.has(p.key) && Boolean(await locate(seq, { ...p.loc, start: p.target })));
+      return out;
+    });
+    parks.forEach((p, k) => { if (where[k]) p.loc.start = p.target; });
+  } catch (e) {
+    if (isStale(e)) throw e;
+    report.warnings.push(`A text layer could not be moved aside: ${e.message}`);
   }
-  // 2. repeated sections need copies: make them now, while everything is parked (no collisions)
+  // 2. repeated sections need copies: make them now, while everything is parked (20 s apart, no collisions)
   const pools = new Map();
   for (const [base, loc] of kept) pools.set(base, [loc]);
   const need = {};
   for (const pl of texts) need[baseSlot(pl.slotId)] = (need[baseSlot(pl.slotId)] || 0) + 1;
+  const copies = [];
   for (const [base, n] of Object.entries(need)) {
     const loc = kept.get(base);
     if (!loc) continue;
-    for (let c = 1; c < n; c++) {
-      const original = await locate(seq, loc);
-      if (!original) break;
-      P.transactWith(proj, "StyleCut: duplicate text", () => [ppro.SequenceEditor.getEditor(seq).createCloneTrackItemAction(original, P.secs(20 * c), 0, 0, true, false)]);
-      const copy = { trackIndex: loc.trackIndex, start: loc.start + 20 * c, dur: loc.dur };
-      if (await locate(seq, copy)) pools.get(base).push(copy);
-    }
+    for (let c = 1; c < Math.min(n, 50); c++) copies.push({ key: `${base}~${c}`, base, loc, c, copy: { trackIndex: loc.trackIndex, start: loc.start + 20 * c, dur: loc.dur } });
   }
-  // 3. place each text in time order and replace its words; every step looks the layer up again
-  const placed = new Set();
+  if (copies.length) {
+    await batchEdit(live, "StyleCut: duplicate text", async ({ seq }) => {
+      const entries = [];
+      for (const cp of copies) {
+        const original = await locate(seq, cp.loc);
+        if (original) entries.push({ key: cp.key, make: () => [ppro.SequenceEditor.getEditor(seq).createCloneTrackItemAction(original, P.secs(20 * cp.c), 0, 0, true, false)] });
+      }
+      return entries;
+    });
+    const there = await live.read("finding text copies", async ({ seq }) => {
+      const out = [];
+      for (const cp of copies) out.push(Boolean(await locate(seq, cp.copy)));
+      return out;
+    });
+    copies.forEach((cp, k) => { if (there[k]) pools.get(cp.base).push(cp.copy); });
+  }
+  // 3. move every layer to its time and give it its length, one transaction
+  const jobs = [];
   for (const pl of texts.sort((a, b) => a.startSec - b.startSec)) {
     const loc = (pools.get(baseSlot(pl.slotId)) || []).shift();
-    let item = loc ? await locate(seq, loc) : null;
-    if (!item) { report.fail(pl, "text layer not found in the cloned sequence"); continue; }
-    try {
-      await retryStale(async () => {
-        const it = await locate(seq, loc);
-        if (!it) throw new Error("text layer not found in the cloned sequence");
-        if (Math.abs(loc.start - pl.startSec) > EPS) P.transactWith(proj, "StyleCut: place text", () => [it.createMoveAction(P.secs(pl.startSec - loc.start))]);
-        loc.start = pl.startSec;
-      }, report, pl.name || pl.slotId);
-      const want = pl.endSec - pl.startSec;
-      if (Math.abs(loc.dur - want) > EPS) {
-        await retryStale(async () => {
-          const it = await locate(seq, loc);
-          if (it) P.transactWith(proj, "StyleCut: text duration", () => [it.createSetEndAction(P.secs(pl.endSec))]);
-        }, report, pl.name || pl.slotId);
-        if (want < loc.dur) report.warnings.push(`Text "${pl.text.text || pl.name || pl.slotId}" is shorter than in the reference; check its out-animation.`);
-        loc.dur = want;
-      }
-      if (pl.text.text !== pl.text.original) {
-        item = await locate(seq, loc);
-        const tp = item ? await textParam(item, pl.text.original) : null;
-        if (!tp) throw new Error("no editable text parameter on this layer");
-        tp.value.setText(pl.text.text);
-        P.transactWith(proj, "StyleCut: replace text", () => [tp.param.createSetValueAction(tp.param.createKeyframe(tp.value))]);
-        if (!(await verifyText(tp.param, pl.text.text))) {
-          report.warnings.push(`Text at ${pl.startSec.toFixed(2)}s: Premiere did not take the new words "${pl.text.text}"; ` +
-            `the layer still shows the reference words. Type them in by hand (Properties → Templates).`);
-          report.unsup(pl, "text", "MOGRT text write not applied by Premiere (verified by reading back)");
-        }
-      }
-      placed.add(loc);
-      report.placed += 1;
-      report.texts = (report.texts || []).concat({ slotId: pl.slotId, text: pl.text.text, kind: pl.text.kind, atSec: pl.startSec });
-    } catch (e) {
-      report.fail(pl, e.message, e);
+    if (!loc) { report.fail(pl, "text layer not found in the cloned sequence"); continue; }
+    jobs.push({ key: `text${jobs.length}`, pl, loc });
+  }
+  // Moves and lengths are two transactions: live (27.0), a createSetEndAction made in the same compound as the move
+  // is checked against the layer's parked start and refused ("Invalid parameter."), which sank the move with it.
+  const moveFailed = await batchEdit(live, "StyleCut: place text", async ({ seq }) => {
+    const entries = [];
+    for (const t of jobs) {
+      if (Math.abs(t.loc.start - t.pl.startSec) <= EPS) continue;
+      const it = await locate(seq, t.loc);
+      if (it) entries.push({ key: t.key, make: () => [it.createMoveAction(P.secs(t.pl.startSec - t.loc.start))] });
     }
+    return entries;
+  });
+  const lenFailed = await batchEdit(live, "StyleCut: text duration", async ({ seq }) => {
+    const entries = [];
+    for (const t of jobs) {
+      if (moveFailed.has(t.key) || Math.abs(t.loc.dur - (t.pl.endSec - t.pl.startSec)) <= EPS) continue;
+      const it = await locate(seq, { trackIndex: t.loc.trackIndex, start: t.pl.startSec, dur: t.loc.dur });
+      if (it) entries.push({ key: t.key, make: () => [it.createSetEndAction(P.secs(t.pl.endSec))] });
+    }
+    return entries;
+  });
+  for (const t of jobs) if (lenFailed.has(t.key)) report.warnings.push(`Text "${t.pl.text.text || t.pl.name || t.pl.slotId}" keeps the reference length (${lenFailed.get(t.key)}).`);
+  const landed = await live.read("checking text", async ({ seq }) => {
+    const out = [];
+    for (const t of jobs) out.push(Boolean(await locate(seq, { trackIndex: t.loc.trackIndex, start: t.pl.startSec, dur: Math.min(t.loc.dur, t.pl.endSec - t.pl.startSec) })));
+    return out;
+  });
+  const ok = [];
+  jobs.forEach((t, k) => {
+    if (!landed[k]) { report.fail(t.pl, moveFailed.get(t.key) || "text layer could not be moved to its time"); return; }
+    const want = t.pl.endSec - t.pl.startSec;
+    if (lenFailed.has(t.key)) { t.loc.start = t.pl.startSec; ok.push(t); return; }
+    if (want < t.loc.dur - EPS) report.warnings.push(`Text "${t.pl.text.text || t.pl.name || t.pl.slotId}" is shorter than in the reference; check its out-animation.`);
+    t.loc.start = t.pl.startSec; t.loc.dur = want;
+    ok.push(t);
+  });
+  // 4. new words, one transaction, then read back
+  const wording = ok.filter((t) => t.pl.text.text !== t.pl.text.original);
+  const noParam = new Set();
+  if (wording.length) {
+    const failed = await batchEdit(live, "StyleCut: replace text", async ({ seq }) => {
+      noParam.clear();
+      const entries = [];
+      for (const t of wording) {
+        const it = await locate(seq, t.loc);
+        const tp = it ? pickText(await textParams(it), t.pl.text.original) : null;
+        if (!tp) { noParam.add(t.key); continue; }
+        entries.push({ key: t.key, make: () => { tp.value.setText(t.pl.text.text); return [tp.param.createSetValueAction(tp.param.createKeyframe(tp.value))]; } });
+      }
+      return entries;
+    });
+    // Live finding (27.0): writing MogrtText with createSetValueAction(createKeyframe(mogrtText)) — Adobe's own
+    // sample pattern — returned success but the template kept its old words, and the param then threw "MogrtText is
+    // encoded in a format that is not supported by this version of the API" on read. So every write is read back.
+    const took = await live.read("checking text", async ({ seq }) => {
+      const out = [];
+      for (const t of wording) {
+        const it = await locate(seq, t.loc);
+        out.push(Boolean(it) && (await textParams(it)).some((p) => p.text === t.pl.text.text));
+      }
+      return out;
+    });
+    wording.forEach((t, k) => {
+      if (noParam.has(t.key)) { report.fail(t.pl, "no editable text parameter on this layer"); t.failed = true; return; }
+      if (failed.has(t.key) || !took[k]) {
+        report.warnings.push(`Text at ${t.pl.startSec.toFixed(2)}s: Premiere did not take the new words "${t.pl.text.text}"; ` +
+          `the layer still shows the reference words. Type them in by hand (Properties → Templates).`);
+        report.unsup(t.pl, "text", failed.get(t.key) || "MOGRT text write not applied by Premiere (verified by reading back)");
+      }
+    });
   }
-  // 4. layers (or spare copies) with no place in this song are removed (reported in the plan)
-  const leftovers = [];
-  for (const loc of [...pools.values()].flat()) {
-    if (placed.has(loc)) continue;
-    const it = await locate(seq, loc);
-    if (it) leftovers.push(it);
+  const used = new Set();
+  for (const t of ok) {
+    if (t.failed) continue;
+    used.add(t.loc);
+    report.placed += 1;
+    report.texts = (report.texts || []).concat({ slotId: t.pl.slotId, text: t.pl.text.text, kind: t.pl.text.kind, atSec: t.pl.startSec });
   }
-  if (leftovers.length) P.removeItems(proj, seq, leftovers, "StyleCut: remove unused text");
+  // 5. layers (or spare copies) with no place in this song are removed (reported in the plan)
+  const spare = [...pools.values()].flat().filter((loc) => !used.has(loc) && !jobs.some((t) => t.loc === loc));
+  if (spare.length) {
+    await live.run("removing unused text", async ({ proj, seq }) => {
+      const items = [];
+      for (const loc of spare) { const it = await locate(seq, loc); if (it) items.push(it); }
+      if (items.length) P.removeItems(proj, seq, items, "StyleCut: remove unused text");
+    });
+  }
 }
 
-async function addTransitions(proj, seq, plan, report) {
-  for (const t of plan.transitions || []) {
-    if (t.trackKind !== "video") { report.unsup({ slotId: "transition" }, "audio transition", "no audio transition API"); continue; }
-    if (!t.matchName) { report.unsup({ slotId: "transition" }, t.name || "transition", "transition type unknown"); continue; }
-    const track = await seq.getVideoTrack(t.trackIndex);
-    let target = null, atStart = true;
-    for (const it of P.clipItems(track)) {
-      const s = (await it.getStartTime()).seconds, e = (await it.getEndTime()).seconds;
-      if (Math.abs(s - t.atSec) < 0.05) { target = it; atStart = true; break; }
-      if (Math.abs(e - (t.atSec + t.durationSec)) < 0.05 || Math.abs(e - t.atSec) < 0.05) { target = it; atStart = false; }
+async function addTransitions(live, plan, report) {
+  const list = [];
+  (plan.transitions || []).forEach((t, k) => {
+    if (t.trackKind !== "video") { report.unsup({ slotId: "transition" }, "audio transition", "no audio transition API"); return; }
+    if (!t.matchName) { report.unsup({ slotId: "transition" }, t.name || "transition", "transition type unknown"); return; }
+    list.push({ key: `tr${k}`, t });
+  });
+  if (!list.length) return;
+  const missing = new Set(), bad = new Map();
+  const failed = await batchEdit(live, "StyleCut: transitions", async ({ seq }) => {
+    missing.clear(); bad.clear();
+    const entries = [];
+    for (const { key, t } of list) {
+      let target = null, atStart = true;
+      for (const it of P.clipItems(await seq.getVideoTrack(t.trackIndex))) {
+        const s = (await it.getStartTime()).seconds, e = (await it.getEndTime()).seconds;
+        if (Math.abs(s - t.atSec) < 0.05) { target = it; atStart = true; break; }
+        if (Math.abs(e - (t.atSec + t.durationSec)) < 0.05 || Math.abs(e - t.atSec) < 0.05) { target = it; atStart = false; }
+      }
+      if (!target) { missing.add(key); continue; }
+      let tr, opts;
+      try {
+        tr = ppro.TransitionFactory.createVideoTransition(t.matchName);
+        opts = new ppro.AddTransitionOptions().setApplyToStart(atStart).setDuration(P.secs(t.durationSec));
+      } catch (e) { if (isStale(e)) throw e; bad.set(key, e.message); continue; }
+      entries.push({ key, make: () => [target.createAddVideoTransitionAction(tr, opts)] });
     }
-    if (!target) { report.warnings.push(`No clip at ${t.atSec.toFixed(2)}s for transition ${t.name || t.matchName}.`); continue; }
-    try {
-      const tr = ppro.TransitionFactory.createVideoTransition(t.matchName);
-      const opts = new ppro.AddTransitionOptions().setApplyToStart(atStart).setDuration(P.secs(t.durationSec));
-      P.transactWith(proj, "StyleCut: transition", () => [target.createAddVideoTransitionAction(tr, opts)]);
-    } catch (e) {
-      report.unsup({ slotId: "transition" }, t.name || t.matchName, e.message);
-    }
+    return entries;
+  });
+  for (const { key, t } of list) {
+    if (missing.has(key)) report.warnings.push(`No clip at ${t.atSec.toFixed(2)}s for transition ${t.name || t.matchName}.`);
+    const why = bad.get(key) || failed.get(key);
+    if (why) report.unsup({ slotId: "transition" }, t.name || t.matchName, why);
   }
 }
 
-async function generate(productionDir, plan, blueprint, { onProgress, signal } = {}) {
-  const proj = await P.project();
-  const ref = await P.sequenceById(proj, blueprint.referenceSequenceId);
-  if (!ref) throw new Error("Reference sequence not found in this project.");
+// opts.retryDelaysSec: back-off for steps Premiere refuses (tests shorten it).
+// onProgress(fraction, label): label names the phase that just finished.
+async function generate(productionDir, plan, blueprint, { onProgress, signal, retryDelaysSec, fileSubclips = true } = {}) {
   const report = new Report(plan);
-  const seq = await cloneReference(proj, ref, plan.sequenceName);
-  if (seq.guid.toString() === ref.guid.toString()) throw new Error("Refusing to edit the reference sequence.");
-  const texts = plan.placements.filter((p) => p.text);
-  const kept = await keepTextLayers(seq, texts);
-  await retryStale(() => emptySequence(proj, seq, [...kept.values()]), report, "clearing the copied sequence", signal);
-  await setAspect(proj, seq, plan.aspectRatio, report);
-
-  const state = await loadItemMap(productionDir, proj.guid.toString());
-  const all = await P.allProjectItems(proj);
-  // Project items are looked up fresh for every placement (27.0 invalidates wrappers during long runs).
-  const items = {
-    byAsset: state.map,
-    async get(pid) {
-      const found = (await P.allProjectItems(proj)).find((e) => e.item.getId() === pid);
-      return found ? found.item : null;
-    },
+  let at = 0;
+  const progress = (x, label) => { at = x; if (onProgress) onProgress(x, label); };
+  const onWait = (label, sec) => progress(at, `Premiere is busy; waiting (${sec} s) to continue: ${label.replace(/^StyleCut: /, "")}`);
+  // The one full walk of the bins, before any edit (see Live.projectItems).
+  const items = await new Live(null, report).projectItems();
+  const liveOpts = { signal, delays: retryDelaysSec || RETRY_SEC, items, onWait };
+  // A phase that still fails after all waiting is reported and the run goes on: the editor gets every clip that could
+  // be placed, with the report saying what is missing, instead of nothing.
+  const phase = async (name, fn) => {
+    try { return await fn(); } catch (e) {
+      report.fail({ slotId: name, name }, `${name} did not finish: ${e.message}`, e);
+      return null;
+    }
   };
-  void all;
+  const refId = blueprint.referenceSequenceId;
+  const seqId = await cloneReference(new Live(null, report, liveOpts), refId, plan.sequenceName);
+  if (seqId === refId) throw new Error("Refusing to edit the reference sequence.");
+  const live = new Live(seqId, report, liveOpts);
+  // Tagged first, while the copy is idle: live (27.0), tagging right after a 279-clip edit was refused for over a
+  // minute while Premiere was still busy with the sequence. A failed generation keeps the tag; its report says so.
+  try {
+    await live.run("tagging the generated sequence", ({ proj, seq }) => P.setProps(proj, seq, {
+      "stylecut.role": "generated", "stylecut.planId": plan.planId,
+      "stylecut.referenceSequenceId": blueprint.referenceSequenceId,
+    }));
+  } catch (e) {
+    // A missing tag must not stop or fail the generation.
+    report.warnings.push(`The sequence could not be tagged as StyleCut output (${e.message}); it is complete otherwise.`);
+  }
+  const texts = plan.placements.filter((p) => p.text);
+  const kept = await keepTextLayers(live, texts);
+  await emptySequence(live, [...kept.values()]);
+  await setAspect(live, plan.aspectRatio, report);
+  progress(0.05, "Copied the reference");
+
+  const state = await loadItemMap(productionDir, await live.read("project id", ({ proj }) => proj.guid.toString()));
   // Camera (take) audio goes to one extra, muted track so it never mixes with the song.
-  const cameraAudioTrack = await seq.getAudioTrackCount();
+  const cameraAudioTrack = await live.read("track count", ({ seq }) => seq.getAudioTrackCount());
   const cameraAudioSlots = new Map(plan.placements
     .filter((p) => p.trackKind === "audio" && ["performance", "reused", "shared"].includes(p.role) && (p.assetId || p.reuseProjectItemId))
     .map((p) => [`${p.assetId || p.reuseProjectItemId}@${p.startSec.toFixed(3)}`, p.trackIndex]));
-  // Audio slots first: overwriting a take's audio also lays its video on the target video track, which must not
-  // replace a video slot (and its rebuilt effects) placed earlier. Video slots then overwrite that video.
+  // Audio slots first: a video slot placed later must not have its camera audio replace an audio slot.
   const media = plan.placements.filter((p) => !p.text)
     .sort((a, b) => (a.trackKind === "audio" ? 0 : 1) - (b.trackKind === "audio" ? 0 : 1));
-  const total = media.length;
-  for (let i = 0; i < total; i++) {
-    if (signal && signal.aborted) { report.warnings.push("Generation cancelled; sequence left partially built."); break; }
-    const pl = media[i];
-    const opts = { cameraAudioTrack, cameraAudioSlots };
-    try {
-      await retryStale(() => placeOne(proj, seq, pl, items, report, opts), report, pl.name || pl.slotId, signal);
-    } catch (e) {
-      report.fail(pl, e.message, e);
+  if (signal && signal.aborted) throw new Error("Generation cancelled.");
+  const placed = (await phase("Placing clips", () =>
+    placeMedia(live, media, state.map, { cameraAudioTrack, cameraAudioSlots }, report, plan.sequenceName, progress))) || [];
+  if (placed.length) await phase("Effects", () => rebuildEffects(live, placed, report, progress));
+  for (const j of placed) {
+    const pl = j.pl;
+    if (pl.speed != null && Math.abs(pl.speed - 1) > 1e-6) report.unsup(pl, "speed", `reference speed ${pl.speed} cannot be set through the API`);
+    for (const a of pl.uiAssist || []) {
+      report.uiAssist.push({ slotId: pl.slotId, name: pl.name, action: a.action, atSec: pl.startSec, endSec: pl.endSec,
+                             trackIndex: pl.trackIndex, subject: a.subject || null, sourceSize: a.sourceSize || null,
+                             status: "pending" });
     }
-    if (onProgress) onProgress((i + 1) / (total + 1));
+    report.placed += 1;
   }
-  await placeTextLayers(proj, seq, texts, kept, plan, report);
-  if ((await seq.getAudioTrackCount()) > cameraAudioTrack) {
-    const t = await seq.getAudioTrack(cameraAudioTrack);
-    await safe(() => t.setMute(true));
-    report.warnings.push("Camera audio from takes was placed on the last audio track (muted). Delete it if unwanted.");
-  }
-  await addTransitions(proj, seq, plan, report);
-  const seqId = seq.guid.toString();
+  await phase("Text layers", () => placeTextLayers(live, texts, kept, plan, report));
+  progress(0.8, "Text layers");
   try {
-    await retryStale(async () => P.setProps(proj, (await P.sequenceById(proj, seqId)) || seq, {
-      "stylecut.role": "generated", "stylecut.planId": plan.planId,
-      "stylecut.referenceSequenceId": blueprint.referenceSequenceId,
-    }), report, "tagging the generated sequence", signal);
-  } catch (e) {
-    // The edit itself is done; a missing tag must not turn a finished sequence into a failed generation.
-    report.warnings.push(`The sequence could not be tagged as StyleCut output (${e.message}); it is complete otherwise.`);
+    const added = await live.run("muting camera audio", async ({ seq }) => {
+      if ((await seq.getAudioTrackCount()) <= cameraAudioTrack) return false;
+      await soft(async () => (await seq.getAudioTrack(cameraAudioTrack)).setMute(true));
+      return true;
+    });
+    if (added) report.warnings.push("Camera audio from takes was placed on the last audio track (muted). Delete it if unwanted.");
+  } catch (e) { report.warnings.push(`The camera audio track could not be muted (${e.message}).`); }
+  await phase("Transitions", () => addTransitions(live, plan, report));
+  // Filed last: live (27.0), moving 260 new subclips into a bin kept Premiere busy for minutes (effects waited 2 min
+  // with filing first, under 1 s without), so the edit is finished before Premiere gets that work.
+  if (fileSubclips && placed.length) {
+    progress(0.95, "Filing subclips");
+    try {
+      await fileSubclipsAt(live, placed.map((j) => j.sub), plan.sequenceName);
+    } catch (e) {
+      report.warnings.push(`The subclips for this sequence stay next to their takes (moving them failed: ${e.message}).`);
+    }
   }
-  if (onProgress) onProgress(1);
+  progress(1, "Done");
   return { sequenceId: seqId, sequenceName: plan.sequenceName, ...report.toJSON() };
 }
 
-module.exports = { generate, placeRange, keyframeTime, toValue, Report };
+module.exports = { generate, placeRange, keyframeTime, toValue, Report, Live, itemCovering, trace, batchEdit,
+  _internal: { cloneReference, keepTextLayers, emptySequence, setAspect, placeMedia, rebuildEffects, placeTextLayers } };

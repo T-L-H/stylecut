@@ -55,8 +55,13 @@ async function audioTracks(seq) {
   return out;
 }
 
+// Live finding (27.0): right after a big transaction (effects appended to 26 clips) getTrackItems can return null
+// entries for items Premiere is still updating. That is the same transient "busy" state as a refused wrapper, so it is
+// reported the same way and callers that retry stale objects retry it.
 function clipItems(track) {
-  return track.getTrackItems(ppro.Constants.TrackItemType.CLIP, false) || [];
+  const items = track.getTrackItems(ppro.Constants.TrackItemType.CLIP, false) || [];
+  if (items.some((x) => x == null)) throw new Error("The script object is no longer valid. (Premiere returned an incomplete track item list)");
+  return items;
 }
 
 function transitionItems(track) {

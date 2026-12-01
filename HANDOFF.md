@@ -35,8 +35,11 @@ and unsigned builds of both apps (macOS). macOS minutes on a private repo count 
 - Bridge: build with `cd apple && xcodebuild -project StyleCut.xcodeproj -scheme StyleCutBridge -configuration Debug
   -derivedDataPath build -allowProvisioningUpdates build`; it is signed with the developer team, so Keychain approval and
   Accessibility/Screen Recording survive rebuilds. If its window ignores clicks, quit and relaunch it.
-- Premiere 27.0 sometimes refuses all scripting objects for a while ("The script object is no longer valid."); the
-  generator waits and retries. If it persists: save, restart Premiere, reload the plugin in UDT.
+- Premiere 27.0 refuses items it is busy with ("The script object is no longer valid.") and accepts the same wrapper
+  again later; it returns the same wrapper for an item on every lookup. The generator therefore works in phases of one
+  transaction each, cuts source ranges as subclips, walks the bins a fixed number of times, and retries only the busy
+  items (VALIDATION_RESULTS "Generation reliability"). Keep that shape when adding generator steps: read, then one
+  compound transaction; never one transaction per clip. Stress: 261 placements in 3.1 s.
 - Live validation state, findings and the resume list: `docs/VALIDATION_RESULTS.md` (top).
 
 ## Where things stand
