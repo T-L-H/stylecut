@@ -24,6 +24,7 @@ _Living document, updated at every milestone. Read this first when continuing on
 | Backend: snapshot matching/diff, Learning Session analysis, experiments | Done | pytest (incl. spec §9.7 scenario) |
 | Backend: techniques, Blueprint, Style Profile, mapping, generation plan | Done | pytest (end-to-end retiming + lip-sync) |
 | Backend: video analysis (scene cuts, black frames, decode errors, motion, subject via local face cascade/motion) + subject-aware reframing for other aspect ratios | Done | pytest (FFmpeg-generated clips); panel test generates a 16:9 version of a 9:16 reference |
+| Backend: clap calibration of real headphone delay (per output route, auto-applied by sync) | Done | pytest (synthetic claps with human jitter) |
 | Backend: job server (HTTP 127.0.0.1 + token, file-queue fallback) | Done | pytest |
 | Premiere panel: capability probe, snapshots, Learning Session recorder, import/bins/relink, generator, 15-section UI | Built | `node --test` against an in-memory fake of the 27.0 API + real backend. **Not yet run in real Premiere.** |
 | Swift package StyleCutKit (models, ProductionStore, ManifestMerge, wire protocol, TLS-PSK, ledger, pairing) + XCTests | Written | **Not compiled** (no Swift toolchain in the cloud container) → `cd apple/StyleCutKit && swift test` |
@@ -44,6 +45,12 @@ Source: `@adobe/premierepro@27.0.0` type declarations + Adobe UXP docs. Details:
 - Writes: overwrite/insert edits, in/out/start/end, append components by match name, set params and keyframes,
   add transitions by match name, markers, sequence clone, persistent Properties — all inside
   `lockedAccess` + `executeTransaction`.
+
+## Deliberately not built yet
+
+- Optional macOS screen capture during Learning Sessions (spec 9.8, supplementary): design in `docs/CAPABILITIES.md` §6.
+- Background transfer continuation on iOS (`BGProcessingTask`); transfers resume when the app is foregrounded.
+- Bridge UI to assign files from packages without a manifest (they are kept in `Unassigned/`).
 
 ## Open questions for live validation (most important first)
 
