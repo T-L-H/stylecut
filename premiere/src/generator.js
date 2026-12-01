@@ -47,9 +47,19 @@ async function cloneReference(proj, ref, name) {
   return seq;
 }
 
-async function emptySequence(proj, seq, keep = new Set()) {
+async function emptySequence(proj, seq, keepLocs = []) {
+  const keep = async (kind, idx, it) => {
+    if (kind !== "video") return false;
+    const st = (await it.getStartTime()).seconds;
+    return keepLocs.some((l) => l.trackIndex === idx && Math.abs(l.start - st) < EPS * 4);
+  };
   const all = [];
-  for (const t of [...(await P.videoTracks(seq)), ...(await P.audioTracks(seq))]) all.push(...P.clipItems(t).filter((it) => !keep.has(it)));
+  const vt = await P.videoTracks(seq), at = await P.audioTracks(seq);
+  for (const [kind, tracks] of [["video", vt], ["audio", at]]) {
+    for (let i = 0; i < tracks.length; i++) {
+      for (const it of P.clipItems(tracks[i])) if (!(await keep(kind, i, it))) all.push(it);
+    }
+  }
   P.removeItems(proj, seq, all, "StyleCut: clear clone");
 }
 
@@ -286,17 +296,25 @@ async function applyReframe(proj, item, pl, report) {
 const baseSlot = (id) => String(id).split("~")[0];
 
 async function keepTextLayers(seq, texts) {
-  const kept = new Map();  // base slotId -> track item in the clone
+  // base slotId -> location {trackIndex, start, dur} of the layer in the clone. Locations, not track-item
+  // wrappers: 27.0 invalidates wrappers after transactions ("The script object is no longer valid").
+  const kept = new Map();
   for (const pl of texts) {
     const base = baseSlot(pl.slotId);
     if (kept.has(base)) continue;
     const track = await seq.getVideoTrack(pl.trackIndex);
     for (const it of P.clipItems(track)) {
-      if (Math.abs((await it.getStartTime()).seconds - pl.refStartSec) < EPS * 4) { kept.set(base, it); break; }
+      const st = (await it.getStartTime()).seconds;
+      if (Math.abs(st - pl.refStartSec) < EPS * 4) {
+        kept.set(base, { trackIndex: pl.trackIndex, start: st, dur: (await it.getEndTime()).seconds - st });
+        break;
+      }
     }
   }
   return kept;
 }
+
+const locate = async (seq, loc) => itemCovering(await seq.getVideoTrack(loc.trackIndex), loc.start + loc.dur / 2);
 
 // The MOGRT text param to replace: the one whose words are the reference's (templates often have several text
 // fields, e.g. title, artist, time); else the first. Unreadable params are skipped.
@@ -330,48 +348,50 @@ async function verifyText(param, expected) {
 async function placeTextLayers(proj, seq, texts, kept, plan, report) {
   if (!texts.length) return;
   const far = Math.max(...plan.placements.map((p) => p.endSec), 0) + 3600;
-  // 1. park every kept layer far beyond the end so moves never collide
+  // 1. park every kept layer far beyond the end so moves never collide (createMoveAction is relative)
   let k = 0;
-  for (const it of kept.values()) {
-    const delta = far + 100 * k++ - (await it.getStartTime()).seconds;
-    P.transactWith(proj, "StyleCut: park text", () => [it.createMoveAction(P.secs(delta))]);
+  for (const loc of kept.values()) {
+    const it = await locate(seq, loc);
+    if (!it) continue;
+    const target = far + 100 * k++;
+    P.transactWith(proj, "StyleCut: park text", () => [it.createMoveAction(P.secs(target - loc.start))]);
+    loc.start = target;
   }
   // 2. repeated sections need copies: make them now, while everything is parked (no collisions)
   const pools = new Map();
-  for (const [base, it] of kept) pools.set(base, [it]);
+  for (const [base, loc] of kept) pools.set(base, [loc]);
   const need = {};
   for (const pl of texts) need[baseSlot(pl.slotId)] = (need[baseSlot(pl.slotId)] || 0) + 1;
   for (const [base, n] of Object.entries(need)) {
-    const original = kept.get(base);
-    if (!original) continue;
-    const track = await seq.getVideoTrack(await original.getTrackIndex());
+    const loc = kept.get(base);
+    if (!loc) continue;
     for (let c = 1; c < n; c++) {
-      const before = new Set(P.clipItems(track));
+      const original = await locate(seq, loc);
+      if (!original) break;
       P.transactWith(proj, "StyleCut: duplicate text", () => [ppro.SequenceEditor.getEditor(seq).createCloneTrackItemAction(original, P.secs(20 * c), 0, 0, true, false)]);
-      const copy = P.clipItems(track).find((x) => !before.has(x));
-      if (copy) pools.get(base).push(copy);
+      const copy = { trackIndex: loc.trackIndex, start: loc.start + 20 * c, dur: loc.dur };
+      if (await locate(seq, copy)) pools.get(base).push(copy);
     }
   }
-  // 3. place each text in time order and replace its words
+  // 3. place each text in time order and replace its words; every step looks the layer up again
   const placed = new Set();
   for (const pl of texts.sort((a, b) => a.startSec - b.startSec)) {
-    let item = (pools.get(baseSlot(pl.slotId)) || []).shift();
+    const loc = (pools.get(baseSlot(pl.slotId)) || []).shift();
+    let item = loc ? await locate(seq, loc) : null;
     if (!item) { report.fail(pl, "text layer not found in the cloned sequence"); continue; }
     try {
-      const trackIndex = await item.getTrackIndex();
-      const dur = (await item.getEndTime()).seconds - (await item.getStartTime()).seconds;
-      // createMoveAction takes an OFFSET, not a target time (live 27.0).
-      const delta = pl.startSec - (await item.getStartTime()).seconds;
-      P.transactWith(proj, "StyleCut: place text", () => [item.createMoveAction(P.secs(delta))]);
-      // Wrappers can be invalid after a transaction: look the moved layer up again.
-      item = (await itemCovering(await seq.getVideoTrack(trackIndex), pl.startSec + Math.min(dur, pl.endSec - pl.startSec) / 2)) || item;
-      if (Math.abs(dur - (pl.endSec - pl.startSec)) > EPS) {
-        P.transactWith(proj, "StyleCut: text duration", () => [item.createSetEndAction(P.secs(pl.endSec))]);
-        item = (await itemCovering(await seq.getVideoTrack(trackIndex), (pl.startSec + pl.endSec) / 2)) || item;
-        if (pl.endSec - pl.startSec < dur) report.warnings.push(`Text "${pl.text.text || pl.name || pl.slotId}" is shorter than in the reference; check its out-animation.`);
+      P.transactWith(proj, "StyleCut: place text", () => [item.createMoveAction(P.secs(pl.startSec - loc.start))]);
+      loc.start = pl.startSec;
+      const want = pl.endSec - pl.startSec;
+      if (Math.abs(loc.dur - want) > EPS) {
+        item = await locate(seq, loc);
+        if (item) P.transactWith(proj, "StyleCut: text duration", () => [item.createSetEndAction(P.secs(pl.endSec))]);
+        if (want < loc.dur) report.warnings.push(`Text "${pl.text.text || pl.name || pl.slotId}" is shorter than in the reference; check its out-animation.`);
+        loc.dur = want;
       }
       if (pl.text.text !== pl.text.original) {
-        const tp = await textParam(item, pl.text.original);
+        item = await locate(seq, loc);
+        const tp = item ? await textParam(item, pl.text.original) : null;
         if (!tp) throw new Error("no editable text parameter on this layer");
         tp.value.setText(pl.text.text);
         P.transactWith(proj, "StyleCut: replace text", () => [tp.param.createSetValueAction(tp.param.createKeyframe(tp.value))]);
@@ -381,7 +401,7 @@ async function placeTextLayers(proj, seq, texts, kept, plan, report) {
           report.unsup(pl, "text", "MOGRT text write not applied by Premiere (verified by reading back)");
         }
       }
-      placed.add(item);
+      placed.add(loc);
       report.placed += 1;
       report.texts = (report.texts || []).concat({ slotId: pl.slotId, text: pl.text.text, kind: pl.text.kind, atSec: pl.startSec });
     } catch (e) {
@@ -389,10 +409,13 @@ async function placeTextLayers(proj, seq, texts, kept, plan, report) {
     }
   }
   // 4. layers (or spare copies) with no place in this song are removed (reported in the plan)
-  const leftovers = [...pools.values()].flat().filter((it) => !placed.has(it));
-  if (leftovers.length) {
-    P.removeItems(proj, seq, leftovers, "StyleCut: remove unused text");
+  const leftovers = [];
+  for (const loc of [...pools.values()].flat()) {
+    if (placed.has(loc)) continue;
+    const it = await locate(seq, loc);
+    if (it) leftovers.push(it);
   }
+  if (leftovers.length) P.removeItems(proj, seq, leftovers, "StyleCut: remove unused text");
 }
 
 async function addTransitions(proj, seq, plan, report) {
@@ -426,7 +449,7 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal } =
   if (seq.guid.toString() === ref.guid.toString()) throw new Error("Refusing to edit the reference sequence.");
   const texts = plan.placements.filter((p) => p.text);
   const kept = await keepTextLayers(seq, texts);
-  await emptySequence(proj, seq, new Set(kept.values()));
+  await emptySequence(proj, seq, [...kept.values()]);
   await setAspect(proj, seq, plan.aspectRatio, report);
 
   const state = await loadItemMap(productionDir, proj.guid.toString());
