@@ -128,3 +128,16 @@ def test_object_mask_unattributable_warns():
     assert res["objectMaskEvents"][0]["clipRef"] is None
     assert res["objectMaskedClips"] == []
     assert any("could not tell which clip" in w for w in res["warnings"])
+
+
+def test_unnamed_internal_params_are_not_user_edits():
+    # live 27.0: effects carry params with displayName "" whose values change with every edit
+    def blur(amount, internal):
+        e = effect(2, "AE.Impact_Blur_FX", Amount=amount, x=internal)
+        e["params"][1]["displayName"] = ""
+        return e
+    mk = lambda amount, internal: [clip(0, 0, 4, 10, "/p/Songs/S1/Wide/t1.mov", components=[MOTION(), OPACITY(), blur(amount, internal)])]
+    a, b = sequence(SEQ, mk(20, 0), []), sequence(SEQ, mk(40, 261302), [])
+    snap.assign_refs(a)
+    ch = snap.diff_sequence(a, b)
+    assert [(c["type"], c.get("paramName")) for c in ch] == [("param_changed", "Amount")]

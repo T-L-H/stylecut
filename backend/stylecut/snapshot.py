@@ -266,6 +266,10 @@ def diff_components(p: dict, c: dict, conf: str, sid) -> list[dict]:
                 continue
             if prm.get("readable") is False or before.get("readable") is False:
                 continue
+            # Live finding (27.0): effects carry unnamed internal params (displayName "") whose values change
+            # with every edit (e.g. 107058 -> 261302); they are not user edits. (" " is a real checkbox.)
+            if prm.get("displayName") == "" and before.get("displayName") == "":
+                continue
             if not param_state_equal(before, prm):
                 kf = not values_equal(before.get("keyframes") or [], prm.get("keyframes") or [])
                 out.append(_change("keyframes_changed" if kf else "param_changed", c, before, prm, conf,
