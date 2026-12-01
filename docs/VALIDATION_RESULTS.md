@@ -29,7 +29,10 @@ one label correction no longer marks every section "yours" · Bridge pipe EOF lo
 
 **Resume here:** (1) Delete the leftover sequence "Demo Song B - StyleCut" (a half-built clone from the failed run, at
 the project root; its V2 graphic was removed during debugging). (2) Reload the plugin in UDT. (3) Replicate → Review
-Plans → Generate. (4) Compare "Song A Master" with `.backend/snapshot-songA.json`. (5) Section H, then G. The backend
+Plans → Generate. (4) Compare "Song A Master" with `.backend/snapshot-songA.json`. (5) Section H, then G. (6) **Then the real-iPhone pass (agreed with the user 2026-12-01):** the user sets the
+signing team in Xcode and records takes by hand (phone in hand, AirPods in: risk R1); Claude builds/installs from the
+command line, drives StyleCut Remote through **iPhone Mirroring** (setup, matrix, pairing, transfers) and runs
+B–H in Premiere on the real takes. Recording and AirPods playback cannot be done through mirroring. The backend
 was started 09:13 and lacks the snapshot-diff fix (994692f); restart it via Bridge → Backend → Stop/Start before the
 next Learning Session analysis.
 
