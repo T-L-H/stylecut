@@ -2,7 +2,10 @@
 :root { --bg:#1d1d1f; --panel:#262628; --line:#3a3a3d; --text:#e8e8ea; --muted:#9a9aa0; --accent:#4fa3ff;
         --ok:#4cc38a; --warn:#e6b450; --bad:#ef6b6b; --rec:#ff453a; }
 body { background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-       font-size: 12px; margin: 0; padding: 0; }
+       font-size: 12px; margin: 0; padding: 0;
+       /* Live finding: UXP panels do not scroll the body; the view is the scroll container. */
+       display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+#view { flex: 1; overflow-y: auto; min-height: 0; }
 header { display: flex; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--line); }
 .brand { font-weight: 700; font-size: 14px; margin-right: 10px; letter-spacing: .3px; }
 #status-line { flex: 1; overflow: hidden; white-space: nowrap; }
