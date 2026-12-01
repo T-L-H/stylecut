@@ -199,6 +199,13 @@ async function takeSnapshot(sequences, { sessionId = null, trigger = "manual", p
       const m = /^(video|audio)(\d+)\.transitions:/.exec(e);
       if (m) snap.completeness.unreadable.push(`${state.name}: transitions on ${m[1]} track ${Number(m[2]) + 1} (Premiere's API cannot list them; recreate by hand)`);
     }
+    // ...and when it does return transition items, match name, name and times are all unreadable.
+    for (const [kind, tracks] of [["video", state.videoTracks], ["audio", state.audioTracks]]) {
+      for (const t of tracks || []) {
+        const blind = (t.transitions || []).filter((x) => !x.matchName && x.startTicks === "0" && x.endTicks === "0");
+        if (blind.length) snap.completeness.unreadable.push(`${state.name}: ${blind.length} transition(s) on ${kind} track ${t.index + 1} without readable type or position (recreate by hand)`);
+      }
+    }
   }
   return snap;
 }
