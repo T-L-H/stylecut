@@ -23,19 +23,11 @@ one label correction no longer marks every section "yours" · Bridge pipe EOF lo
 
 **D (later in the session):** PASS after three panel fixes (see D below).
 
-**E (later):** PASS. **F (later):** plan PASS; Generate FAILED live, fix pushed but **not yet re-run** (see F).
+**E (later):** PASS. **F (later):** PASS on the 4th run, after five generator fixes (see F).
 
-**Not done yet:** re-run F after the fix, H, G; relink (B); 3-minute snapshot timing; move/trim events (D).
-
-**Resume here:** (1) Delete the leftover sequence "Demo Song B - StyleCut" (a half-built clone from the failed run, at
-the project root; its V2 graphic was removed during debugging). (2) Reload the plugin in UDT. (3) Replicate → Review
-Plans → Generate. (4) Compare "Song A Master" with `.backend/snapshot-songA.json`. (5) Section H, then G. (6) **Then the real-iPhone pass (agreed with the user 2026-12-01):** signing is set up
-(team 469VLNP4K9 in `apple/project.yml`, Remote only; one Apple Development certificate on this Mac). The user
-connects the phone (Developer Mode on) and records takes by hand (phone in hand, AirPods in: risk R1); Claude builds/installs from the
-command line, drives StyleCut Remote through **iPhone Mirroring** (setup, matrix, pairing, transfers) and runs
-B–H in Premiere on the real takes. Recording and AirPods playback cannot be done through mirroring. The backend
-was started 09:13 and lacks the snapshot-diff fix (994692f); restart it via Bridge → Backend → Stop/Start before the
-next Learning Session analysis.
+**Not done yet:** H, G, the real-iPhone pass; F's 16:9 and Undo checks; relink (B); 3-minute snapshot timing;
+move/trim events (D). The backend currently runs from a Claude background shell (not the Bridge) because the Bridge
+window sat on another Space; restart it from Bridge → Backend when convenient.
 
 Machine: MacBook Pro (Apple Silicon), macOS, Xcode 16.2. Premiere Pro **2027 (27.0.0)**, UXP 9.4.0, UXP Developer Tools 2.4.0.
 
@@ -208,7 +200,7 @@ Song A). Session `02317263-…` (14 snapshots, 18 events, 1 bookmark).
   not reproducible). Nothing from D's Directional Blur (that session belongs to C Test).
 - Sync: see above (−2.002 s ×4).
 
-## F. Generation — FAILED live, fixed in code, re-run pending
+## F. Generation — PASS (4th run) after five fixes
 
 - Backup: saved, then copied to `~/Documents/Adobe/Premiere Pro/27.0/Test Project (backup before StyleCut generate
   2026-12-01).prproj`.
@@ -225,8 +217,37 @@ Song A). Session `02317263-…` (14 snapshots, 18 events, 1 bookmark).
   it and executing `createRemoveItemsAction` inside the callback removes the items.
   → `ppro.removeItems()` does this, used for emptying the clone and removing unused text layers; the fake now
   invalidates the selection after the callback (old code fails the test).
-- Reference unchanged: not yet compared (do after the re-run). Nothing in StyleCut wrote to "Song A Master": the
-  failed run only cloned it.
+- **Re-runs (afternoon):** each run's half-built clone was deleted (`Project.deleteSequence`) before the next.
+  - Run 2: 13 of 23 placed. **Finding (fixed):** the in-point correction created `createSetInPointAction` outside
+    `lockedAccess` → "Requires locked access". Failed placements now record a stack location; the fake now requires
+    locked access for every `create…Action`.
+  - Run 2 snapshot: placed clips were **one frame early** (source 5.4 s → 5.367 s). `TickTime.createWithSeconds(5.4)`
+    lands a hair under frame 162 and Premiere floors it. **Fixed:** `P.secs()` builds whole ticks; verification
+    tolerance is half a frame of the sequence timebase (was ½ frame at 120 fps).
+  - Run 2 also put each take's camera audio **twice**: on A2 (the plan's own audio slots, audible) and on an extra
+    muted A4. **Fixed:** video placements send their audio to the plan's audio slot for the same take/time when there is
+    one; audio slots are placed before video slots (an audio slot also lays its video on V1 and must not replace a
+    video slot with rebuilt effects).
+  - The Type-tool graphic failed ("no media for slot"): unreadable text made it an ordinary clip. **Fixed:** a clip
+    with `AE.ADBE Text` / `AE.ADBE Graphic Group` but unreadable words is a text slot of kind `unreadable`; the plan
+    keeps it from the clone, retimed, words unchanged, flagged low confidence (backend change; backend restarted).
+  - Run 3: 22 of 23; the graphic ended at 3648.5 s and then failed with "Invalid parameter". **Finding (fixed):**
+    **`createMoveAction` moves by an offset**, not to a time (6 + 3637.1 park + 5.4 place = 3648.5). Park and place
+    now compute deltas; the fake moves relatively. Also, after an in-point correction the start had shifted by a frame
+    (setting the in point trims the head), leaving one-frame gaps; the start is now moved back by the drift.
+  - **Run 4: status `succeeded`, 23/23 placed.** Verified by snapshot against the plan: every clip's start/end/in
+    within half a frame, **no gaps**, V1 intro + 10 Song B takes alternating Wide/Close, **Gaussian Blur
+    (`AE.ADBE Gaussian Blur 2`) rebuilt on the Close 5.4–8.8 s clip** as in the reference, graphic on V2 at 5.4–9.67 s
+    (words unchanged; warning "shorter than in the reference"), Demo_Song_B.wav on A1 at 2 s, camera audio only on A2
+    (no extra track), lip-sync: source in = Song B time + 2 s pre-roll. Sequence 1080x1920; properties
+    `stylecut.role=generated`, `planId`, `referenceSequenceId`.
+- **Reference unchanged: PASS.** "Song A Master" snapshot after all runs equals the baseline taken right after
+  building it, except the selection and the new `readable`/`unreadableReason` flags written by today's snapshot code.
+- Clone + empty: no stray reference clips. Effects are normal, editable components.
+- Not yet checked: aspect 16:9 from 9:16; Undo step by step; transitions (none in this reference; and unreadable on
+  27.0, so they cannot be reproduced from a snapshot); negative audio index (not needed now: camera audio follows
+  the plan's audio slots).
+- Open: the generated sequence lands at the project root, not in `Generated Sequences` (Phase 18 #9).
 
 ## Apps: StyleCut Bridge
 
