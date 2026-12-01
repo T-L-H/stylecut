@@ -94,3 +94,16 @@ def test_decide_rules():
     assert d["appliedSource"] == "metadata" and d["confidence"] == "low" and d["needsReview"]
     d = sync.decide({**meta, "manualOffsetSec": -1.0}, bad)
     assert d["appliedSource"] == "manual" and d["appliedOffsetSec"] == -1.0
+
+
+def test_correcting_one_label_keeps_other_sources():
+    from stylecut.music import apply_corrections, refine_tempo
+    import numpy as np
+    a = {"sections": [{"startSec": 0, "endSec": 4, "label": "chorus", "labelSource": "estimate"},
+                      {"startSec": 4, "endSec": 8, "label": "verse", "labelSource": "estimate"}]}
+    secs = [dict(a["sections"][0], label="verse", labelSource="user"), a["sections"][1]]
+    out = apply_corrections(a, {"sections": secs})
+    assert [s["labelSource"] for s in out["sections"]] == ["user", "estimate"]
+    # tempo from a steady, frame-quantised beat grid at 120 bpm (one skipped beat)
+    beats = np.round(np.delete(np.arange(40) * 0.5 + 1.0, 17) / 0.0232) * 0.0232
+    assert abs(refine_tempo(117.45, beats) - 120) < 0.3

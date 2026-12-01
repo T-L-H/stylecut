@@ -257,7 +257,10 @@ def apply_corrections(analysis: dict, corrections: dict) -> dict:
     if "sections" in corrections:
         secs = []
         for s in corrections["sections"]:
-            secs.append({**s, "labelSource": "user" if s.get("label") else s.get("labelSource", "estimate")})
+            # keep the source the caller sent (the panel marks only the edited section "user"); a section without
+            # one counts as user-labelled when it has a label (live finding: one correction marked all as "yours")
+            src = s.get("labelSource") or ("user" if s.get("label") else "estimate")
+            secs.append({**s, "labelSource": src})
         a["sections"] = secs
     a["manualCorrections"] = {**analysis.get("manualCorrections", {}), **corrections}
     return a
