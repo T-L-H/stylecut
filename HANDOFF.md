@@ -34,6 +34,7 @@ and unsigned builds of both apps (macOS). macOS minutes on a private repo count 
 | Backend: techniques, Blueprint, Style Profile, mapping, generation plan | Done | pytest (end-to-end retiming + lip-sync) |
 | Backend: video analysis (scene cuts, black frames, decode errors, motion, subject via local face cascade/motion) + subject-aware reframing for other aspect ratios | Done | pytest (FFmpeg-generated clips); panel test generates a 16:9 version of a 9:16 reference |
 | Backend: clap calibration of real headphone delay (per output route, auto-applied by sync) | Done | pytest (synthetic claps with human jitter) |
+| Lyric text: LRC import, lyrics aligned to Premiere's on-device transcript, text-layer classification (lyric line / words / title / fixed), per-song replacement keeping all styling | Done (backend + panel) | pytest + panel test vs fake; **live**: VALIDATION §H |
 | Backend: job server (HTTP 127.0.0.1 + token, file-queue fallback) | Done | pytest |
 | Premiere panel: capability probe, snapshots, Learning Session recorder, import/bins/relink, generator, 15-section UI | Built | `node --test` against an in-memory fake of the 27.0 API + real backend. **Not yet run in real Premiere.** |
 | Swift package StyleCutKit (models, ProductionStore, ManifestMerge, wire protocol, TLS-PSK, ledger, pairing) + XCTests | Written | ✅ Compiles + XCTests pass on macOS in GitHub Actions (`.github/workflows/ci.yml`) |

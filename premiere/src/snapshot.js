@@ -29,6 +29,12 @@ async function readParam(param, index, errors, label) {
 // Values arrive as {value: x}, PointF-like [x, y], Color objects or strings. Keep plain JSON.
 function normalizeValue(v) {
   if (v == null) return null;
+  // MOGRT / Essential Graphics text (MogrtText): keep the words and whether styling is uniform
+  if (typeof v === "object" && typeof v.getText === "function") {
+    let uniform = true;
+    try { uniform = v.isUniformStyling(); } catch (e) { /* older builds */ }
+    return { __text: v.getText(), uniform };
+  }
   if (typeof v === "object" && "value" in v && Object.keys(v).length <= 2) return normalizeValue(v.value);
   if (Array.isArray(v)) return v.map(normalizeValue);
   if (typeof v === "object" && "red" in v && "green" in v) return { r: v.red, g: v.green, b: v.blue, a: v.alpha };

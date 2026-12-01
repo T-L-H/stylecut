@@ -97,3 +97,16 @@ JSON.stringify(await takeSnapshot([s]), null, 1)
       the Blueprint marks the right clip (`objectMask` on the slot).
 - [ ] Esc stops the assist; with the reference sequence active the request is refused.
 - [ ] Speed: Cmd-R opens Speed/Duration and the typed value is applied (verify with `getSpeed()`).
+
+## H. Lyric text
+
+- [ ] Make a text layer with the Type tool / Essential Graphics. Does its snapshot show a param value
+      `{"__text": ..., "uniform": true}`? (If not, note the component/param and adapt `normalizeValue`.)
+- [ ] Music → Lyrics → "Time from Premiere transcript" on a real song: save the raw export
+      (`Transcript.exportToJSON`) to `docs/samples/` — the parser in `backend/stylecut/lyrics.py` guesses its shape.
+- [ ] How many lyric lines come back `low` confidence on a sung track? Fix a few by editing the lyrics or
+      importing an `.lrc`; consider a per-line nudge UI if needed.
+- [ ] Generate: lyric layers show the target song's line at its sung time, title layers show the new title,
+      fonts/animations/effects are identical, the reference text is unchanged.
+- [ ] A layer with mixed styling (one word coloured): confirm the warning and what `setText` does.
+- [ ] Repeated chorus with "Fill extra sections": duplicated text layers land correctly without overwriting.

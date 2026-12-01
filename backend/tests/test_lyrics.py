@@ -55,3 +55,24 @@ def test_classify_and_replace():
     assert st["kind"] == "static" and lyrics.replacement(st, 0, tgt, "x")["text"] == "@myartistname"
     none = lyrics.replacement(line, 1.0, tgt, "Rain Song")
     assert none["confidence"] == "manual_review"
+
+
+def test_misheard_first_word_after_instrumental_gap():
+    words = [{"text": w, "start": t, "end": None} for w, t in
+             [("other", 0.2), ("verse", 0.7), ("dansing", 9.7), ("in", 10.2), ("the", 10.5), ("pouring", 10.9), ("rain", 11.6)]]
+    d = lyrics.align("Other verse\nDancing in the pouring rain", words, duration=20)
+    assert d["lines"][1]["start"] == 9.7          # misheard word takes the transcript word's time
+    words2 = [w for w in words if w["text"] != "dansing"]   # transcript missed the word completely
+    d2 = lyrics.align("Other verse\nDancing in the pouring rain", words2, duration=20)
+    assert abs(d2["lines"][1]["start"] - 9.9) < 1e-6   # tight before "in", not halfway across the gap
+
+
+def test_time_units_detected_against_song_duration():
+    words = [{"text": "a", "start": 9700, "duration": 300}, {"text": "b", "start": 15000, "duration": 300}]
+    js = json.dumps({"words": words})
+    assert [w["start"] for w in lyrics.parse_transcript_json(js, duration=22.4)] == [9.7, 15.0]      # ms
+    js_s = json.dumps({"words": [{"text": "a", "start": 9.7, "duration": 0.3}]})
+    assert lyrics.parse_transcript_json(js_s, duration=22.4)[0]["start"] == 9.7                      # seconds
+    js_t = json.dumps({"words": [{"text": "a", "start": 9.7 * 254016000000}]})
+    assert abs(lyrics.parse_transcript_json(js_t, duration=22.4)[0]["start"] - 9.7) < 1e-9          # ticks
+    assert [w["start"] for w in lyrics.parse_transcript_json(js)] == [9.7, 15.0]                     # no duration: word length

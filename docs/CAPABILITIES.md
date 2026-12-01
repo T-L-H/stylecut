@@ -44,6 +44,8 @@ confirmed in a running Premiere (checklist: [VALIDATION.md](VALIDATION.md)).
 | Third-party effects | Same component APIs | 2 | Present + match name readable; private parameters may be unreadable |
 | Transitions: add/remove | `TransitionFactory.createVideoTransition(matchName)`, `VideoClipTrackItem.createAddVideoTransitionAction(t, AddTransitionOptions)`, `createRemoveVideoTransitionAction` | 1 (video) | No audio-transition API |
 | Transitions: read | `track.getTrackItems(TrackItemType.TRANSITION, …)` → `getMatchName/getStartTime/getEndTime` | 2 | Settings (alignment, custom params) not readable — **Live**: confirm match names come back |
+| Text layers (Essential Graphics / MOGRT) | `ComponentParam.getStartValue()` → `MogrtText.getText()/setText()/isUniformStyling()`, set via `createSetValueAction(param.createKeyframe(mogrtText))` | 2 | `setText` collapses mixed styling to one run (StyleCut warns). **Live**: confirm Essential Graphics text exposes a MogrtText param |
+| Song transcription (lyrics timing) | `Transcript.transcribeClipProjectItem(clip, {language})`, `hasTranscript`, `exportToJSON` | 2 | On-device speech-to-text; singing is less accurate than speech. **Live**: export JSON schema (parser is tolerant) |
 | Markers | `Markers.getMarkers(seq)` → `getMarkers()`, `createAddMarkerAction`, `Marker.getName/getStart/getDuration/getComments/getColorIndex` | 1 | |
 | Player position / selection | `getPlayerPosition()`, `getSelection()` → `getTrackItems()` | 1 | Used for bookmarks |
 | Scene edit detection | `SequenceUtils.performSceneEditDetectionOnSelection` | 1 | Not used yet |

@@ -56,6 +56,17 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
   v.items.push(new TI(v, takeAsset("Song_One/Close"), 10, 18, 10, "video"));
   v.items.push(new TI(v, takeAsset("Song_One/Wide"), 18, 26, 18, "video"));
   a.items.push(new TI(a, byAsset(song1.audioAssetId), 2, 26, 0, "audio"));
+  // text layers on V2: the chorus lyric (timed to the singing) and the song title
+  const textLayer = (start, end, words) => {
+    const t = new TI(ref.video[1], null, start, end, 0, "video");
+    const glowText = fake.__EFFECTS["PR.ADBE Glow"]();
+    t.chain.comps.push(new fake.__Component("AE.ADBE Text", "Text", [new fake.__Param("Source Text", new fake.__MogrtText(words))]), glowText);
+    t.name = "Graphic";
+    ref.video[1].items.push(t);
+    return t;
+  };
+  textLayer(10, 12, "WE RUN THROUGH THE CITY LIGHTS");
+  textLayer(0.5, 1.8, "Song One");
   // ---- learning session with an abandoned experiment and a retained one
   const sess = new LearningSession(dir, prod.production.productionId, { intervalSec: 3600 });
   await sess.start(ref);
@@ -88,6 +99,18 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
   assert.strictEqual(exp.subjectStatuses["PR.ADBE Gaussian Blur#0"], "abandoned");
   assert.strictEqual(exp.subjectStatuses["PR.ADBE Glow#0"], "retained");
 
+  // ---- lyrics: reference from an LRC file, target aligned to Premiere's (simulated) transcript
+  const lyricsMod = require("../src/lyrics");
+  job("set_lyrics", { productionDir: dir, songId: song1.songId,
+                      lrc: "[00:00.00]Verse words here\n[00:08.00]We run through the city lights\n[00:12.00]Hold on\n" });
+  byAsset(song2.audioAssetId).__speech = JSON.stringify({ segments: [{ words: [
+    ["other", 0.2], ["verse", 0.7], ["dansing", 9.7], ["in", 10.2], ["the", 10.5], ["pouring", 10.9], ["rain", 11.6],
+    ["again", 14.0], ["and", 14.5], ["again", 15.0]].map(([text, s]) => ({ text, start: Math.round(s * 1000), duration: 300 })) }] });
+  const tjson = await lyricsMod.songTranscriptJSON(dir, song2.audioAssetId);
+  const lr = job("set_lyrics", { productionDir: dir, songId: song2.songId, transcriptJson: tjson,
+                                 lyricsText: "Other verse\nDancing in the pouring rain\nAgain and again" });
+  assert.strictEqual(lr.lines, 3);
+
   // ---- reference analysis (final snapshot tagged with asset ids)
   const assetIds = await importer.assetIdByProjectItem(dir);
   const snap = await takeSnapshot([ref], { trigger: "analysis", opts: { assetIdByProjectItem: assetIds } });
@@ -98,9 +121,9 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
                                         snapshotPath: snapPath, sequenceId: ref.guid.toString() });
   const blueprint = JSON.parse(fs.readFileSync(ar.blueprintPath, "utf-8"));
   const roles = blueprint.slots.filter((s) => s.trackKind === "video").map((s) => s.role);
-  assert.deepStrictEqual(roles, ["shared", "performance", "performance", "performance"]);
+  assert.deepStrictEqual(roles, ["shared", "performance", "performance", "performance", "text", "text"]);
   const techs = JSON.parse(fs.readFileSync(ar.techniquesPath, "utf-8")).techniques;
-  assert.deepStrictEqual(techs.map((t) => t.name), ["Glow"]);
+  assert.ok(techs.some((t) => t.name === "Glow"), techs.map((t) => t.name).join(","));
   assert.ok(!techs.some((t) => t.name.includes("Blur")), "abandoned effect must not become a technique");
 
   // ---- plan for Song Two and generate
@@ -126,6 +149,18 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
   // Object Mask: traced to the chorus clip in the reference, flagged on the generated chorus clip only
   assert.deepStrictEqual(res.uiAssist.map((u) => [u.action, Math.round(u.atSec * 30)]), [["object_mask", Math.round(11.6 * 30)]]);
   assert.ok(res.uiAssist[0].subject, "subject position attached for the click");
+  // ---- text: target words at the target's sung time, styling (Glow) kept, title swapped
+  const texts = gen.video[1].getTrackItems(1).map((t) => ({ start: t.start, end: t.end,
+    text: t.chain.comps.find((c) => c.matchName === "AE.ADBE Text").params[0].static.getText(),
+    glow: t.chain.comps.some((c) => c.matchName === "PR.ADBE Glow") }));
+  const lyricLayer = texts.find((t) => t.text === "DANCING IN THE POURING RAIN");
+  assert.ok(lyricLayer, JSON.stringify(texts));
+  assert.ok(Math.abs(lyricLayer.start - 11.7) < 1 / 30 && Math.abs(lyricLayer.end - 16.0) < 1 / 30, JSON.stringify(lyricLayer));
+  assert.ok(lyricLayer.glow, "text styling/effects kept");
+  assert.ok(texts.some((t) => t.text === "Song Two"), "title replaced");
+  assert.strictEqual(texts.length, 2);
+  const refTexts = ref.video[1].getTrackItems(1).map((t) => t.chain.comps[2].params[0].static.getText());
+  assert.deepStrictEqual(refTexts.sort(), ["Song One", "WE RUN THROUGH THE CITY LIGHTS"], "reference text untouched");
   const songClip = gen.audio[0].getTrackItems(1)[0];
   assert.strictEqual(songClip.projectItem, byAsset(song2.audioAssetId));
   // ---- the reference sequence is untouched

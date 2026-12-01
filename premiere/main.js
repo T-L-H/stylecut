@@ -8,6 +8,7 @@ const { takeSnapshot } = require("./src/snapshot");
 const { generate } = require("./src/generator");
 const { probe } = require("./src/capabilities");
 const { runUIAssist } = require("./src/uiassist");
+const lyricsMod = require("./src/lyrics");
 const { uuid } = require("./src/util");
 
 const S = {
@@ -76,6 +77,11 @@ async function loadProduction(dir) {
   for (const s of S.prod.songs) {
     const p = meta("MusicAnalysis", `${s.songId}.json`);
     if (await storage.exists(p)) S.music[s.songId] = await storage.readJson(p);
+  }
+  S.lyrics = {};
+  for (const s of S.prod.songs) {
+    const lp = meta("Lyrics", `${s.songId}.json`);
+    if (await storage.exists(lp)) S.lyrics[s.songId] = await storage.readJson(lp);
   }
   const tp = meta("Techniques.json");
   S.techniques = (await storage.exists(tp)) ? (await storage.readJson(tp)).techniques : [];
@@ -272,9 +278,23 @@ views.music = () => {
         <td><select data-section="${s.songId}:${i}">${["", "intro", "verse", "pre-chorus", "chorus", "bridge", "outro", "breakdown"].map((l) =>
           `<option value="${l}" ${x.label === l ? "selected" : ""}>${l || "—"}</option>`).join("")}</select></td>
         <td class="src">${x.labelSource === "user" ? "yours" : "estimate"}</td></tr>`).join("")}</table>
-        <div class="src">Downbeats: ${pill(a.downbeatConfidence)} · all values are estimates until you correct them</div>` : ""}</div>`;
+        <div class="src">Downbeats: ${pill(a.downbeatConfidence)} · all values are estimates until you correct them</div>` : ""}
+      ${lyricsCard(s)}</div>`;
   }).join("");
 };
+
+// Lyrics per song: needed when the reference has text that follows the lyrics.
+function lyricsCard(s) {
+  const doc = S.lyrics && S.lyrics[s.songId];
+  const text = doc ? doc.lines.map((l) => l.text).join("\n") : "";
+  return `<h3>Lyrics</h3>
+    <textarea data-lyrics="${s.songId}" rows="4" style="width:100%" placeholder="Paste the lyrics, one line per line">${esc(text)}</textarea>
+    <div class="row"><button data-action="lyrics-transcript" data-id="${s.songId}">Time from Premiere transcript</button>
+      <button data-action="lyrics-lrc" data-id="${s.songId}">Import .lrc…</button></div>
+    ${doc ? `<table>${doc.lines.slice(0, 60).map((l) => `<tr><td class="muted">${fmt(l.start)}</td><td>${esc(l.text)}</td>
+      <td>${pill(l.confidence)}</td></tr>`).join("")}</table>
+      <div class="src">${esc(doc.source)} · ${doc.lines.length} lines${doc.matchedShare != null ? ` · ${Math.round(doc.matchedShare * 100)}% of words matched the transcript` : ""}</div>` : ""}`;
+}
 
 views.generate = () => {
   if (!S.blueprint) return `<div class="empty">Analyze a reference sequence first.</div>`;
@@ -292,6 +312,8 @@ views.generate = () => {
     ${S.plans.map((p) => p.plan ? `<div class="card"><div class="row"><b class="grow">${esc(songName(p.songId))}</b>${pill(p.plan.confidence)}</div>
       <div class="muted">${p.plan.placements.length} clips · mapping ${esc(JSON.stringify(p.plan.mapping.summary))}</div>
       ${p.plan.warnings.map((w) => `<div class="warn">${esc(w)}</div>`).join("")}
+      ${p.plan.placements.filter((x) => x.text && x.text.text !== x.text.original).map((x) =>
+        `<div class="src">Text ${fmt(x.startSec)}: "${esc(x.text.original)}" → "${esc(x.text.text)}" (${esc(x.text.kind.replace("_", " "))})</div>`).join("")}
       ${p.result ? `<div class="${p.result.status === "succeeded" ? "ok" : "warn"}">Generated: ${esc(p.result.sequenceName)} (${esc(p.result.status)}),
         ${p.result.placed} placed, ${p.result.failed.length} failed, ${p.result.unsupported.length} unsupported</div>
         ${p.result.failed.map((f) => `<div class="bad">${esc(f.name || f.slotId)}: ${esc(f.error)}</div>`).join("")}
@@ -440,6 +462,23 @@ const actions = {
     const r = await (await backend()).run("analyze_video", { productionDir: S.dir }, prog);
     const issues = Object.values(r.summary).filter((x) => x.decodeErrors || x.blackSpans).length;
     toast(`Analyzed ${r.analyzed} clip(s); ${issues} with black frames or decode errors; ${r.errors.length} failed.`, r.errors.length > 0);
+  }),
+  "lyrics-transcript": (el) => task("Lyrics", async () => {
+    const song = S.prod.songs.find((x) => x.songId === el.dataset.id);
+    if (!song.audioAssetId) throw new Error("This song has no audio file.");
+    const json = await lyricsMod.songTranscriptJSON(S.dir, song.audioAssetId);
+    const lyricsText = document.querySelector(`[data-lyrics="${song.songId}"]`).value.trim();
+    const r = await (await backend()).run("set_lyrics", { productionDir: S.dir, songId: song.songId, transcriptJson: json,
+                                                         lyricsText: lyricsText || undefined });
+    S.lyrics[song.songId] = await storage.readJson(r.path);
+    toast(`${r.lines} lyric lines timed${r.lowConfidenceLines ? `, ${r.lowConfidenceLines} low confidence (check them)` : ""}.`);
+  }),
+  "lyrics-lrc": (el) => task("Lyrics", async () => {
+    const lrc = await lyricsMod.pickLrc();
+    if (!lrc) return;
+    const r = await (await backend()).run("set_lyrics", { productionDir: S.dir, songId: el.dataset.id, lrc });
+    S.lyrics[el.dataset.id] = await storage.readJson(r.path);
+    toast(`${r.lines} lyric lines imported.`);
   }),
   "music-one": (el) => task("Music", async (prog) => {
     const r = await (await backend()).run("analyze_music", { productionDir: S.dir, songId: el.dataset.id, force: true }, prog);

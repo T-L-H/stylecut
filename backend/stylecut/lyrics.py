@@ -66,7 +66,7 @@ def parse_lrc(text: str, duration: float | None = None) -> dict:
     return _doc(lines, "lrc")
 
 
-def parse_transcript_json(text: str) -> list[dict]:
+def parse_transcript_json(text: str, duration: float | None = None) -> list[dict]:
     """Collect timed words from Premiere's transcript JSON. The exact schema is not documented in the
     API types, so this accepts any nesting of objects that carry a word/text plus start (+end|duration),
     in seconds or ticks/milliseconds (heuristically detected). Validate on a real export."""
@@ -92,18 +92,28 @@ def parse_transcript_json(text: str) -> list[dict]:
     walk(data)
     if not found:
         return []
-    mx = max(w["start"] for w in found)
-    scale = 1.0
-    if mx > 254016000000 / 10:        # Premiere ticks
-        scale = 1 / 254016000000
-    elif mx > 20000:                  # milliseconds
-        scale = 1 / 1000
+    found_scale = _time_scale(found, duration)
     for w in found:
-        w["start"] *= scale
+        w["start"] = round(w["start"] * found_scale, 6)
         if w["end"] is not None:
-            w["end"] *= scale
+            w["end"] = round(w["end"] * found_scale, 6)
     found.sort(key=lambda w: w["start"])
     return found
+
+
+def _time_scale(words: list[dict], duration: float | None) -> float:
+    """Seconds, milliseconds or Premiere ticks? With the song duration: the largest unit whose values fit
+    the song. Without it: typical sung-word length (~0.1-2 s) decides."""
+    mx = max(w["start"] for w in words)
+    if duration:
+        for scale in (1.0, 1 / 1000, 1 / 254016000000):
+            if mx * scale <= duration * 1.2:
+                return scale
+    if mx > 254016000000 / 10:
+        return 1 / 254016000000
+    lens = sorted((w["end"] - w["start"]) for w in words if w["end"] is not None and w["end"] > w["start"])
+    typical = lens[len(lens) // 2] if lens else None
+    return 1 / 1000 if (typical and typical > 20) or mx > 20000 else 1.0
 
 
 def align(lyrics_text: str, words: list[dict], duration: float | None = None) -> dict:
@@ -120,11 +130,19 @@ def align(lyrics_text: str, words: list[dict], duration: float | None = None) ->
     tw = [norm_word(w["text"]) for w in words]
     sm = difflib.SequenceMatcher(a=[norm_word(t) for t in lyric_tokens], b=tw, autojunk=False)
     times: list[float | None] = [None] * len(lyric_tokens)
-    for a, b, n in sm.get_matching_blocks():
-        for k in range(n):
-            times[a + k] = words[b + k]["start"]
-    matched = [t is not None for t in times]
-    times = _interpolate(times, duration or (words[-1]["start"] + 2 if words else 0))
+    matched = [False] * len(lyric_tokens)
+    for op, a1, a2, b1, b2 in sm.get_opcodes():
+        if op == "equal":
+            for k in range(a2 - a1):
+                times[a1 + k] = words[b1 + k]["start"]
+                matched[a1 + k] = True
+        elif op == "replace":
+            # misheard words: same position in both sequences -> take the transcript word's time
+            for k in range(a2 - a1):
+                j = b1 + min(b2 - b1 - 1, int(k * (b2 - b1) / (a2 - a1)))
+                times[a1 + k] = words[j]["start"]
+        # "delete": lyric words the transcript missed entirely -> filled below, close to neighbours
+    times = _fill_missing(times, duration or (words[-1]["start"] + 2 if words else 0))
     lines = []
     for i, text in enumerate(lines_text):
         idx = [k for k, o in enumerate(owner) if o == i]
@@ -156,6 +174,35 @@ def from_transcript_only(words: list[dict], duration: float | None = None, gap: 
             "confidence": "low", "source": "transcript"} for l in lines]
     _close_ends(out, duration)
     return _doc(out, "transcript")
+
+
+def _fill_missing(times: list[float | None], end: float, step: float = 0.3) -> list[float]:
+    """Unknown word times: interpolate inside short gaps; next to a long gap (instrumental), sit
+    `step` seconds per word against the nearest known word instead of drifting into the gap."""
+    out = list(times)
+    n = len(out)
+    i = 0
+    while i < n:
+        if out[i] is not None:
+            i += 1
+            continue
+        j = i
+        while j < n and out[j] is None:
+            j += 1
+        prev = out[i - 1] if i > 0 else None
+        nxt = out[j] if j < n else None
+        count = j - i
+        for k in range(count):
+            if prev is not None and nxt is not None and nxt - prev <= step * (count + 1) * 2:
+                out[i + k] = prev + (nxt - prev) * (k + 1) / (count + 1)
+            elif nxt is not None:
+                out[i + k] = max(prev if prev is not None else 0.0, nxt - step * (count - k))
+            elif prev is not None:
+                out[i + k] = min(end, prev + step * (k + 1))
+            else:
+                out[i + k] = end * (i + k) / max(1, n)
+        i = j
+    return out
 
 
 def _interpolate(times: list[float | None], end: float) -> list[float]:

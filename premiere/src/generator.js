@@ -28,7 +28,7 @@ class Report {
   unsup(slot, what, why) { this.unsupported.push({ slotId: slot.slotId, property: what, reason: why }); }
   toJSON() {
     return { placed: this.placed, failed: this.failed, unsupported: this.unsupported, warnings: this.warnings,
-             uiAssist: this.uiAssist,
+             uiAssist: this.uiAssist, texts: this.texts || [],
              status: this.failed.length === 0 ? (this.unsupported.length ? "partial" : "succeeded") : this.placed ? "partial" : "failed" };
   }
 }
@@ -44,10 +44,10 @@ async function cloneReference(proj, ref, name) {
   return seq;
 }
 
-async function emptySequence(proj, seq) {
+async function emptySequence(proj, seq, keep = new Set()) {
   const editor = ppro.SequenceEditor.getEditor(seq);
   const all = [];
-  for (const t of [...(await P.videoTracks(seq)), ...(await P.audioTracks(seq))]) all.push(...P.clipItems(t));
+  for (const t of [...(await P.videoTracks(seq)), ...(await P.audioTracks(seq))]) all.push(...P.clipItems(t).filter((it) => !keep.has(it)));
   if (!all.length) return;
   let selection = null;
   ppro.TrackItemSelection.createEmptySelection((s) => { selection = s; });
@@ -233,6 +233,98 @@ async function applyReframe(proj, item, pl, report) {
   }
 }
 
+// ---------------------------------------------------------------- text layers
+// Text layers are NOT rebuilt: the clone of the reference already contains them with every font,
+// animation and effect. They are kept, moved to their new time, and get their words replaced.
+
+const baseSlot = (id) => String(id).split("~")[0];
+
+async function keepTextLayers(seq, texts) {
+  const kept = new Map();  // base slotId -> track item in the clone
+  for (const pl of texts) {
+    const base = baseSlot(pl.slotId);
+    if (kept.has(base)) continue;
+    const track = await seq.getVideoTrack(pl.trackIndex);
+    for (const it of P.clipItems(track)) {
+      if (Math.abs((await it.getStartTime()).seconds - pl.refStartSec) < EPS * 4) { kept.set(base, it); break; }
+    }
+  }
+  return kept;
+}
+
+async function textParam(item) {
+  const chain = await item.getComponentChain();
+  for (let i = 0; i < chain.getComponentCount(); i++) {
+    const c = chain.getComponentAtIndex(i);
+    for (let k = 0; k < c.getParamCount(); k++) {
+      const p = c.getParam(k);
+      const v = await safe(() => p.getStartValue(), null);
+      if (v && typeof v.getText === "function") return { param: p, value: v };
+    }
+  }
+  return null;
+}
+
+async function placeTextLayers(proj, seq, texts, kept, plan, report) {
+  if (!texts.length) return;
+  const editor = ppro.SequenceEditor.getEditor(seq);
+  const far = Math.max(...plan.placements.map((p) => p.endSec), 0) + 3600;
+  // 1. park every kept layer far beyond the end so moves never collide
+  let k = 0;
+  for (const it of kept.values()) {
+    P.transactWith(proj, "StyleCut: park text", () => [it.createMoveAction(P.secs(far + 100 * k++))]);
+  }
+  // 2. repeated sections need copies: make them now, while everything is parked (no collisions)
+  const pools = new Map();
+  for (const [base, it] of kept) pools.set(base, [it]);
+  const need = {};
+  for (const pl of texts) need[baseSlot(pl.slotId)] = (need[baseSlot(pl.slotId)] || 0) + 1;
+  for (const [base, n] of Object.entries(need)) {
+    const original = kept.get(base);
+    if (!original) continue;
+    const track = await seq.getVideoTrack(await original.getTrackIndex());
+    for (let c = 1; c < n; c++) {
+      const before = new Set(P.clipItems(track));
+      P.transactWith(proj, "StyleCut: duplicate text", () => [editor.createCloneTrackItemAction(original, P.secs(20 * c), 0, 0, true, false)]);
+      const copy = P.clipItems(track).find((x) => !before.has(x));
+      if (copy) pools.get(base).push(copy);
+    }
+  }
+  // 3. place each text in time order and replace its words
+  const placed = new Set();
+  for (const pl of texts.sort((a, b) => a.startSec - b.startSec)) {
+    const item = (pools.get(baseSlot(pl.slotId)) || []).shift();
+    if (!item) { report.fail(pl, "text layer not found in the cloned sequence"); continue; }
+    try {
+      const dur = (await item.getEndTime()).seconds - (await item.getStartTime()).seconds;
+      P.transactWith(proj, "StyleCut: place text", () => [item.createMoveAction(P.secs(pl.startSec))]);
+      if (Math.abs(dur - (pl.endSec - pl.startSec)) > EPS) {
+        P.transactWith(proj, "StyleCut: text duration", () => [item.createSetEndAction(P.secs(pl.endSec))]);
+        if (pl.endSec - pl.startSec < dur) report.warnings.push(`Text "${pl.text.text}" is shorter than in the reference; check its out-animation.`);
+      }
+      if (pl.text.text !== pl.text.original) {
+        const tp = await textParam(item);
+        if (!tp) throw new Error("no editable text parameter on this layer");
+        tp.value.setText(pl.text.text);
+        P.transactWith(proj, "StyleCut: replace text", () => [tp.param.createSetValueAction(tp.param.createKeyframe(tp.value), true)]);
+      }
+      placed.add(item);
+      report.placed += 1;
+      report.texts = (report.texts || []).concat({ slotId: pl.slotId, text: pl.text.text, kind: pl.text.kind, atSec: pl.startSec });
+    } catch (e) {
+      report.fail(pl, e.message);
+    }
+  }
+  // 4. layers (or spare copies) with no place in this song are removed (reported in the plan)
+  const leftovers = [...pools.values()].flat().filter((it) => !placed.has(it));
+  if (leftovers.length) {
+    let selection = null;
+    ppro.TrackItemSelection.createEmptySelection((s) => { selection = s; });
+    for (const it of leftovers) selection.addItem(it, true);
+    P.transactWith(proj, "StyleCut: remove unused text", () => [editor.createRemoveItemsAction(selection, false, ppro.Constants.MediaType.ANY)]);
+  }
+}
+
 async function addTransitions(proj, seq, plan, report) {
   for (const t of plan.transitions || []) {
     if (t.trackKind !== "video") { report.unsup({ slotId: "transition" }, "audio transition", "no audio transition API"); continue; }
@@ -262,7 +354,9 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal } =
   const report = new Report(plan);
   const seq = await cloneReference(proj, ref, plan.sequenceName);
   if (seq.guid.toString() === ref.guid.toString()) throw new Error("Refusing to edit the reference sequence.");
-  await emptySequence(proj, seq);
+  const texts = plan.placements.filter((p) => p.text);
+  const kept = await keepTextLayers(seq, texts);
+  await emptySequence(proj, seq, new Set(kept.values()));
   await setAspect(proj, seq, plan.aspectRatio, report);
 
   const state = await loadItemMap(productionDir, proj.guid.toString());
@@ -270,10 +364,11 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal } =
   const items = { byAsset: state.map, byId: new Map(all.map((e) => [e.item.getId(), e.item])) };
   // Camera (take) audio goes to one extra, muted track so it never mixes with the song.
   const cameraAudioTrack = await seq.getAudioTrackCount();
-  const total = plan.placements.length;
+  const media = plan.placements.filter((p) => !p.text);
+  const total = media.length;
   for (let i = 0; i < total; i++) {
     if (signal && signal.aborted) { report.warnings.push("Generation cancelled; sequence left partially built."); break; }
-    const pl = plan.placements[i];
+    const pl = media[i];
     try {
       await placeOne(proj, seq, pl, items, report, { cameraAudioTrack });
     } catch (e) {
@@ -281,6 +376,7 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal } =
     }
     if (onProgress) onProgress((i + 1) / (total + 1));
   }
+  await placeTextLayers(proj, seq, texts, kept, plan, report);
   if ((await seq.getAudioTrackCount()) > cameraAudioTrack) {
     const t = await seq.getAudioTrack(cameraAudioTrack);
     await safe(() => t.setMute(true));

@@ -25,6 +25,14 @@ class PointF { constructor(x = 0, y = 0) { this.x = x; this.y = y; } }
 class Color { constructor(r = 0, g = 0, b = 0, a = 1) { this.red = r; this.green = g; this.blue = b; this.alpha = a; } }
 class RectF { constructor() { this.width = 0; this.height = 0; } }
 const action = (apply) => ({ __apply: apply });
+class MogrtText {
+  constructor(text = "", uniform = true) { this._t = text; this._u = uniform; }
+  getText() { return this._t; }
+  setText(t) { this._t = t; this._u = true; return true; }
+  isUniformStyling() { return this._u; }
+  clone() { return new MogrtText(this._t, this._u); }
+}
+const copyValue = (v) => (v && typeof v.clone === "function" ? v.clone() : v);
 
 const Constants = {
   TrackItemType: { EMPTY: 0, CLIP: 1, TRANSITION: 2, PREVIEW: 3, FEEDBACK: 4 },
@@ -49,11 +57,11 @@ class Keyframe {
 class Param {
   constructor(name, value) { this.displayName = name; this.static = value; this.timeVarying = false; this.kfs = []; }
   isTimeVarying() { return this.timeVarying; }
-  async getStartValue() { return new Keyframe(this.static); }
+  async getStartValue() { return this.static instanceof MogrtText ? this.static.clone() : new Keyframe(this.static); }
   getKeyframeListAsTickTimes() { return this.kfs.map((k) => k.position); }
   getKeyframePtr(t) { return this.kfs.find((k) => k.position.equals(t)); }
   createKeyframe(v) { return new Keyframe(v instanceof PointF ? [v.x, v.y] : v instanceof Color ? { r: v.red, g: v.green, b: v.blue, a: v.alpha } : v); }
-  createSetValueAction(kf) { return action(() => { this.static = kf._v; }); }
+  createSetValueAction(kf) { return action(() => { this.static = copyValue(kf._v); }); }
   createSetTimeVaryingAction(on) { return action(() => { this.timeVarying = on; if (!on) this.kfs = []; }); }
   createAddKeyframeAction(kf) { return action(() => { this.kfs = this.kfs.filter((k) => !k.position.equals(kf.position)).concat(kf).sort((a, b) => a.position.ticksNumber - b.position.ticksNumber); }); }
   createSetInterpolationAtKeyframeAction(t, mode) { return action(() => { const k = this.getKeyframePtr(t); if (k) k._interp = mode; }); }
@@ -187,7 +195,8 @@ class Sequence {
           dst[i].name = t.name;
           for (const it of t.items) {
             const n = new TrackItem(dst[i], it.projectItem, it.start, it.end, it.inP, it.kind);
-            n.chain = new Chain(it.chain.comps.map((cp) => new Component(cp.matchName, cp.displayName, cp.params.map((p) => Object.assign(new Param(p.displayName, p.static), { timeVarying: p.timeVarying, kfs: p.kfs.slice() })))));
+            n.chain = cloneChain(it.chain);
+            n.name = it.name;
             dst[i].items.push(n);
           }
         });
@@ -203,9 +212,22 @@ class TrackItemSelection {
   removeItem(it) { this.items = this.items.filter((x) => x !== it); return true; }
   async getTrackItems() { return this.items; }
 }
+function cloneChain(chain) {
+  return new Chain(chain.comps.map((cp) => new Component(cp.matchName, cp.displayName, cp.params.map((p) =>
+    Object.assign(new Param(p.displayName, copyValue(p.static)), { timeVarying: p.timeVarying, kfs: p.kfs.slice() })))));
+}
 class SequenceEditor {
   constructor(seq) { this.seq = seq; }
   static getEditor(seq) { return new SequenceEditor(seq); }
+  createCloneTrackItemAction(item, timeOffset, vOff, aOff, alignToVideo, isInsert) {
+    return action(() => {
+      const track = item.track;
+      const n = new TrackItem(track, item.projectItem, item.start + timeOffset.seconds, item.end + timeOffset.seconds, item.inP, item.kind);
+      n.chain = cloneChain(item.chain);
+      n.name = item.name;
+      track.overwrite(n);
+    });
+  }
   createOverwriteItemAction(pi, time, vIdx, aIdx) {
     return action(() => {
       const s = time.seconds;
@@ -275,6 +297,12 @@ const premierepro = {
     }),
   },
   ObjectMaskUtils: { hasObjectMask: (s) => Boolean(s.hasMask) },
+  MogrtText,
+  Transcript: {
+    hasTranscript: (pi) => Boolean(pi.__transcript),
+    transcribeClipProjectItem: async (pi) => { pi.__transcript = pi.__transcript || pi.__speech || "{}"; return true; },
+    exportToJSON: async (pi) => pi.__transcript || "",
+  },
   EventManager: {
     addEventListener: (target, name, h) => listeners.push({ target, name, h }),
     removeEventListener: (target, name, h) => { const i = listeners.findIndex((l) => l.target === target && l.name === name && l.h === h); if (i >= 0) listeners.splice(i, 1); },
@@ -284,7 +312,7 @@ const premierepro = {
   __listeners: listeners,
   __emit(target, name, payload = {}) { for (const l of listeners.slice()) if (l.target === target && l.name === name) l.h(payload); },
   __EFFECTS: EFFECTS, __Param: Param, __Keyframe: Keyframe, __TrackItem: TrackItem, __ProjectItem: ProjectItem,
-  __Sequence: Sequence, __Project: Project, __Component: Component,
+  __Sequence: Sequence, __Project: Project, __Component: Component, __MogrtText: MogrtText,
 };
 
 module.exports = premierepro;

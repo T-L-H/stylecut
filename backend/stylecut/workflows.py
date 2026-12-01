@@ -131,9 +131,9 @@ def set_lyrics(params, progress=None, cancel=None):
     elif params.get("lrc"):
         doc = lyrics.parse_lrc(params["lrc"], dur)
     elif params.get("transcriptJson") and params.get("lyricsText"):
-        doc = lyrics.align(params["lyricsText"], lyrics.parse_transcript_json(params["transcriptJson"]), dur)
+        doc = lyrics.align(params["lyricsText"], lyrics.parse_transcript_json(params["transcriptJson"], dur), dur)
     elif params.get("transcriptJson"):
-        doc = lyrics.from_transcript_only(lyrics.parse_transcript_json(params["transcriptJson"]), dur)
+        doc = lyrics.from_transcript_only(lyrics.parse_transcript_json(params["transcriptJson"], dur), dur)
     else:
         raise ValueError("Provide lrc, lyricsText + transcriptJson, transcriptJson, or lines")
     if not doc["lines"]:
