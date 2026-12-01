@@ -13,3 +13,6 @@ apple/StyleCut.xcodeproj/
 apple/build/
 apple/Bridge/Info.plist
 apple/Remote/Info.plist
+.claude/settings.local.json
+# macOS: ~/StyleCut (data root) and ~/stylecut (this repo) are the same folder on a case-insensitive disk
+Productions/

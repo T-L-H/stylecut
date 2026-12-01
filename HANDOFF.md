@@ -22,6 +22,17 @@ _Living document, updated at every milestone. Read this first when continuing on
 `.github/workflows/ci.yml` runs on every push: backend pytest + panel test (Linux), StyleCutKit `swift test`,
 and unsigned builds of both apps (macOS). macOS minutes on a private repo count 10× against the free quota.
 
+## Mac setup notes
+
+- On the user's Mac the repo lives at `~/stylecut`. macOS file systems are case-insensitive, so the StyleCut data
+  root `~/StyleCut` is the **same folder**: productions (`Productions/`) and `.backend/` live inside the repo
+  folder. Both are git-ignored. Moving the data root elsewhere is fine (`--root` / Bridge settings / panel
+  Diagnostics) but must be the same in all three.
+- `~/stylecut/.claude/settings.local.json` (user-created, git-ignored) pre-approves read-only git, tests, builds,
+  `stylecut.cli run` jobs, `ffprobe`, `ls`, `cat`, `pgrep` for cloud sessions.
+- Use Premiere Pro **2027 (27.0.0)**; 2025 (25.3) is too old. Panel loads via UXP Developer Tools 2.4.
+- Backend transport from the panel is currently the file queue (UXP blocked `http://127.0.0.1:47820`).
+
 ## Where things stand
 
 | Area | State | Verified how |
