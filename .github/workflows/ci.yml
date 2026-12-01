@@ -1,0 +1,44 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  backend-and-panel:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: python -m venv .venv && .venv/bin/pip install -q -e 'backend[test]'
+      - run: cd backend && ../.venv/bin/python -m pytest -q
+      - run: cd premiere && for f in main.js src/*.js; do node --check $f; done && npm test
+
+  swift-package:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: cd apple/StyleCutKit && swift build 2>&1 | tail -200
+      - run: cd apple/StyleCutKit && swift test 2>&1 | tail -200
+
+  apple-apps:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: cd apple && xcodegen
+      - name: Build StyleCut Bridge (macOS, unsigned)
+        run: |
+          cd apple && set -o pipefail && xcodebuild -project StyleCut.xcodeproj -scheme StyleCutBridge \
+            -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:|warning: .*deprecated|BUILD (SUCCEEDED|FAILED)" | head -150
+      - name: Build StyleCut Remote (iOS Simulator, unsigned)
+        if: always()
+        run: |
+          cd apple && set -o pipefail && xcodebuild -project StyleCut.xcodeproj -scheme StyleCutRemote \
+            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:|BUILD (SUCCEEDED|FAILED)" | head -150
