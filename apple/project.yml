@@ -18,6 +18,10 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.stylecut.remote
+        # Your Apple Developer team (same as Realm Walker); automatic signing for installing on the iPhone.
+        # Only on Remote: re-signing the Bridge would change its signature and re-trigger the Keychain prompt.
+        DEVELOPMENT_TEAM: 469VLNP4K9
+        CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
