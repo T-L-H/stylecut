@@ -1,12 +1,7 @@
 # Live Validation Results
 
-> **STOPPED (2026-12-01 09:13, local session): a macOS password prompt is open.** After the Bridge fix below was
-> rebuilt and relaunched, macOS showed a **SecurityAgent** (Keychain) prompt: the Bridge reads its pairing secret
-> from the login Keychain on launch, and the rebuilt app has a new ad-hoc signature. Per the session rules nothing
-> was typed into it. **To continue:** answer the prompt yourself ("Always Allow" with your login password), check that
-> Bridge → Backend shows Running (`pgrep -fl stylecut-backend`), then reload the plugin in UDT. The backend is
-> **not running** until then. Next: D (Learning Session), E (Blueprint/Style/Techniques, re-analyze with the tempo
-> fix), F (generate Song B), H, G.
+> **Resolved (09:18):** the Keychain prompt was answered by hand; the rebuilt Bridge started the backend with the
+> tempo fix. Section D followed.
 
 ## Summary of this session (computer use, Premiere Pro 27.0)
 
@@ -26,7 +21,9 @@ snapshot reports unreadable Source Text and transitions · tempo refined from th
 one label correction no longer marks every section "yours" · Bridge pipe EOF loop fixed · dev helper
 `premiere/dev/build_reference.js`. Backend tests 38/38, panel test pass after every change.
 
-**Not done yet:** D, rest of E, F, H, G; relink (B); 3-minute snapshot timing.
+**D (later in the session):** PASS after three panel fixes (see D below).
+
+**Not done yet:** rest of E, F, H, G; relink (B); 3-minute snapshot timing.
 
 Machine: MacBook Pro (Apple Silicon), macOS, Xcode 16.2. Premiere Pro **2027 (27.0.0)**, UXP 9.4.0, UXP Developer Tools 2.4.0.
 
@@ -119,6 +116,48 @@ the reference (`createCloneAction`), so "Song A Master" stayed untouched.
 - **Text layer:** Source Text is **not readable** (see H).
 - **Speed:** 43 ms for the 13-clip reference (≈3 ms/clip → ≈0.2 s estimated for 60 clips); 39 ms for C Test, but
   **645 ms once the sequence contained an Object Mask and a transition**. A real 3-minute edit was not timed.
+
+## D. Learning Session — PASS after fixes
+
+The recorder watches the reference sequence, and "Song A Master" must not be edited, so for D the reference was
+pointed at **C Test** (the clone) and switched back to "Song A Master" afterwards (Current: Song A Master for Demo
+Song A). Session `02317263-…` (14 snapshots, 18 events, 1 bookmark).
+
+- **Finding (fixed):** the Learning tab hung the panel: `render()` → `renderIndicator()` → `render()` … stack overflow
+  (196 errors), so Start never ran. → `onSessionChange()` re-renders; `renderIndicator()` only toggles the indicator.
+- **Start:** red "● Learning" indicator and "● Recording"; `session.json` + `snapshots/00001-session_start.json`.
+- **Finding (fixed): no events or bookmarks were ever written.** `events.jsonl` stayed 0 bytes. UXP has **no
+  `TextEncoder`**, and `fs.write` needs an **`ArrayBuffer`** and a **numeric position ≥ −1** (`null` is rejected; −1
+  appends). → `storage.utf8()` + `fs.write(fd, buf, 0, n, -1)`. The test `fs` shim now enforces these rules (the old
+  code makes the panel test hang), and listener write errors are logged instead of swallowed.
+- **Events per action** (each also triggers an event snapshot ~1.5 s later):
+  | Action | Events |
+  |---|---|
+  | add effect (drag from Effects panel) | `VideoTrackEvent.TRACK_CHANGED`, `VideoTrackEvent.INFO_CHANGED`, `ProjectEvent.DIRTY`, `OperationCompleteEvent.EFFECT_DROP_COMPLETE` |
+  | change param (Effect Controls) | `TRACK_CHANGED`, `INFO_CHANGED`, `DIRTY` |
+  | remove effect | `TRACK_CHANGED`, `INFO_CHANGED`, `DIRTY` |
+  | Undo / Redo | `TRACK_CHANGED`, `INFO_CHANGED`, `DIRTY`, the same as an edit; the snapshot diff shows the reverted value |
+  | move clip, trim | not tested |
+- **Pause:** an edit while paused (Amount 40→45) wrote no event and no snapshot. **Resume** works; the paused edit
+  then appears in the first diff after resume (14:31:48), so nothing is lost but its time is the resume time.
+- **Bookmark:** `bookmarks.jsonl` has the note, category `technique`, playhead, snapshot id and clip locators
+  (V1 + A2 Wide take at 10 s). Minor: the note text stays in the field after "Bookmarked".
+- **Close/reopen mid-session:** reloading the plugin in UDT → toast "Recovered an interrupted Learning Session",
+  status `interrupted`; Resume continued the same session.
+- **Stop → History** matches the spec scenario: Directional Blur `effect_added` + Amount 35→60 → **not in final**;
+  `effect_removed` Directional Blur; Gaussian Blur `effect_added` → **kept**; Amount 20→40→20→40 not in final,
+  40→45 kept. Experiments: **abandoned** (Directional Blur), **partially_retained** (Gaussian Blur). Warnings say the
+  Object Mask exists but its clip is unknown.
+- **Finding (fixed):** history also listed changes to effects' **unnamed internal params** (displayName `""`,
+  values such as 107058 → 261302) on every edit. → the snapshot diff ignores params named `""` (not `" "`, which
+  is Motion's uniform-scale checkbox). Re-analysis: 21 → 12 inferred changes, all real edits.
+- New-style effect match names: Directional Blur `AE.Impact_Directional_Blur_FX`, Gaussian Blur
+  `AE.Impact_Blur_FX` (Amount and Thickness move together with "Uniform Blur"); legacy Gaussian Blur is
+  `AE.ADBE Gaussian Blur 2`.
+- Editing never felt blocked; snapshots of C Test took well under a second.
+- Note: "Song A Master" now has no Learning Session attached (switching the reference clears `sessionId`), so E's
+  Techniques will come from the final snapshot only.
+- Gap: `premiere/main.js` (all UI code) has no automated test; both UI bugs above would have been caught by one.
 
 ## E. Analysis — partial
 
