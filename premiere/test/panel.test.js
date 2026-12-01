@@ -1,5 +1,5 @@
 // End-to-end test of the panel modules against the fake Premiere + the real Python backend.
-// Run: node --test premiere/test/   (needs the backend venv: ../.venv/bin/python)
+// Run: cd premiere && npm test   (needs the backend venv: ../.venv/bin/python)
 const { fake } = require("./shims");
 const test = require("node:test");
 const assert = require("node:assert");
