@@ -90,9 +90,13 @@ async function placeRange(proj, seq, projectItem, { inSec, outSec, atSec, vIdx, 
   P.transactWith(proj, "StyleCut: reset source in/out", () => [clipItemClear(clip)]);
   const main = await findItem(kind === "video" ? await seq.getVideoTrack(vIdx) : await seq.getAudioTrack(aIdx), atSec);
   if (!main) return { item: null, method: "unverified" };
-  const linked = kind === "video" && aIdx >= 0 ? await findItem(await seq.getAudioTrack(aIdx), atSec) : null;
-  const inOk = async (it) => Math.abs((await it.getInPoint()).seconds - inSec) < EPS * 4;
-  const endOk = async (it) => Math.abs((await it.getEndTime()).seconds - (atSec + dur)) < EPS * 4;
+  const audioTracks = await seq.getAudioTrackCount();
+  const linked = kind === "video" && aIdx >= 0 && aIdx < audioTracks ? await findItem(await seq.getAudioTrack(aIdx), atSec) : null;
+  // Within half a frame of the sequence counts as placed exactly (Premiere snaps to frames).
+  const frameSec = await safe(async () => Number((await seq.getTimebase()).ticksNumber ?? (await seq.getTimebase())) / TICKS_PER_SECOND, 1 / 30);
+  const tol = (Number.isFinite(frameSec) && frameSec > 0 ? frameSec : 1 / 30) / 2 + 1e-6;
+  const inOk = async (it) => Math.abs((await it.getInPoint()).seconds - inSec) < tol;
+  const endOk = async (it) => Math.abs((await it.getEndTime()).seconds - (atSec + dur)) < tol;
   let method = "inout";
   for (const it of [main, linked].filter(Boolean)) {
     // Actions are created inside transactWith: creating them outside lockedAccess throws
@@ -193,7 +197,10 @@ async function placeOne(proj, seq, pl, items, report, opts) {
   if (!projectItem) return report.fail(pl, pl.assetId ? "asset not imported into this project" : "no media for slot");
   const dur = pl.endSec - pl.startSec;
   const vIdx = pl.trackKind === "video" ? pl.trackIndex : 0;
-  const aIdx = pl.trackKind === "audio" ? pl.trackIndex : opts.cameraAudioTrack;
+  // A take's camera audio goes where the reference had it (its own audio slot at the same time) when the plan has
+  // one, so it is not placed twice; otherwise to the extra muted track.
+  const aIdx = pl.trackKind === "audio" ? pl.trackIndex
+    : (opts.cameraAudioSlots && opts.cameraAudioSlots.get(`${pl.assetId}@${pl.startSec.toFixed(3)}`)) ?? opts.cameraAudioTrack;
   const { item, method } = await placeRange(proj, seq, projectItem, {
     inSec: pl.sourceInSec, outSec: pl.sourceInSec + dur, atSec: pl.startSec, vIdx, aIdx, kind: pl.trackKind });
   if (!item) return report.fail(pl, "clip placed but not found on the track");
@@ -314,7 +321,7 @@ async function placeTextLayers(proj, seq, texts, kept, plan, report) {
       P.transactWith(proj, "StyleCut: place text", () => [item.createMoveAction(P.secs(pl.startSec))]);
       if (Math.abs(dur - (pl.endSec - pl.startSec)) > EPS) {
         P.transactWith(proj, "StyleCut: text duration", () => [item.createSetEndAction(P.secs(pl.endSec))]);
-        if (pl.endSec - pl.startSec < dur) report.warnings.push(`Text "${pl.text.text}" is shorter than in the reference; check its out-animation.`);
+        if (pl.endSec - pl.startSec < dur) report.warnings.push(`Text "${pl.text.text || pl.name || pl.slotId}" is shorter than in the reference; check its out-animation.`);
       }
       if (pl.text.text !== pl.text.original) {
         const tp = await textParam(item);
@@ -375,13 +382,18 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal } =
   const items = { byAsset: state.map, byId: new Map(all.map((e) => [e.item.getId(), e.item])) };
   // Camera (take) audio goes to one extra, muted track so it never mixes with the song.
   const cameraAudioTrack = await seq.getAudioTrackCount();
-  const media = plan.placements.filter((p) => !p.text);
+  const cameraAudioSlots = new Map(plan.placements.filter((p) => p.trackKind === "audio" && p.role === "performance" && p.assetId)
+    .map((p) => [`${p.assetId}@${p.startSec.toFixed(3)}`, p.trackIndex]));
+  // Audio slots first: overwriting a take's audio also lays its video on the target video track, which must not
+  // replace a video slot (and its rebuilt effects) placed earlier. Video slots then overwrite that video.
+  const media = plan.placements.filter((p) => !p.text)
+    .sort((a, b) => (a.trackKind === "audio" ? 0 : 1) - (b.trackKind === "audio" ? 0 : 1));
   const total = media.length;
   for (let i = 0; i < total; i++) {
     if (signal && signal.aborted) { report.warnings.push("Generation cancelled; sequence left partially built."); break; }
     const pl = media[i];
     try {
-      await placeOne(proj, seq, pl, items, report, { cameraAudioTrack });
+      await placeOne(proj, seq, pl, items, report, { cameraAudioTrack, cameraAudioSlots });
     } catch (e) {
       report.fail(pl, e.message, e);
     }

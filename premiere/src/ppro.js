@@ -32,7 +32,9 @@ function transactWith(proj, label, makeActions) {
   return ok;
 }
 
-const secs = (s) => ppro.TickTime.createWithSeconds(s);
+// Whole ticks: createWithSeconds(5.4) lands a hair under frame 162 and Premiere floors it to frame 161
+// (live 27.0: generated in points one frame early). 254016000000 ticks per second.
+const secs = (s) => ppro.TickTime.createWithTicks(String(Math.round(s * 254016000000)));
 const ticks = (t) => ppro.TickTime.createWithTicks(String(t));
 
 async function sequenceById(proj, guidString) {

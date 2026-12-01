@@ -93,7 +93,13 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
                         src_in = 0.0
                         conf = _worst(conf, "low")
         text = None
-        if slot["role"] == "text" and slot.get("text"):
+        if slot["role"] == "text" and slot.get("text") and slot["text"].get("readable") is False:
+            # Words unreadable (Type-tool text, live 27.0): keep the layer from the clone, retimed, words unchanged.
+            note = "text not readable through Premiere's API; layer kept with its original words, check them"
+            w.append(note)
+            conf = _worst(conf, "low")
+            text = {"text": None, "kind": "unreadable", "original": None, "note": note}
+        elif slot["role"] == "text" and slot.get("text"):
             rep = lyr.replacement(slot["text"], ts, tgt_lyrics, target["name"], window=(ts, te))
             if rep["confidence"] == "manual_review" and not rep["text"]:
                 warnings.append(f"Text '{slot['text']['original']}' at {seq_s:.1f}s dropped: {rep['note']}.")

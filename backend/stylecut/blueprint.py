@@ -81,7 +81,8 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
         asset = resolve_asset(c, production)
         role, angle_id, shared_id, take = "unmapped", None, None, None
         text_value = clip_text(c)
-        if text_value is not None:
+        graphic = text_value is None and is_graphic_text(c)
+        if text_value is not None or graphic:
             role = "text"
         elif c.get("isAdjustmentLayer"):
             role = "adjustment_layer"
@@ -135,7 +136,9 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
             "components": c.get("components") or [],
             "techniqueSignature": chain_signature(chain) if chain else None,
             "text": (dict(lyr.classify(text_value["text"], song_s, ref_lyrics, production.song(ref_song_id)["name"]),
-                          uniformStyling=text_value.get("uniform", True)) if text_value is not None else None),
+                          uniformStyling=text_value.get("uniform", True)) if text_value is not None
+                     else {"kind": "unreadable", "original": None, "readable": False, "uniformStyling": True} if graphic
+                     else None),
             "objectMask": ({"confidence": masked[c.get("ref")]["confidence"], "evidence": masked[c.get("ref")]["evidence"]}
                            if c.get("ref") in masked else None),
         })
@@ -180,6 +183,14 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
         "unsupported": unsupported,
         "warnings": warnings,
     }
+
+
+GRAPHIC_TEXT_COMPONENTS = ("AE.ADBE Text", "AE.ADBE Graphic Group")
+
+
+def is_graphic_text(clip: dict) -> bool:
+    """A Type-tool / Essential Graphics text clip whose words could not be read (live 27.0: Source Text is null)."""
+    return any(comp.get("matchName") in GRAPHIC_TEXT_COMPONENTS for comp in clip.get("components") or [])
 
 
 def clip_text(clip: dict) -> dict | None:
