@@ -85,10 +85,15 @@ final class RemoteModel: ObservableObject {
     }
 
     /// Saves a finished take into the production, the Camera Roll, and the transfer queue.
-    func addRecordedTake(song: String, angle: String, file: URL, sync: SyncMetadata) async {
+    func addRecordedTake(song: String, angle: String, file: URL, sync: SyncMetadata, note: String = "") async {
         guard var p = current else { return }
         do {
-            let take = try p.addTake(song: song, angle: angle, assetFilename: file.lastPathComponent, sync: sync)
+            var take = try p.addTake(song: song, angle: angle, assetFilename: file.lastPathComponent, sync: sync)
+            if !note.isEmpty, let ti = p.manifest.takes.firstIndex(where: { $0.takeId == take.takeId }) {
+                p.manifest.takes[ti].notes = note
+                p.manifest.takes[ti].status = "needs_review"
+                take = p.manifest.takes[ti]
+            }
             let dest = mediaURL(take.assetId!, ext: "mov", in: p)
             try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
             try FileManager.default.moveItem(at: file, to: dest)

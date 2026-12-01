@@ -27,15 +27,18 @@ final class RecordingController: ObservableObject {
         } catch { phase = .failed(error.localizedDescription) }
     }
 
-    func start(songURL: URL, fromSec: Double, audio: AudioSessionManager) {
+    private(set) var isCalibration = false
+
+    func start(songURL: URL?, fromSec: Double, audio: AudioSessionManager, calibration: Bool = false) {
         do {
             phase = .preparing
+            isCalibration = calibration
             _ = audio.drainEvents()
-            try player.load(songURL)
+            if let songURL, !calibration { try player.load(songURL) }
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("take-\(UUID().uuidString).mov")
             try recorder.start(to: url)
             // Give the writer ~0.4 s to receive its first frame, then start the music on a scheduled host time.
-            let scheduled = try player.play(fromSec: fromSec, leadTime: 0.6)
+            let scheduled = calibration ? try player.playClicks(leadTime: 0.6) : try player.play(fromSec: fromSec, leadTime: 0.6)
             sync = SyncMetadata()
             sync.wallClockAtRecordingStart = ISO8601.now()
             sync.playbackScheduledHostTime = scheduled

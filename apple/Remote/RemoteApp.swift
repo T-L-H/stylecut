@@ -231,12 +231,16 @@ struct RecordView: View {
                 rec.start(songURL: url, fromSec: 0, audio: model.audio)
             } label: { Image(systemName: "record.circle").font(.system(size: 56)) }
             .disabled(songId == nil || angleId == nil)
+            Button("Calibration take") { rec.start(songURL: nil, fromSec: 0, audio: model.audio, calibration: true) }
+                .font(.caption)
+                .help("Wear the AirPods and clap on every click for 20 s. On the Mac, press Calibrate on this take.")
         }
     }
 
     func stop() async {
+        let calibration = rec.isCalibration
         guard let (file, sync) = await rec.stop(audio: model.audio), let s = songId, let a = angleId else { return }
-        await model.addRecordedTake(song: s, angle: a, file: file, sync: sync)
+        await model.addRecordedTake(song: s, angle: a, file: file, sync: sync, note: calibration ? "calibration: clap along to 1 s clicks" : "")
     }
 }
 

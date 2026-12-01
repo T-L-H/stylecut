@@ -44,6 +44,41 @@ final class SongPlayer {
         return scheduledHostTime!
     }
 
+    /// Calibration: a click every `period` seconds for `duration` seconds, scheduled like a song
+    /// (click k at song time k*period). Clap along; the Mac measures the real headphone delay.
+    @discardableResult
+    func playClicks(duration: Double = 20, period: Double = 1.0, leadTime: Double = 0.4) throws -> Double {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        let frames = AVAudioFrameCount(duration * format.sampleRate)
+        guard let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { throw NSError(domain: "StyleCut", code: 3) }
+        buf.frameLength = frames
+        let clickLen = Int(0.015 * format.sampleRate)
+        for ch in 0..<Int(format.channelCount) {
+            let data = buf.floatChannelData![ch]
+            for i in 0..<Int(frames) { data[i] = 0 }
+            var t = 0.0
+            while t < duration {
+                let start = Int(t * format.sampleRate)
+                for i in 0..<clickLen where start + i < Int(frames) {
+                    data[start + i] = Float(sin(2 * Double.pi * 2000 * Double(i) / format.sampleRate) * exp(-Double(i) / Double(clickLen) * 4)) * 0.8
+                }
+                t += period
+            }
+        }
+        engine.disconnectNodeOutput(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        engine.prepare()
+        if !engine.isRunning { try engine.start() }
+        node.stop()
+        node.scheduleBuffer(buf, at: nil)
+        let host = mach_absolute_time() + AVAudioTime.hostTime(forSeconds: leadTime)
+        node.play(at: AVAudioTime(hostTime: host))
+        scheduledHostTime = AVAudioTime.seconds(forHostTime: host)
+        startPositionSec = 0
+        file = nil
+        return scheduledHostTime!
+    }
+
     func stop() -> Double {
         node.stop()
         return HostClock.now()

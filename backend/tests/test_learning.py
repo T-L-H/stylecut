@@ -65,7 +65,8 @@ def test_experiment_lifecycle_example_from_spec():
     snaps = [snapshot(ts(m), [s]) for m, s in zip([0, 1, 2, 3, 4, 5, 25, 26], [s0, s1, s2, s3, s4, s5, s6, s7])]
     session = {"schemaVersion": 1, "sessionId": new_id(), "productionId": new_id(), "startedAt": ts(0),
                "sessionStatus": "stopped", "referenceSequenceId": SEQ}
-    bm = [{"bookmarkId": new_id(), "sessionId": session["sessionId"], "timestamp": ts(5), "note": "blur look"}]
+    bm = [{"bookmarkId": new_id(), "sessionId": session["sessionId"], "timestamp": ts(5), "note": "blur look",
+           "snapshotId": snaps[5]["snapshotId"], "clipLocators": [{"trackIndex": 0, "startTicks": "0"}]}]
     res = learning.analyze_session(session, snaps, events=[], bookmarks=bm)
 
     exps = res["experiments"]
@@ -87,7 +88,8 @@ def test_experiment_lifecycle_example_from_spec():
     added_blur = [h for h in hist if h["eventType"] == "diff.effect_added" and h["effectKey"][0] == "PR.ADBE Gaussian Blur"]
     assert added_blur[0]["retainedInFinal"] is True
     assert any("Object Mask" in w for w in res["warnings"])
-    assert any(h["eventType"] == "bookmark" for h in hist)
+    b = next(h for h in hist if h["eventType"] == "bookmark")
+    assert b["clipId"] == main["affectedClipIds"][0]  # selection resolved to the clip with the blur
     for h in hist:
         if h["eventType"].startswith("diff."):
             e = {k: v for k, v in h.items() if k in schema.schema()["$defs"]["EditingEvent"]["properties"]}

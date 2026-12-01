@@ -255,7 +255,8 @@ views.sync = () => {
         ${(d.reasons || []).map((r) => `<div class="src">${esc(r)}</div>`).join("")}</td>
         <td>${s.appliedOffsetSec != null ? `${s.appliedOffsetSec.toFixed(3)}s <span class="src">${esc(s.appliedSource)}</span>` : '<span class="warn">unsynced</span>'}</td>
         <td>${d.confidence ? pill(d.confidence) : ""}</td>
-        <td><input data-manual="${t.takeId}" size="6" placeholder="manual s"><button data-action="sync-one" data-id="${t.takeId}">Sync</button></td></tr>`;
+        <td><input data-manual="${t.takeId}" size="6" placeholder="manual s"><button data-action="sync-one" data-id="${t.takeId}">Sync</button>
+        <button data-action="calibrate" data-id="${t.takeId}" title="Use this clap-along take to measure the real headphone delay">Calibrate</button></td></tr>`;
     }).join("")}</table></div>`;
 };
 
@@ -409,6 +410,12 @@ const actions = {
       prog((i + 1) / takes.length);
     }
     S.prod = await importer.loadProduction(S.dir);
+  }),
+  calibrate: (el) => task("Calibrate", async () => {
+    const r = await (await backend()).run("calibrate_from_take", { productionDir: S.dir, takeId: el.dataset.id });
+    S.prod = await importer.loadProduction(S.dir);
+    toast(r.totalLatencySec == null ? r.caveats[0]
+      : `Headphone delay ${Math.round(r.totalLatencySec * 1000)} ms (reported ${Math.round(r.reportedOutputLatencySec * 1000)} ms, ${r.confidence}). Applied to takes on ${r.route}.`);
   }),
   "sync-one": (el) => task("Sync", async () => {
     const b = await backend();

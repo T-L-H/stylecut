@@ -18,7 +18,7 @@ import json
 from pathlib import Path
 
 from . import blueprint as bp
-from . import learning, mapping, media, music, plan, sync, techniques, video
+from . import calibration, learning, mapping, media, music, plan, sync, techniques, video
 from .production import Production
 from .util import atomic_write_json, now_iso, read_json, sha256_file
 
@@ -165,6 +165,7 @@ def sync_take(params, progress=None, cancel=None):
     s = take.setdefault("sync", {})
     if "manualOffsetSec" in params:
         s["manualOffsetSec"] = params["manualOffsetSec"]
+    cal_note = _apply_route_calibration(prod_dir, s)
     song = prod.song(take["songId"])
     song_asset = prod.asset_or_none(song.get("audioAssetId"))
     take_asset = prod.asset_or_none(take.get("assetId"))
@@ -195,7 +196,54 @@ def sync_take(params, progress=None, cancel=None):
     s["decision"] = {k: v for k, v in decision.items() if k not in ("appliedOffsetSec", "appliedSource")}
     s["decidedAt"] = now_iso()
     prod.save(prod_dir)
-    return {"takeId": take["takeId"], "decision": decision, "estimate": estimate, "errors": errors}
+    return {"takeId": take["takeId"], "decision": decision, "estimate": estimate, "errors": errors,
+            "calibration": cal_note}
+
+
+def _route_key(sync_meta: dict) -> str | None:
+    r = sync_meta.get("audioRoute") or {}
+    if not r.get("outputPortName"):
+        return None
+    return f"{r.get('outputPortType', '')}|{r['outputPortName']}"
+
+
+def _apply_route_calibration(prod_dir: Path, sync_meta: dict) -> str | None:
+    """Fill calibrationLatencySec from a clap calibration of the same output route, if the take has none."""
+    if sync_meta.get("calibrationLatencySec") is not None:
+        return None
+    key = _route_key(sync_meta)
+    path = prod_dir / "Metadata" / "Calibration.json"
+    if not key or not path.exists():
+        return None
+    cal = read_json(path).get("routes", {}).get(key)
+    if not cal or cal.get("calibrationLatencySec") is None:
+        return None
+    sync_meta["calibrationLatencySec"] = cal["calibrationLatencySec"]
+    sync_meta["calibrationSource"] = {"route": key, "measuredAt": cal.get("measuredAt"), "confidence": cal.get("confidence")}
+    return f"applied clap calibration for {key}"
+
+
+def calibrate_from_take(params, progress=None, cancel=None):
+    """params: productionDir, takeId [, clickPeriodSec=1.0, clickOffsetSec=0, anticipationBiasSec=0].
+    The take must be a clap-along recording to a click track. Stores the result per output route."""
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    take = prod.take(params["takeId"])
+    a = prod.asset(take["assetId"])
+    y = media.decode_audio(prod_dir / a["relativePath"], sr=calibration.SR)
+    res = calibration.calibrate(y, take.get("sync") or {}, click_period=float(params.get("clickPeriodSec", 1.0)),
+                                click_offset=float(params.get("clickOffsetSec", 0.0)),
+                                anticipation_bias=float(params.get("anticipationBiasSec", 0.0)))
+    key = _route_key(take.get("sync") or {})
+    if key and res.get("calibrationLatencySec") is not None:
+        path = prod_dir / "Metadata" / "Calibration.json"
+        doc = read_json(path) if path.exists() else {"routes": {}}
+        doc["routes"][key] = {**res, "measuredAt": now_iso(), "takeId": take["takeId"]}
+        atomic_write_json(path, doc)
+    take["notes"] = (take.get("notes") or "") + " [calibration take]"
+    take["status"] = "rejected" if take.get("status") != "rejected" else take["status"]  # never used as footage
+    prod.save(prod_dir)
+    return {"route": key, **res}
 
 
 # ------------------------------------------------------------------ learning session
@@ -384,6 +432,7 @@ REGISTRY = {
     "analyze_music": analyze_music,
     "correct_music": correct_music,
     "sync_take": sync_take,
+    "calibrate_from_take": calibrate_from_take,
     "analyze_session": analyze_session,
     "analyze_reference": analyze_reference,
     "update_technique": update_technique,

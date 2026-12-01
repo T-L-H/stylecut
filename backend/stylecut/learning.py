@@ -66,9 +66,11 @@ def analyze_session(session: dict, snapshots: list[dict], events: list[dict] | N
         ev["experimentId"] = exp
         ev["retainedInFinal"] = _retained_flag(ev, final_seq, status_of.get(exp))
         history.append(ev)
+    snaps_by_id = {s["snapshotId"]: s for s in snaps}
     for b in bookmarks:
+        clip_id = b.get("clipId") or _resolve_locator(b, snaps_by_id.get(b.get("snapshotId")), seq_id)
         history.append({"eventId": b["bookmarkId"], "sessionId": sid, "timestamp": b["timestamp"],
-                        "eventType": "bookmark", "sequenceId": b.get("sequenceId"), "clipId": b.get("clipId"),
+                        "eventType": "bookmark", "sequenceId": b.get("sequenceId"), "clipId": clip_id,
                         "observationSource": "manual_annotation", "confidence": "high", "completeness": "complete",
                         "detail": b.get("note", ""), "category": b.get("category"), "retainedInFinal": None})
     history.sort(key=lambda e: parse_iso(e["timestamp"]))
@@ -98,6 +100,19 @@ def analyze_session(session: dict, snapshots: list[dict], events: list[dict] | N
                     "bookmarks": len(bookmarks), "experiments": dict(counts)},
         "warnings": warnings,
     }
+
+
+def _resolve_locator(bookmark: dict, snap: dict | None, seq_id: str | None) -> str | None:
+    """Map the panel's selection locator (video track index + start ticks) to a StyleCut clip ref."""
+    locs = bookmark.get("clipLocators") or []
+    seq = _seq(snap, seq_id) if snap else None
+    if not locs or not seq:
+        return None
+    loc = locs[0]
+    for c in _clips(seq):
+        if c["trackKind"] == "video" and c["trackIndex"] == loc.get("trackIndex") and str(c["startTicks"]) == str(loc.get("startTicks")):
+            return c.get("ref")
+    return None
 
 
 def _seq(snap: dict, seq_id: str | None) -> dict | None:
