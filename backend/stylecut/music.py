@@ -38,7 +38,7 @@ def analyze(y: np.ndarray, sr: int = DEFAULT_SR, *, beats_per_bar: int = 4, n_se
     downbeats, db_conf = estimate_downbeats(y, sr, beat_frames, onset_env, beats_per_bar)
     _p(progress, 0.55)
 
-    sections = segment(y, sr, beat_frames, rms, n_sections=n_sections)
+    sections = segment(y, sr, beat_frames, rms, n_sections=n_sections, downbeats=downbeats)
     _p(progress, 0.95)
 
     return {
@@ -87,64 +87,104 @@ def estimate_downbeats(y, sr, beat_frames, onset_env, beats_per_bar: int):
     return times, conf
 
 
-def segment(y, sr, beat_frames, rms, *, n_sections: int | None = None) -> list[dict]:
-    """Repetition-aware segmentation on beat-synchronous chroma + MFCC features."""
+def segment(y, sr, beat_frames, rms, *, n_sections: int | None = None, downbeats=None,
+            min_section_beats: int = 16) -> list[dict]:
+    """Structure analysis: checkerboard novelty on a beat-synchronous self-similarity
+    matrix, boundaries snapped to downbeats, then repetition clustering.
+
+    n_sections, when given, keeps the n-1 strongest boundaries.
+    """
     duration = len(y) / sr
-    if len(beat_frames) < 16:
-        return [{"startSec": 0.0, "endSec": round(duration, 4), "cluster": "A", "label": None,
-                 "labelSource": "estimate", "meanEnergy": float(np.mean(rms))}]
-    chroma = librosa.feature.chroma_cqt(y=y, sr=sr, hop_length=HOP)
-    mfcc = librosa.feature.mfcc(y=y, sr=sr, hop_length=HOP, n_mfcc=13)
-    feats = np.vstack([librosa.util.normalize(chroma, axis=0), librosa.util.normalize(mfcc, axis=1)])
-    sync = librosa.util.sync(feats, beat_frames, aggregate=np.median)
-    if n_sections is None:
-        n_sections = int(np.clip(round(duration / 20.0), 2, 12))
-    n_sections = min(n_sections, sync.shape[1] - 1)
-    bounds_beats = librosa.segment.agglomerative(sync, n_sections)
     beat_times = librosa.frames_to_time(beat_frames, sr=sr, hop_length=HOP)
-    # bound indices refer to beat-synchronous columns; column 0 starts at 0s
-    col_times = np.concatenate([[0.0], beat_times])
-    starts = sorted(set(float(col_times[min(b, len(col_times) - 1)]) for b in bounds_beats))
-    starts = [s for s in starts if s < duration - 1.0]
-    if not starts or starts[0] > 0:
-        starts = [0.0] + starts
+    if len(beat_frames) < 2 * min_section_beats:
+        return [{"startSec": 0.0, "endSec": round(duration, 4), "cluster": "A", "label": None,
+                 "labelSource": "estimate", "meanEnergy": round(float(np.mean(rms)), 6)}]
+    chroma = librosa.feature.chroma_cqt(y=y, sr=sr, hop_length=HOP)
+    mfcc = librosa.feature.mfcc(y=y, sr=sr, hop_length=HOP, n_mfcc=20)[1:]
+    feats = np.vstack([chroma, mfcc])
+    sync = librosa.util.sync(feats, beat_frames, aggregate=np.median)[:, 1:]  # column j = beat j
+    Z = (sync - sync.mean(axis=1, keepdims=True)) / (sync.std(axis=1, keepdims=True) + 1e-9)
+    Zn = Z / (np.linalg.norm(Z, axis=0, keepdims=True) + 1e-9)
+    ssm = Zn.T @ Zn
+    novelty = _checkerboard_novelty(ssm, min_section_beats // 2)
+    peaks, props = scipy.signal.find_peaks(novelty, distance=min_section_beats, prominence=0.05 * (novelty.max() + 1e-9))
+    if n_sections is not None and len(peaks) > n_sections - 1:
+        keep = np.argsort(props["prominences"])[::-1][: max(0, n_sections - 1)]
+        peaks = np.sort(peaks[keep])
+    starts = [0.0] + [float(beat_times[min(p, len(beat_times) - 1)]) for p in peaks]
+    if downbeats is not None and len(downbeats):
+        db = np.asarray(downbeats)
+        starts = [0.0] + [float(db[np.argmin(np.abs(db - t))]) for t in starts[1:]]
+    starts = sorted(set(round(t, 4) for t in starts if t < duration - 1.0))
     ends = starts[1:] + [duration]
 
-    # per-section mean feature for repetition clustering
+    beat_cols = np.arange(Z.shape[1])
     sec_feats, energies = [], []
     rms_t = librosa.frames_to_time(np.arange(len(rms)), sr=sr, hop_length=HOP)
-    feat_t = librosa.frames_to_time(np.arange(feats.shape[1]), sr=sr, hop_length=HOP)
-    for s, e in zip(starts, ends):
-        m = (feat_t >= s) & (feat_t < e)
-        sec_feats.append(feats[:, m].mean(axis=1) if m.any() else np.zeros(feats.shape[0]))
-        mr = (rms_t >= s) & (rms_t < e)
+    bt = beat_times[: Z.shape[1]]
+    for s0, e0 in zip(starts, ends):
+        m = (bt >= s0) & (bt < e0)
+        sec_feats.append(Z[:, beat_cols[m]].mean(axis=1) if m.any() else np.zeros(Z.shape[0]))
+        mr = (rms_t >= s0) & (rms_t < e0)
         energies.append(float(rms[mr].mean()) if mr.any() else 0.0)
     clusters = _cluster(np.array(sec_feats))
+    # adjacent sections that sound alike are one section (spurious novelty peaks)
+    ms, me, mc, men, mw = [], [], [], [], []
+    for s0, e0, c, en in zip(starts, ends, clusters, energies):
+        if mc and mc[-1] == c:
+            w = e0 - s0
+            men[-1] = (men[-1] * mw[-1] + en * w) / (mw[-1] + w)
+            mw[-1] += w
+            me[-1] = e0
+        else:
+            ms.append(s0); me.append(e0); mc.append(c); men.append(en); mw.append(e0 - s0)
+    starts, ends, energies = ms, me, men
+    clusters = _relabel(mc)
     labels = _heuristic_labels(starts, ends, clusters, energies, duration)
     return [
-        {"startSec": round(s, 4), "endSec": round(e, 4), "cluster": c, "label": l, "labelSource": "estimate",
+        {"startSec": round(s0, 4), "endSec": round(e0, 4), "cluster": c, "label": l, "labelSource": "estimate",
          "meanEnergy": round(en, 6)}
-        for s, e, c, l, en in zip(starts, ends, clusters, labels, energies)
+        for s0, e0, c, l, en in zip(starts, ends, clusters, labels, energies)
     ]
 
 
-def _cluster(X: np.ndarray, threshold: float = 0.08) -> list[str]:
-    """Greedy cosine clustering: sections that sound alike share a letter."""
-    letters = list(string.ascii_uppercase)
-    centers: list[np.ndarray] = []
+def _relabel(clusters: list[str]) -> list[str]:
+    order: dict[str, str] = {}
+    for c in clusters:
+        order.setdefault(c, string.ascii_uppercase[len(order) % 26])
+    return [order[c] for c in clusters]
+
+
+def _checkerboard_novelty(ssm: np.ndarray, half: int) -> np.ndarray:
+    """Foote novelty: correlate a Gaussian-tapered checkerboard kernel along the SSM diagonal."""
+    n = ssm.shape[0]
+    half = max(2, min(half, n // 4))
+    idx = np.arange(-half, half)
+    g = np.exp(-0.5 * ((idx + 0.5) / (half * 0.5)) ** 2)
+    sign = np.sign(idx + 0.5)
+    kernel = np.outer(g, g) * np.outer(sign, sign)
+    pad = np.pad(ssm, half, mode="constant")
+    nov = np.array([np.sum(pad[i:i + 2 * half, i:i + 2 * half] * kernel) for i in range(n)])
+    nov[:half] = 0
+    nov[n - half:] = 0
+    return np.maximum(nov, 0)
+
+
+def _cluster(X: np.ndarray, threshold: float = 0.5) -> list[str]:
+    """Average-linkage clustering on cosine distance of standardised section means.
+    Sections with the same letter sound alike."""
+    from scipy.cluster.hierarchy import fcluster, linkage
+    letters = string.ascii_uppercase
+    if len(X) == 1:
+        return ["A"]
+    Xn = X / (np.linalg.norm(X, axis=1, keepdims=True) + 1e-9)
+    ids = fcluster(linkage(Xn, method="average", metric="cosine"), t=threshold, criterion="distance")
+    order: dict[int, str] = {}
     out = []
-    for x in X:
-        xn = x / (np.linalg.norm(x) + 1e-9)
-        best, best_d = None, 1.0
-        for i, c in enumerate(centers):
-            d = 1 - float(xn @ (c / (np.linalg.norm(c) + 1e-9)))
-            if d < best_d:
-                best, best_d = i, d
-        if best is not None and best_d < threshold:
-            out.append(letters[best % 26])
-        else:
-            centers.append(xn)
-            out.append(letters[(len(centers) - 1) % 26])
+    for i in ids:  # letters in order of first appearance
+        if i not in order:
+            order[i] = letters[len(order) % 26]
+        out.append(order[i])
     return out
 
 
