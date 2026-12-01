@@ -71,6 +71,7 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
   radius.timeVarying = true;
   radius.kfs = [new fake.__Keyframe(10, fake.TickTime.createWithSeconds(10)), new fake.__Keyframe(40, fake.TickTime.createWithSeconds(14))];
   chorus.chain.comps.push(glow);                                        // keep glow
+  ref.hasMask = true;                                                   // ...and an Object Mask on the performer
   await sess.snapshot("event");
   await sess.bookmark("glow on the chorus", "technique");
   await sess.stop();
@@ -122,6 +123,9 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
   assert.ok(g, "glow rebuilt");
   assert.strictEqual(g.params[0].kfs.length, 2, "keyframes rebuilt");
   assert.ok(!ch.chain.comps.some((c) => c.matchName === "PR.ADBE Gaussian Blur"), "abandoned blur not reproduced");
+  // Object Mask: traced to the chorus clip in the reference, flagged on the generated chorus clip only
+  assert.deepStrictEqual(res.uiAssist.map((u) => [u.action, Math.round(u.atSec * 30)]), [["object_mask", Math.round(11.6 * 30)]]);
+  assert.ok(res.uiAssist[0].subject, "subject position attached for the click");
   const songClip = gen.audio[0].getTrackItems(1)[0];
   assert.strictEqual(songClip.projectItem, byAsset(song2.audioAssetId));
   // ---- the reference sequence is untouched

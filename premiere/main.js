@@ -294,6 +294,7 @@ views.generate = () => {
       ${p.result ? `<div class="${p.result.status === "succeeded" ? "ok" : "warn"}">Generated: ${esc(p.result.sequenceName)} (${esc(p.result.status)}),
         ${p.result.placed} placed, ${p.result.failed.length} failed, ${p.result.unsupported.length} unsupported</div>
         ${p.result.failed.map((f) => `<div class="bad">${esc(f.name || f.slotId)}: ${esc(f.error)}</div>`).join("")}
+        ${(p.result.uiAssist || []).map((u) => `<div class="warn">Add Object Mask on the performer: ${esc(u.name || u.slotId)} at ${fmt(u.atSec)}</div>`).join("")}
         ${p.result.unsupported.slice(0, 20).map((u) => `<div class="warn">${esc(u.property)}: ${esc(u.reason)}</div>`).join("")}` : ""}</div>`
       : `<div class="card muted">${esc(songName(p.songId))}: ${esc(p.skipped || "")}</div>`).join("")}`;
 };

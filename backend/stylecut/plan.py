@@ -104,6 +104,8 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             "refSourceInSec": slot.get("sourceInSec"),
             "components": slot.get("components") or [],
             "timeScale": round((seq_e - seq_s) / ref_len, 6) if ref_len > 0 else 1.0,
+            "uiAssist": ([{"action": "object_mask", "clipConfidence": slot["objectMask"]["confidence"],
+                           "evidence": slot["objectMask"]["evidence"]}] if slot.get("objectMask") else []),
             "mappingMethod": m1 if m1 == m2 else f"{m1}/{m2}",
             "confidence": conf, "warnings": w,
         }
@@ -150,6 +152,10 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             else:
                 warnings.append(f"Target section {i} ({label or sec.get('cluster')}, "
                                 f"{sec['startSec']:.1f}-{sec['endSec']:.1f}s) has no reference counterpart and is not covered.")
+    n_masks = sum(1 for p in placements if p.get("uiAssist"))
+    if n_masks:
+        warnings.append(f"{n_masks} clip(s) need an Object Mask on the performer: applied by UI assist when "
+                        "available, otherwise add it by hand (listed in the generation report).")
     confidence = max((p["confidence"] for p in placements), key=lambda c: _ORDER[c], default="manual_review")
     ar = aspect_ratio or production.doc["production"].get("defaultAspectRatio")
     return {

@@ -62,7 +62,9 @@ def song_time_mapping(final_seq: dict, production: Production, song_id: str) -> 
 
 
 def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, music: dict | None, *,
-                    previous: dict | None = None, explicit_intrinsic: list[str] | None = None) -> dict:
+                    previous: dict | None = None, explicit_intrinsic: list[str] | None = None,
+                    masked_clips: list[dict] | None = None) -> dict:
+    masked = {m["clipRef"]: m for m in masked_clips or []}
     warnings: list[str] = []
     unsupported: list[dict] = []
     song_start, song_in, w = song_time_mapping(final_seq, production, ref_song_id)
@@ -128,10 +130,19 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
             "speed": speed, "disabled": c.get("disabled"),
             "components": c.get("components") or [],
             "techniqueSignature": chain_signature(chain) if chain else None,
+            "objectMask": ({"confidence": masked[c.get("ref")]["confidence"], "evidence": masked[c.get("ref")]["evidence"]}
+                           if c.get("ref") in masked else None),
         })
     if final_seq.get("hasObjectMask"):
-        unsupported.append({"property": "object_mask", "clipRef": None,
-                            "reason": "ObjectMaskUtils.hasObjectMask reports presence only; masks must be recreated manually."})
+        if masked:
+            for ref, m in masked.items():
+                unsupported.append({"property": "object_mask", "clipRef": ref,
+                                    "reason": f"Object Mask inferred on this clip ({m['evidence']}, {m['confidence']}); "
+                                              "mask data is not exposed, so it is recreated by UI assist or by hand."})
+        else:
+            unsupported.append({"property": "object_mask", "clipRef": None,
+                                "reason": "ObjectMaskUtils.hasObjectMask reports presence only and the clip could not be "
+                                          "identified; masks must be recreated manually."})
     transitions = []
     for kind in ("videoTracks", "audioTracks"):
         for tr in final_seq.get(kind, []):

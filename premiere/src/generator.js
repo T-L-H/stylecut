@@ -21,12 +21,14 @@ class Report {
     this.placed = 0;
     this.failed = [];
     this.unsupported = [];
+    this.uiAssist = [];   // actions the API cannot do (Object Mask): for the UI assist (phase 16) or by hand
     this.warnings = [...(plan.warnings || [])];
   }
   fail(slot, why) { this.failed.push({ slotId: slot.slotId, name: slot.name, error: why }); }
   unsup(slot, what, why) { this.unsupported.push({ slotId: slot.slotId, property: what, reason: why }); }
   toJSON() {
     return { placed: this.placed, failed: this.failed, unsupported: this.unsupported, warnings: this.warnings,
+             uiAssist: this.uiAssist,
              status: this.failed.length === 0 ? (this.unsupported.length ? "partial" : "succeeded") : this.placed ? "partial" : "failed" };
   }
 }
@@ -186,6 +188,10 @@ async function placeOne(proj, seq, pl, items, report, opts) {
   if (pl.speed != null && Math.abs(pl.speed - 1) > 1e-6) report.unsup(pl, "speed", `reference speed ${pl.speed} cannot be set through the API`);
   await rebuildComponents(proj, item, pl, pl.trackKind, report);
   if (pl.reframe) await applyReframe(proj, item, pl, report);
+  for (const a of pl.uiAssist || []) {
+    report.uiAssist.push({ slotId: pl.slotId, name: pl.name, action: a.action, atSec: pl.startSec, endSec: pl.endSec,
+                           trackIndex: pl.trackIndex, subject: a.subject || null, status: "pending" });
+  }
   report.placed += 1;
   return item;
 }

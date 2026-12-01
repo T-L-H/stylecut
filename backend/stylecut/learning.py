@@ -41,11 +41,17 @@ def analyze_session(session: dict, snapshots: list[dict], events: list[dict] | N
 
     # 1. diff consecutive snapshots (refs flow forward through `match`)
     inferred: list[dict] = []
+    mask_events: list[dict] = []
     for prev, cur in zip(snaps, snaps[1:]):
+        step = []
         for ch in diff_snapshots(prev, cur):
             if seq_id and ch.get("sequenceId") not in (seq_id, None):
                 continue
-            inferred.append(_as_event(ch, sid, cur))
+            ev = _as_event(ch, sid, cur)
+            inferred.append(ev)
+            step.append(ev)
+        if any(e["eventType"] == "diff.object_mask_presence_changed" and e["afterState"] is True for e in step):
+            mask_events.append(_attribute_object_mask(step, _seq(cur, seq_id), cur, bookmarks))
     first = snaps[0]
     final = snaps[-1]
     final_seq = _seq(final, seq_id)
@@ -86,6 +92,10 @@ def analyze_session(session: dict, snapshots: list[dict], events: list[dict] | N
         warnings.append("The final sequence contains Object Mask(s). Premiere's UXP API reports only presence "
                         "(ObjectMaskUtils.hasObjectMask); mask shapes, the masked clip and refinement history "
                         "cannot be read or reproduced and must be recreated manually.")
+    masked_refs = _masked_clips(mask_events, final_seq)
+    if final_seq and final_seq.get("hasObjectMask") and not masked_refs:
+        warnings.append("An Object Mask exists but StyleCut could not tell which clip has it. Bookmark the clip "
+                        "(category: masking) next time, or mark it in the Blueprint.")
     counts = defaultdict(int)
     for e in experiments:
         counts[e["experimentStatus"]] += 1
@@ -96,10 +106,61 @@ def analyze_session(session: dict, snapshots: list[dict], events: list[dict] | N
         "experiments": experiments,
         "finalSnapshotId": final["snapshotId"],
         "finalSequence": final_seq,
+        "objectMaskEvents": mask_events,
+        "objectMaskedClips": masked_refs,
         "summary": {"snapshots": len(snaps), "observedEvents": len(events), "inferredChanges": len(inferred),
                     "bookmarks": len(bookmarks), "experiments": dict(counts)},
         "warnings": warnings,
     }
+
+
+def _attribute_object_mask(step: list[dict], seq: dict | None, snap: dict, bookmarks: list[dict]) -> dict:
+    """Which clip received the Object Mask that appeared in this snapshot step?
+
+    The API only reports presence, so evidence is ranked and labelled:
+      1. clips whose effect stack changed in the same step         -> medium
+      2. clips selected when the snapshot was taken                  -> low
+      3. a "masking" bookmark within 2 minutes that names a clip     -> low
+    """
+    changed = sorted({e["clipId"] for e in step if e.get("clipId") and e["eventType"] in (
+        "diff.effect_added", "diff.param_changed", "diff.keyframes_changed", "diff.effects_reordered")})
+    if len(changed) == 1:
+        return {"snapshotId": snap["snapshotId"], "timestamp": snap["timestamp"], "clipRef": changed[0],
+                "evidence": "effect stack changed in the same step", "confidence": "medium", "candidates": changed}
+    selected = []
+    if seq:
+        for loc in seq.get("selection") or []:
+            for c in _clips(seq):
+                if c["trackKind"] == loc.get("trackKind") and c["trackIndex"] == loc.get("trackIndex") \
+                        and str(c["startTicks"]) == str(loc.get("startTicks")):
+                    selected.append(c.get("ref"))
+    pool = [r for r in selected if not changed or r in changed] or selected
+    if len(pool) == 1:
+        return {"snapshotId": snap["snapshotId"], "timestamp": snap["timestamp"], "clipRef": pool[0],
+                "evidence": "clip selected when the mask appeared", "confidence": "low", "candidates": changed or selected}
+    t = parse_iso(snap["timestamp"])
+    for b in bookmarks:
+        if b.get("category") == "masking" and abs((parse_iso(b["timestamp"]) - t).total_seconds()) <= 120:
+            ref = b.get("clipId") or _resolve_locator(b, {"sequences": [seq]} if seq else None, seq.get("sequenceId") if seq else None)
+            if ref:
+                return {"snapshotId": snap["snapshotId"], "timestamp": snap["timestamp"], "clipRef": ref,
+                        "evidence": "masking bookmark", "confidence": "low", "candidates": [ref]}
+    return {"snapshotId": snap["snapshotId"], "timestamp": snap["timestamp"], "clipRef": None,
+            "evidence": "ambiguous" if (changed or selected) else "no evidence", "confidence": "manual_review",
+            "candidates": changed or selected}
+
+
+def _masked_clips(mask_events: list[dict], final_seq: dict | None) -> list[dict]:
+    """Attributed masks whose clip still exists in a final sequence that still has an Object Mask."""
+    if not final_seq or not final_seq.get("hasObjectMask"):
+        return []
+    final_refs = {c.get("ref") for c in _clips(final_seq)}
+    out, seen = [], set()
+    for e in mask_events:
+        if e["clipRef"] and e["clipRef"] in final_refs and e["clipRef"] not in seen:
+            seen.add(e["clipRef"])
+            out.append({"clipRef": e["clipRef"], "confidence": e["confidence"], "evidence": e["evidence"]})
+    return out
 
 
 def _resolve_locator(bookmark: dict, snap: dict | None, seq_id: str | None) -> str | None:

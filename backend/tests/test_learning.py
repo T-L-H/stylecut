@@ -78,6 +78,10 @@ def test_experiment_lifecycle_example_from_spec():
     assert rev["experimentStatus"] == "reverted" and rev["reversalCause"] == "values_restored"
     om = next(e for e in exps if e["subject"].startswith("object_mask"))
     assert om["experimentStatus"] == "retained" and om["confidence"] == "low"
+    # the mask appeared in the same step the glow was added to clip 0 -> attributed to that clip
+    assert res["objectMaskEvents"][0]["clipRef"] == main["affectedClipIds"][0]
+    assert res["objectMaskedClips"] == [{"clipRef": main["affectedClipIds"][0], "confidence": "medium",
+                                         "evidence": "effect stack changed in the same step"}]
     for e in exps:
         assert schema.errors("EditingExperiment", e) == []
 
@@ -102,3 +106,25 @@ def test_gap_warning_and_torn_inputs():
     res = learning.analyze_session({"sessionId": new_id(), "referenceSequenceId": SEQ}, snaps)
     assert any("gap" in w for w in res["warnings"])
     assert res["experiments"] == []
+
+
+def test_object_mask_attributed_by_selection():
+    s0 = sequence(SEQ, base_clips(), [])
+    s1 = sequence(SEQ, base_clips(), [], has_mask=True)
+    s1["selection"] = [{"trackKind": "video", "trackIndex": 0, "startTicks": base_clips()[1]["startTicks"]}]
+    snaps = [snapshot(ts(0), [s0]), snapshot(ts(1), [s1])]
+    res = learning.analyze_session({"sessionId": new_id(), "referenceSequenceId": SEQ}, snaps)
+    ev = res["objectMaskEvents"][0]
+    second_ref = res["finalSequence"]["videoTracks"][0]["items"][1]["ref"]
+    assert ev["clipRef"] == second_ref and ev["confidence"] == "low"
+    assert res["objectMaskedClips"][0]["clipRef"] == second_ref
+
+
+def test_object_mask_unattributable_warns():
+    s0 = sequence(SEQ, base_clips(), [])
+    s1 = sequence(SEQ, base_clips(), [], has_mask=True)
+    res = learning.analyze_session({"sessionId": new_id(), "referenceSequenceId": SEQ},
+                                   [snapshot(ts(0), [s0]), snapshot(ts(1), [s1])])
+    assert res["objectMaskEvents"][0]["clipRef"] is None
+    assert res["objectMaskedClips"] == []
+    assert any("could not tell which clip" in w for w in res["warnings"])

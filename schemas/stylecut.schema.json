@@ -287,7 +287,9 @@
         "videoTracks": { "type": "array", "items": { "$ref": "#/$defs/TrackState" } },
         "audioTracks": { "type": "array", "items": { "$ref": "#/$defs/TrackState" } },
         "markers": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "startTicks": { "$ref": "#/$defs/ticks" }, "durationTicks": { "$ref": "#/$defs/ticks" }, "comments": { "type": "string" }, "colorIndex": { "type": "integer" } } } },
-        "properties": { "type": "object", "description": "StyleCut values stored with Properties on the sequence (e.g. role=reference)." }
+        "properties": { "type": "object", "description": "StyleCut values stored with Properties on the sequence (e.g. role=reference)." },
+        "selection": { "type": "array", "description": "Selected clips when the snapshot was taken (used to attribute Object Masks).",
+          "items": { "type": "object", "properties": { "trackKind": { "enum": ["video", "audio"] }, "trackIndex": { "type": "integer" }, "startTicks": { "$ref": "#/$defs/ticks" } } } }
       }
     },
     "TrackState": {

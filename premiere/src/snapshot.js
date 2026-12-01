@@ -117,6 +117,22 @@ async function readTrack(track, kind, errors, opts, idCache) {
   return { index, name: track.name, muted: await safe(() => track.isMuted(), null), items, transitions };
 }
 
+// Selected clips as locators (kind, track, start). Used to attribute Object Masks, which the API
+// reports only as "present in this sequence".
+async function readSelection(seq, state, errors) {
+  const sel = await safe(() => seq.getSelection(), null, errors, "selection");
+  const items = sel ? await safe(() => sel.getTrackItems(), [], errors, "selection.items") : [];
+  const out = [];
+  for (const it of items || []) {
+    const trackIndex = await safe(() => it.getTrackIndex(), null);
+    const startTicks = ticksOf(await safe(() => it.getStartTime(), null));
+    if (trackIndex == null || startTicks == null) continue;
+    const inVideo = (state.videoTracks[trackIndex] || { items: [] }).items.some((c) => c.startTicks === startTicks);
+    out.push({ trackKind: inVideo ? "video" : "audio", trackIndex, startTicks });
+  }
+  return out;
+}
+
 async function readSequence(seq, opts = {}) {
   opts = { params: true, ...opts };
   const errors = [];
@@ -151,6 +167,7 @@ async function readSequence(seq, opts = {}) {
   };
   for (const t of await P.videoTracks(seq)) state.videoTracks.push(await readTrack(t, "video", errors, opts, idCache));
   for (const t of await P.audioTracks(seq)) state.audioTracks.push(await readTrack(t, "audio", errors, opts, idCache));
+  state.selection = await readSelection(seq, state, errors);
   return { state, errors };
 }
 

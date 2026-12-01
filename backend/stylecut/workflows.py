@@ -309,7 +309,8 @@ def analyze_reference(params, progress=None, cancel=None):
     atomic_write_json(tech_path, {"techniques": tech["techniques"], "updatedAt": now_iso()})
     prev_bp, _ = _latest(meta / "Blueprints" / params["blueprintId"]) if params.get("blueprintId") else (None, None)
     blue = bp.build_blueprint(final_seq, prod, song_id, music_a, previous=prev_bp,
-                              explicit_intrinsic=params.get("intrinsicMatchNames"))
+                              explicit_intrinsic=params.get("intrinsicMatchNames"),
+                              masked_clips=(analysis or {}).get("objectMaskedClips"))
     blue["warnings"] = tech["warnings"] + blue["warnings"]
     bp_path = meta / "Blueprints" / blue["blueprintId"] / f"v{blue['version']}.json"
     atomic_write_json(bp_path, blue)
@@ -370,6 +371,11 @@ def plan_generation(params, progress=None, cancel=None):
         if tgt_music is None:
             p["warnings"].insert(0, "Target song has no music analysis; timing scaled without beats (low confidence).")
         _add_reframing(p, blue, prod, prod_dir)
+        for pl in p["placements"]:
+            for act in pl.get("uiAssist") or []:
+                va = load_video_analysis(prod_dir, pl.get("assetId"))
+                act["subject"] = (va or {}).get("subject") or {"center": [0.5, 0.45], "source": "default",
+                                                              "confidence": "manual_review"}
         p["mapping"] = m
         path = prod_dir / "Metadata" / "Plans" / f"{p['planId']}.json"
         atomic_write_json(path, p)
