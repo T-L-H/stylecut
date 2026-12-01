@@ -45,14 +45,9 @@ async function cloneReference(proj, ref, name) {
 }
 
 async function emptySequence(proj, seq, keep = new Set()) {
-  const editor = ppro.SequenceEditor.getEditor(seq);
   const all = [];
   for (const t of [...(await P.videoTracks(seq)), ...(await P.audioTracks(seq))]) all.push(...P.clipItems(t).filter((it) => !keep.has(it)));
-  if (!all.length) return;
-  let selection = null;
-  ppro.TrackItemSelection.createEmptySelection((s) => { selection = s; });
-  for (const it of all) selection.addItem(it, true);
-  P.transact(proj, "StyleCut: clear clone", (c) => c.addAction(editor.createRemoveItemsAction(selection, false, ppro.Constants.MediaType.ANY)));
+  P.removeItems(proj, seq, all, "StyleCut: clear clone");
 }
 
 async function setAspect(proj, seq, aspect, report) {
@@ -334,10 +329,7 @@ async function placeTextLayers(proj, seq, texts, kept, plan, report) {
   // 4. layers (or spare copies) with no place in this song are removed (reported in the plan)
   const leftovers = [...pools.values()].flat().filter((it) => !placed.has(it));
   if (leftovers.length) {
-    let selection = null;
-    ppro.TrackItemSelection.createEmptySelection((s) => { selection = s; });
-    for (const it of leftovers) selection.addItem(it, true);
-    P.transactWith(proj, "StyleCut: remove unused text", () => [editor.createRemoveItemsAction(selection, false, ppro.Constants.MediaType.ANY)]);
+    P.removeItems(proj, seq, leftovers, "StyleCut: remove unused text");
   }
 }
 

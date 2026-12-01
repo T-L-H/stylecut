@@ -207,8 +207,9 @@ class Sequence {
 }
 class TrackItemSelection {
   constructor() { this.items = []; }
-  static createEmptySelection(cb) { cb(new TrackItemSelection()); return true; }
-  addItem(it) { this.items.push(it); return true; }
+  // Like Premiere 27.0: the selection is only valid inside the callback.
+  static createEmptySelection(cb) { const s = new TrackItemSelection(); cb(s); s.dead = true; return true; }
+  addItem(it) { if (this.dead) throw new Error("The script object is no longer valid."); this.items.push(it); return true; }
   removeItem(it) { this.items = this.items.filter((x) => x !== it); return true; }
   async getTrackItems() { return this.items; }
 }
@@ -244,6 +245,7 @@ class SequenceEditor {
     });
   }
   createRemoveItemsAction(sel) {
+    if (sel.dead) throw new Error("The script object is no longer valid.");
     return action(() => { for (const it of sel.items) it.track.items = it.track.items.filter((x) => x !== it); });
   }
 }

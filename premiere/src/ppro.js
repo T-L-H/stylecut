@@ -97,6 +97,23 @@ async function findOrCreateBin(proj, parentFolder, name) {
   return ppro.FolderItem.cast(again);
 }
 
+// Remove track items from a sequence as one transaction. Live finding (27.0): the TrackItemSelection handed to
+// createEmptySelection's (synchronous) callback is only valid inside it; using it afterwards throws "The script
+// object is no longer valid." So the selection is filled and the remove action executed within the callback.
+function removeItems(proj, seq, items, label) {
+  if (!items.length) return true;
+  const editor = ppro.SequenceEditor.getEditor(seq);
+  let err = null;
+  ppro.TrackItemSelection.createEmptySelection((sel) => {
+    try {
+      for (const it of items) sel.addItem(it, true);
+      transact(proj, label, (c) => c.addAction(editor.createRemoveItemsAction(sel, false, ppro.Constants.MediaType.ANY)));
+    } catch (e) { err = e; }
+  });
+  if (err) throw err;
+  return true;
+}
+
 // StyleCut values stored on the project or a sequence (persist with the .prproj).
 async function getProp(owner, name) {
   const props = await ppro.Properties.getProperties(owner);
@@ -110,5 +127,5 @@ async function setProps(proj, owner, values) {
 
 module.exports = {
   ppro, project, transact, transactWith, secs, ticks, sequenceById, videoTracks, audioTracks, clipItems,
-  transitionItems, allProjectItems, mediaPathOf, findOrCreateBin, getProp, setProps,
+  transitionItems, allProjectItems, mediaPathOf, findOrCreateBin, getProp, setProps, removeItems,
 };
