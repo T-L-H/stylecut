@@ -125,7 +125,9 @@ final class UIAssistRunner: ObservableObject {
     private func objectMask(_ req: UIAssistRequest) async -> UIAssistResult {
         guard let view = monitorView else { return .init(requestId: req.requestId, status: .needsUser, detail: "Calibrate the Program Monitor first") }
         guard !objectMaskShortcut.isEmpty else {
-            return .init(requestId: req.requestId, status: .needsUser, detail: "Set the Object Mask tool shortcut in Bridge settings")
+            // Live 27.0: "Object Mask Tool" has no default shortcut (Premiere › Keyboard Shortcuts).
+            return .init(requestId: req.requestId, status: .needsUser,
+                         detail: "Assign a shortcut to \"Object Mask Tool\" in Premiere › Keyboard Shortcuts (none by default), then enter it in Bridge › UI Assist")
         }
         guard let subj = req.subject, let sw = req.sourceWidth, let sh = req.sourceHeight else {
             return .init(requestId: req.requestId, status: .refused, detail: "missing subject or source size")
@@ -144,14 +146,19 @@ final class UIAssistRunner: ObservableObject {
         try? await Task.sleep(nanoseconds: 300_000_000)
         Input.click(at: point)
         try? await Task.sleep(nanoseconds: 1_500_000_000)  // selection preview
-        // Find a tracking button by its label and press it; otherwise hand back to the user.
+        // Live 27.0: the first Object Mask in a project shows an "Object Mask Data Storage" notice; dismiss it with OK.
         if let shot2 = await captureScreen(),
-           let box = Self.findText(in: shot2.image, matching: { $0.localizedCaseInsensitiveContains("track") }) {
-            Input.click(at: shot2.toScreen(box))
-            return .init(requestId: req.requestId, status: .done, detail: "subject clicked and tracking started", clickedAt: point)
+           Self.findText(in: shot2.image, matching: { $0.contains("Object Mask Data Storage") }) != nil,
+           let ok = Self.findText(in: shot2.image, matching: { $0.trimmingCharacters(in: .whitespaces) == "OK" }) {
+            Input.click(at: shot2.toScreen(ok))
+            try? await Task.sleep(nanoseconds: 500_000_000)
         }
+        // Live 27.0: clicking the subject creates "Object Mask (01)" under Effect Controls › Unassigned Masks at once.
+        // Tracking is started from the icon-only buttons on the "Tracker" row; there is no "Track" text button, and
+        // clicking the "Tracker" label does nothing. So never report tracking as started; hand it to the user.
         return .init(requestId: req.requestId, status: .needsUser,
-                     detail: "subject clicked; start tracking manually (Track button not found)", clickedAt: point)
+                     detail: "Object Mask created at the subject; start tracking with the ▶ button on the Tracker row in Effect Controls",
+                     clickedAt: point)
     }
 
     private func setSpeed(_ req: UIAssistRequest) async -> UIAssistResult {
