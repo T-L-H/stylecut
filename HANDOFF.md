@@ -10,9 +10,9 @@ _Living document. Updated at every milestone. Read this first when picking the p
 | Backend: production management (`backend/stylecut/production.py`) | Done | `pytest` |
 | Backend: music analysis (tempo, beats, downbeats, sections) | Done | `pytest`, synthetic audio |
 | Backend: performance sync (song ↔ take offset, drift, decision rules) | Done | `pytest`, simulated room audio |
-| Backend: snapshot diff / Learning Session analysis / experiments | Written | Tests in progress |
-| Backend: techniques, blueprint, style profile, mapping, generation plan | Written | Tests in progress |
-| Backend: local job server (HTTP 127.0.0.1 + file-queue fallback) | Written | Tests in progress |
+| Backend: snapshot diff / Learning Session analysis / experiments | Done | `pytest` (synthetic sessions + end-to-end) |
+| Backend: techniques, blueprint, style profile, mapping, generation plan | Done | `pytest` (synthetic sessions + end-to-end) |
+| Backend: local job server (HTTP 127.0.0.1 + file-queue fallback) | Done | `pytest` (synthetic sessions + end-to-end) |
 | Premiere UXP panel (`premiere/`) | Not started | Needs real Premiere |
 | iOS app (StyleCut Remote) | Not started | Needs Xcode + iPhone |
 | Mac app (StyleCut Bridge) | Not started | Needs Xcode |
