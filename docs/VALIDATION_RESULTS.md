@@ -302,7 +302,37 @@ Song A). Session `02317263-…` (14 snapshots, 18 events, 1 bookmark).
 - Not tested: low-confidence counts, mixed-styling `setText` (Adobe's sample says it collapses to one run), and
   "Fill extra sections" with duplicated text layers (blocked by the write problem; no repeated sections to fill here).
 
-## G. UI assist — checked without the Bridge; live run needs you
+## G. UI assist — PASS live (evening run), after Bridge fixes
+
+**Live run (with the user):** Object Mask shortcut **Ctrl+R** assigned in Premiere; Bridge › UI Assist: Accessibility
+and Screen Recording granted, shortcut `ctrl+r`, Program Monitor calibrated at Fit (159×283 pt at 466,136). Requests
+were written to `<root>/.backend/uiassist/inbox` exactly as the panel writes them, against C Test:
+- **Refusal:** a request whose target is the reference → `refused: "target is the reference sequence"`.
+- **Object Mask:** `needs_user: "Object Mask created at the subject; start tracking with the ▶ …"`, click at
+  (545.5, 263.4) = calibrated centre, 45 % height; Premiere showed **"Object Mask (01) - Smooth"** on the V1 clip at
+  31 s, on the subject. Took four fixes (below).
+- **Speed:** `done: "speed entered"`; API `getSpeed()` = **0.75** on the 30–34 s clip.
+- **Esc** anywhere switched the assist off (`uiAssistEnabled` 1 → 0, status "Stopped (Esc)").
+- Not done: the panel-driven round trip (`Run UI Assist` after Generate) — needs a reference whose mask is attributed
+  to a clip (bookmark with category "masking" during a Learning Session).
+
+**Bridge findings (all fixed, rebuilt, committed):**
+1. Ad-hoc signing gave every build a new identity: the Keychain prompt came back on every launch and the
+   Accessibility grant didn't apply. → Bridge is signed with the developer team (469VLNP4K9); after one "Always Allow"
+   and one re-grant, rebuilds kept both (verified: no prompt, Accessibility still granted).
+2. The pairing secret was read from the Keychain twice at launch (two prompts); the window then never became active
+   (clicks ignored for the user too). → read once. After the fix the window activates normally.
+3. Permission labels never refreshed. → re-checked on every poll; Screen Recording status + Grant button added;
+   a missing Screen Recording permission is reported as such (was "Program Monitor not visible").
+4. The click after Ctrl+R arrived as a **Ctrl-click** (Premiere opened its context menu). → synthetic events carry no
+   modifier flags; shortcuts release their modifiers.
+5. A click arriving together with the pointer move is ignored by the Object Mask tool. → approach + **1.5 s hover**
+   before the click; mask then created.
+6. Cmd-R with the Program Monitor focused toggles its **rulers**, not Speed/Duration. → the Bridge presses
+   **Clip › Speed/Duration…** through the menu bar (Accessibility), with Shift-3 (focus Timelines) + Cmd-R as fallback;
+   digit key codes added.
+
+### Earlier checks without the Bridge
 
 - **Object Mask tool shortcut:** Premiere › Keyboard Shortcuts › "Object Mask": **"Object Mask Tool" has no shortcut
   by default.** You assign it (StyleCut doesn't change Premiere settings); the Bridge message now says so.
@@ -331,6 +361,17 @@ mapping reuses the same project item in every song with high confidence (never "
 reference time for "same position" and uses the normal beat/section anchoring for "follow the music"; marked text
 layers keep their words. Test added (overlay following the chorus, stamp fixed over the intro). **Not yet tried live**
 (the running backend predates it; restart it from the Bridge first).
+
+## Premiere 27.0 stability: transient "The script object is no longer valid."
+
+During repeated generations (evening), Premiere began refusing scripting objects with "The script object is no longer
+valid.". Not only old handles: for a while even freshly fetched track items, project items and editors were refused,
+then accepted again (measured with a retry loop: recovered ~14 s after the first retry, ~1–2 min after the run). Once
+it persisted until Premiere was restarted (save, quit, reopen: everything worked again). Deleting a sequence alone
+did not trigger it; it appeared partway through a generation, after many edits.
+→ Generator: never keeps wrappers across transactions (items looked up by location, editor/chains/components/params
+fetched fresh), and retries a step with back-off (1, 2, 4, 8, 15, 30 s) on this error; the report says how long it
+waited. If it still fails: save, restart Premiere, reload the plugin.
 
 ## Apps: StyleCut Bridge
 
