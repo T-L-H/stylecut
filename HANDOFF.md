@@ -42,6 +42,31 @@ and unsigned builds of both apps (macOS). macOS minutes on a private repo count 
   compound transaction; never one transaction per clip. Stress: 261 placements in 3.1 s.
 - Live validation state, findings and the resume list: `docs/VALIDATION_RESULTS.md` (top).
 
+## Next session: start here (agreed 2026-12-01)
+
+1. **Example project "short2_1"** (open in Premiere Pro Beta, media relinked by the user). Copy the `.prproj` file
+   (never open the original in 27.0: it may be converted, or refuse if the Beta is newer), open the copy in Premiere
+   Pro 27.0, load StyleCut, and take a read-only snapshot. What it contains so far:
+   - **"Nested Sequence 06"** on V1 holds the real cuts, with keyframed Scale zooms. **New requirement:** analyze and
+     rebuild nested sequences.
+   - **Mister Horse (Animation Composer) adjustment layers** on V5–V7, short hits on the beat. A third-party
+     plugin: test whether its effect and settings can be read and recreated.
+   - **Type-tool word graphics** ("OK", "Break", …) with a textured fill, the Exclusion blend mode, Vector Motion
+     and Time Remapping. The words can't be read or written through the API; decide between templates and the
+     Bridge typing them.
+   - **Overlay and sound effects:** red overlay items on V3, sound-effect hits on A3 (use the reused role).
+   - **Reference render:** short2.mp4 sits after the nest in the timeline.
+2. **Remaining computer checks:**
+   - F: 16:9 output and Undo
+   - H: "Fill extra sections"
+   - G: the round trip started from the panel
+   - relinking media
+   - snapshot timing on a 3-minute song
+   - move/trim events
+   - subclip cleanup when regenerating, and filing once at the end of a batch
+3. **Then:** the real-iPhone pass, then remote approvals that work away from home (PLAN #11: iCloud database
+   (CloudKit) plus push notifications by default, a Tailscale-style VPN as an option).
+
 ## Where things stand
 
 | Area | State | Verified how |
