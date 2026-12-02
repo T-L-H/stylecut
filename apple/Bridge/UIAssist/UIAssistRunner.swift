@@ -191,7 +191,10 @@ final class UIAssistRunner: ObservableObject {
         }
         // The menu item can still be greyed out for a moment after the panel selects the clip: retry briefly.
         var opened = Input.pressMenu(of: app, path: ["Clip", "Speed/Duration"])
-        for _ in 0..<4 where !opened {
+        for attempt in 0..<4 where !opened {
+            // Live: right after the panel opens a sequence, keyboard focus is not in the Timeline and Premiere greys
+            // out Clip items. Focus the Timeline (Shift+3, "Timelines") — only while Premiere is in front.
+            if attempt == 0, Input.isFrontmost(app) { Input.pressShortcut("shift+3") }
             try? await Task.sleep(nanoseconds: 400_000_000)
             opened = Input.pressMenu(of: app, path: ["Clip", "Speed/Duration"])
         }

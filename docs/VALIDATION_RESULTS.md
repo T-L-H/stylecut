@@ -571,7 +571,16 @@ the cut) and `setForceSingleSided` where needed. The Mettle transitions are avai
   Premiere's dialog field and buttons are not exposed to Accessibility, so the value is typed.
 - **Fixed — wrong sequence in the Timeline.** The panel now opens the generated sequence (`proj.openSequence`)
   before each step and refuses to act if another sequence is in front.
-- **Live:** the 4 swooshes got "Change Clip Speed" and end exactly where planned, but they play at **42 %**
+- **Solved (2026-12-02 early):** the swoosh file is only **0.181 s** long, but the reference plays it at 60 % for
+  0.434 s, so that clip runs past the end of its media. Asking a subclip for 0.26 s made Premiere compute the speed
+  from the real 0.181 s (42 %).
+  - The generator now cuts a slowed clip no longer than its media (`ClipProjectItem.getMedia().duration`).
+  - The Bridge sets the speed; the panel stretches the clip to its planned end and verifies speed and length.
+  - The first step after opening a sequence found Clip › Speed/Duration greyed out because keyboard focus wasn't in
+    the Timeline. The Bridge now focuses it with Shift+3 (only while Premiere is in front) and retries; the panel
+    re-selects once.
+  - **Live: all 4 swooshes verified at 0.600, ending at 0.467 / 2.302 / 5.838 / 9.408 s, exactly as planned.**
+- *(earlier)* **Live:** the 4 swooshes got "Change Clip Speed" and end exactly where planned, but they play at **42 %**
   (Premiere's own dialog) instead of 60 %. Typing 60 into the dialog shows 18 frames, so the subclip's source span is
   ~0.18 s instead of 0.26 s. **Open:** find why the audio-only subclip is cut short. The subclip's in/out read as
   −400000 s through `ClipProjectItem.getInPoint/OutPoint`, so check the subclip times for audio-only media, or cut
