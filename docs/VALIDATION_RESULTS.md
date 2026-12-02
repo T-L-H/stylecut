@@ -1,5 +1,11 @@
 # Live Validation Results
 
+> **OPEN — macOS pop-up waiting for you (2026-12-02, ~04:30).** After rebuilding StyleCut Bridge, a system pop-up came
+> up (most likely Screen Recording or Accessibility for the new build; an earlier one came from my own `screencapture`
+> test and a System Events/Automation request). I did not answer it. While it is open the Bridge accepts UI-assist
+> requests but never answers, and its menus do not open. Please answer it (allow StyleCut Bridge), then the Object
+> Mask live test below can continue.
+
 > **Resolved (09:18):** the Keychain prompt was answered by hand; the rebuilt Bridge started the backend with the
 > tempo fix. Section D followed.
 
@@ -599,3 +605,33 @@ the cut) and `setForceSingleSided` where needed. The Mettle transitions are avai
 - Backend: 37/37 pytest pass (needed `pytest<9`: pytest 9.2 crashes on Python 3.10.0).
 - Panel test (`npm test`, Node 26): pass.
 - StyleCut Bridge builds (Xcode 16.2) and runs ad-hoc signed; launches the backend.
+
+
+### Object Masks through the Bridge (2026-12-02, 03:55–04:35) — partly working, open
+
+Test copy only (`short2_1 (StyleCut 27.0 copy)_1`), three steps: copied Nested Sequence 05 V1 and V4, copied
+Nested Sequence 06 V5.
+
+- **Reference untouched:** the saved copy has exactly the same mask components in the original nests as the 03:31
+  autosave from before any Object Mask run.
+- **Where to click — fixed:** Vision's person rectangles found nobody in Nested Sequence 05 (dark, blue-lit, the
+  performer half out of frame at the right edge; body-pose and face detection also found nothing). The Bridge now
+  falls back to Vision's foreground subject mask (`VNGenerateForegroundInstanceMaskRequest`), which found him.
+  Calibration is stored as JSON in `programMonitorRect` (now 168×298 at 493,114).
+- **Mask creation — works once, not reliably:** one Bridge click on the Nested Sequence 06 copy created
+  "Object Mask (01)" under Effect Controls › Unassigned Masks ("Create mask" in History), and the saved file shows it
+  on **Nest Live Test · Nested Sequence 06** (the copy). But the mask appeared only ~10–20 s later, apparently after
+  the next real mouse action. In full runs the panel moved on and saved first, so no mask was created; later runs that
+  waited 20 s created none at all.
+- **Changes:** the Bridge counts "Object Mask (NN)" labels on screen before the click and waits up to 20 s for a new
+  one, moving the pointer below the monitor after 4 s; it reports `maskSeen` (new `UIAssistResult.maskSeen` in
+  StyleCutKit). The panel marks the step verified only with `maskSeen` (the API's `hasObjectMask` is per sequence and
+  a copied nest already reports the reference's). When no person is found or no mask appears, it retries at 50 / 25 /
+  75 / 90 % of the clip (`setPlayerPosition` works: the playhead moved to 6.5 s). Bridge mouse down/up now carry a
+  click count of 1 from a HID-state event source. That last build was not tested: the pop-up above blocked it.
+- **Next:** after the pop-up, run one step (`require('./dev/fresh_uiassist.js').run('object_mask',{only:[2]})`),
+  watch History for "Create mask". If the click still only previews, try a second click or a real double-click, or
+  commit with Return.
+- **Dev helpers:** `premiere/dev/fresh_uiassist.js` loads `src/uiassist.js` fresh from disk (UXP has no
+  `require.cache`); `premiere/dev/transition_handles_probe.js` (read-only) compares clips around the 4 misaligned
+  transition cuts in the reference IMG_4955 and the generated sequence. Not run yet.

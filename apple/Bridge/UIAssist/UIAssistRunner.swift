@@ -137,15 +137,11 @@ final class UIAssistRunner: ObservableObject {
             return .init(requestId: req.requestId, status: .needsUser,
                          detail: "Assign a shortcut to \"Object Mask Tool\" in Premiere › Keyboard Shortcuts (none by default), then enter it in Bridge › UI Assist")
         }
-        guard let subj = req.subject, let sw = req.sourceWidth, let sh = req.sourceHeight else {
-            return .init(requestId: req.requestId, status: .refused, detail: "missing subject or source size")
+        // Keys and clicks go to whatever app is in front: only act when it is Premiere.
+        guard let app = premiereApp(), await Input.bringToFront(app) else {
+            return .init(requestId: req.requestId, status: .needsUser, detail: "Premiere was not in front, so nothing was clicked")
         }
-        guard let point = ProgramMonitorGeometry.subjectScreenPoint(
-            subjectNorm: subj, sourceWidth: sw, sourceHeight: sh, scalePercent: req.scalePercent ?? 100,
-            positionPx: req.positionPx ?? UIPoint(x: req.frameWidth / 2, y: req.frameHeight / 2),
-            frameWidth: req.frameWidth, frameHeight: req.frameHeight, monitorView: view) else {
-            return .init(requestId: req.requestId, status: .needsUser, detail: "subject is outside the visible frame")
-        }
+        try? await Task.sleep(nanoseconds: 400_000_000)   // let the Program Monitor redraw the frame at the playhead
         // Make sure the Program panel is visible before clicking into it.
         guard let shot = await captureScreen() else {
             // Live: without Screen Recording permission the capture fails; say so instead of "not visible".
@@ -155,10 +151,22 @@ final class UIAssistRunner: ObservableObject {
         guard Self.findText(in: shot.image, matching: { $0.hasPrefix("Program") }) != nil else {
             return .init(requestId: req.requestId, status: .needsUser, detail: "Program Monitor not visible on screen")
         }
-        // Keys and clicks go to whatever app is in front: only act when it is Premiere.
-        guard let app = premiereApp(), await Input.bringToFront(app) else {
-            return .init(requestId: req.requestId, status: .needsUser, detail: "Premiere was not in front, so nothing was clicked")
+        // Where to click: the person Vision finds in the Program Monitor on the frame being shown (the exact frame,
+        // after every nest, scale and position); else the backend's estimate from the footage (median over the take).
+        var point: UIPoint? = Self.personPoint(in: shot, monitor: view)
+        var how = "person (or foreground subject) detected in the Program Monitor"
+        if point == nil, let subj = req.subject, let sw = req.sourceWidth, let sh = req.sourceHeight {
+            point = ProgramMonitorGeometry.subjectScreenPoint(
+                subjectNorm: subj, sourceWidth: sw, sourceHeight: sh, scalePercent: req.scalePercent ?? 100,
+                positionPx: req.positionPx ?? UIPoint(x: req.frameWidth / 2, y: req.frameHeight / 2),
+                frameWidth: req.frameWidth, frameHeight: req.frameHeight, monitorView: view)
+            how = "estimated subject position (no person detected on screen)"
         }
+        guard let point else {
+            return .init(requestId: req.requestId, status: .needsUser, detail: "no person found in the Program Monitor and no subject estimate")
+        }
+        // Effect Controls lists each mask as "Object Mask (01)", "(02)", …: count them now to see a new one appear.
+        let masksBefore = Self.countText(in: shot.image, matching: Self.isMaskLabel)
         Input.pressShortcut(objectMaskShortcut)
         try? await Task.sleep(nanoseconds: 300_000_000)
         guard Input.isFrontmost(app) else {
@@ -173,12 +181,49 @@ final class UIAssistRunner: ObservableObject {
             Input.click(at: shot2.toScreen(ok))
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
-        // Live 27.0: clicking the subject creates "Object Mask (01)" under Effect Controls › Unassigned Masks at once.
+        // Live 27.0 (short2_1 copy): the mask is committed ("Create mask" in History, "Object Mask (01)" under Effect
+        // Controls › Unassigned Masks) only some seconds after the click; when the panel moved on to the next clip at
+        // once, no mask was ever created. Wait until a new mask label shows, resting the pointer just below the
+        // Program Monitor after a few seconds (a pointer still hovering the frame kept the preview up).
+        var seen = false
+        let start = Date()
+        var nudged = false
+        while Date().timeIntervalSince(start) < 20 {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if let s = await captureScreen() {
+                if Self.findText(in: s.image, matching: { $0.contains("Object Mask Data Storage") }) != nil,
+                   let ok = Self.findText(in: s.image, matching: { $0.trimmingCharacters(in: .whitespaces) == "OK" }),
+                   Input.isFrontmost(app) {
+                    Input.click(at: s.toScreen(ok))
+                    continue
+                }
+                if Self.countText(in: s.image, matching: Self.isMaskLabel) > masksBefore { seen = true; break }
+            }
+            if !nudged && Date().timeIntervalSince(start) > 4 && Input.isFrontmost(app) {
+                Input.move(to: UIPoint(x: view.x + view.width / 2, y: view.y + view.height + 40))
+                nudged = true
+            }
+        }
         // Tracking is started from the icon-only buttons on the "Tracker" row; there is no "Track" text button, and
         // clicking the "Tracker" label does nothing. So never report tracking as started; hand it to the user.
+        guard seen else {
+            return .init(requestId: req.requestId, status: .needsUser,
+                         detail: "clicked the \(how) but no new Object Mask appeared in Effect Controls within 20 s",
+                         clickedAt: point, maskSeen: false)
+        }
         return .init(requestId: req.requestId, status: .needsUser,
-                     detail: "Object Mask created at the subject; start tracking with the ▶ button on the Tracker row in Effect Controls",
-                     clickedAt: point)
+                     detail: "Object Mask created at the \(how) (seen in Effect Controls); start tracking with the ▶ button on the Tracker row",
+                     clickedAt: point, maskSeen: true)
+    }
+
+    static func isMaskLabel(_ s: String) -> Bool { s.range(of: #"Object Mask \(\d+\)"#, options: .regularExpression) != nil }
+
+    static func countText(in image: CGImage, matching: (String) -> Bool) -> Int {
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        try? VNImageRequestHandler(cgImage: image).perform([req])
+        return (req.results ?? []).filter { $0.topCandidates(1).first.map { matching($0.string) } ?? false }.count
     }
 
     private func setSpeed(_ req: UIAssistRequest) async -> UIAssistResult {
@@ -265,6 +310,52 @@ final class UIAssistRunner: ObservableObject {
         } catch { return nil }
     }
 
+    /// The largest person Vision finds inside the calibrated Program Monitor area of a screenshot, as a screen point on
+    /// the upper body (where Premiere's Object Mask tool picks the person rather than the background).
+    static func personPoint(in shot: Shot, monitor view: UIRect) -> UIPoint? {
+        let scale = CGFloat(shot.image.width) / shot.frame.width
+        let crop = CGRect(x: (view.x - shot.frame.minX) * scale, y: (view.y - shot.frame.minY) * scale,
+                          width: view.width * scale, height: view.height * scale).integral
+        guard let img = shot.image.cropping(to: crop) else { return nil }
+        let req = VNDetectHumanRectanglesRequest()
+        req.upperBodyOnly = false
+        try? VNImageRequestHandler(cgImage: img).perform([req])
+        if let best = (req.results ?? []).max(by: { $0.boundingBox.width * $0.boundingBox.height < $1.boundingBox.width * $1.boundingBox.height }) {
+            let b = best.boundingBox   // normalised, bottom-left origin
+            return UIPoint(x: view.x + b.midX * view.width, y: view.y + (1 - (b.minY + b.height * 0.62)) * view.height)
+        }
+        // Live (short2_1, Nested Sequence 05): a dark, blue-lit performer half out of frame at the right edge; the
+        // human-rectangle, body-pose and face detectors found nothing, the foreground subject mask found him.
+        guard let p = foregroundPoint(in: img) else { return nil }
+        return UIPoint(x: view.x + p.x * view.width, y: view.y + p.y * view.height)
+    }
+
+    /// The largest foreground subject Vision separates from the background, as a normalised top-left-origin point
+    /// that lies ON the subject (its centroid, moved to the nearest subject pixel when the shape is hollow there).
+    static func foregroundPoint(in img: CGImage) -> CGPoint? {
+        let req = VNGenerateForegroundInstanceMaskRequest()
+        let handler = VNImageRequestHandler(cgImage: img)
+        guard (try? handler.perform([req])) != nil, let obs = req.results?.first, !obs.allInstances.isEmpty else { return nil }
+        var best: (area: Int, sx: Double, sy: Double, pts: [(Int, Int)], w: Int, h: Int)? = nil
+        for inst in obs.allInstances {
+            guard let buf = try? obs.generateScaledMaskForImage(forInstances: IndexSet(integer: inst), from: handler) else { continue }
+            CVPixelBufferLockBaseAddress(buf, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(buf, .readOnly) }
+            let w = CVPixelBufferGetWidth(buf), h = CVPixelBufferGetHeight(buf), row = CVPixelBufferGetBytesPerRow(buf) / 4
+            guard let base = CVPixelBufferGetBaseAddress(buf)?.assumingMemoryBound(to: Float32.self) else { continue }
+            var sx = 0.0, sy = 0.0, pts: [(Int, Int)] = []
+            for y in stride(from: 0, to: h, by: 2) { for x in stride(from: 0, to: w, by: 2) where base[y * row + x] > 0.5 {
+                sx += Double(x); sy += Double(y); pts.append((x, y))
+            } }
+            if pts.count > (best?.area ?? 0) { best = (pts.count, sx, sy, pts, w, h) }
+        }
+        // ignore specks: a subject must cover at least 1 % of the monitor
+        guard let b = best, Double(b.area) / Double(b.w * b.h / 4) >= 0.01 else { return nil }
+        let cx = b.sx / Double(b.area), cy = b.sy / Double(b.area)
+        let on = b.pts.min(by: { pow(Double($0.0) - cx, 2) + pow(Double($0.1) - cy, 2) < pow(Double($1.0) - cx, 2) + pow(Double($1.1) - cy, 2) })!
+        return CGPoint(x: Double(on.0) / Double(b.w), y: Double(on.1) / Double(b.h))
+    }
+
     static func findText(in image: CGImage, matching: (String) -> Bool) -> CGRect? {
         let req = VNRecognizeTextRequest()
         req.recognitionLevel = .accurate
@@ -287,9 +378,13 @@ enum Input {
     static func click(at p: UIPoint, hoverSec: Double = 0) {
         let pt = CGPoint(x: p.x, y: p.y)
         usleep(150_000)
+        // Live 27.0 (short2_1 copy): the Object Mask tool showed its red preview but never committed the mask on our
+        // click; mouse down/up now carry a click count of 1, as a real click does, from a HID-state event source.
+        let src = CGEventSource(stateID: .hidSystemState)
         func post(_ type: CGEventType, _ at: CGPoint) {
-            let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: .left)
+            let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: at, mouseButton: .left)
             e?.flags = []
+            if type == .leftMouseDown || type == .leftMouseUp { e?.setIntegerValueField(.mouseEventClickState, value: 1) }
             e?.post(tap: .cghidEventTap)
         }
         if hoverSec > 0 {
@@ -300,8 +395,14 @@ enum Input {
             post(.mouseMoved, pt)
         }
         post(.leftMouseDown, pt)
-        usleep(50_000)
+        usleep(90_000)
         post(.leftMouseUp, pt)
+    }
+
+    static func move(to p: UIPoint) {
+        let e = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: p.x, y: p.y), mouseButton: .left)
+        e?.flags = []
+        e?.post(tap: .cghidEventTap)
     }
 
     /// "cmd+r", "shift+o", "return", "o" … (US layout virtual key codes)

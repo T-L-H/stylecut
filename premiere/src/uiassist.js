@@ -103,6 +103,21 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
       await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${retryId}.json`), { ...req, requestId: retryId });
       res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${retryId}.json`), 120000, signal);
     }
+    const retryFrame = (r) => r.status === "needs_user" && (/no person found/i.test(r.detail || "") || (r.clickedAt && r.maskSeen === false));
+    if (u.action === "object_mask" && retryFrame(res)) {
+      // live: the frame half a second into a nest clip was almost black (the person lit up later); look at other
+      // frames of the clip before giving up, the way an editor scrubs to a frame where the subject is clear.
+      const len = u.endSec - u.atSec;
+      for (const f of [0.5, 0.25, 0.75, 0.9]) {
+        if (signal && signal.aborted) break;
+        await seq.setPlayerPosition(P.secs(u.atSec + len * f));
+        await new Promise((r) => setTimeout(r, 1200));
+        const tryId = uuid();
+        await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${tryId}.json`), { ...req, requestId: tryId });
+        res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${tryId}.json`), 120000, signal);
+        if (!retryFrame(res)) break;
+      }
+    }
     u.bridgeStatus = res.status;
     u.detail = res.detail;
     if (u.action === "set_speed" && res.status === "done") {
@@ -123,6 +138,12 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
       const lengthOk = end != null && Math.abs(end - u.endSec) < 1 / 30;
       u.status = sp != null && Math.abs(sp - u.speed) < 0.01 && lengthOk ? "verified" : "unverified";
       u.detail = `speed ${sp != null ? sp.toFixed(3) : "?"}, ends at ${end != null ? end.toFixed(3) : "?"} s (planned ${u.endSec.toFixed(3)} s)`;
+    } else if (u.action === "object_mask" && res.maskSeen != null) {
+      // The Bridge saw a new "Object Mask (NN)" appear in Effect Controls for the clip the panel selected. The API only
+      // tells whether a sequence has any mask (and a copied nest already reports the reference's), so this is the check.
+      u.status = res.maskSeen ? "verified" : "unverified";
+    } else if (u.action === "object_mask" && !res.clickedAt && res.status !== "done") {
+      u.status = "unverified";  // the Bridge clicked nothing (no person found, Premiere not in front, …)
     } else if (res.status === "done" || res.status === "needs_user") {
       await new Promise((r) => setTimeout(r, 1500));
       const after = JSON.stringify((await readSequence(seq)).state.videoTracks[u.trackIndex]);

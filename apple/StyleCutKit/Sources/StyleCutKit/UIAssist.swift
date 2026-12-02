@@ -78,7 +78,7 @@ public struct UIAssistRequest: Codable, Equatable, Sendable {
     /// Safety checks before any click. Returns a reason to refuse, or nil.
     public func refusalReason() -> String? {
         if sequenceId == referenceSequenceId { return "target is the reference sequence" }
-        if action == .objectMask && subject == nil { return "no subject position" }
+        // object_mask: the Bridge finds the person in the Program Monitor itself; `subject` is only a fallback.
         if action == .setSpeed && (speed ?? 0) <= 0 { return "invalid speed" }
         return nil
     }
@@ -93,7 +93,9 @@ public struct UIAssistResult: Codable, Equatable, Sendable {
     public var status: Status
     public var detail: String
     public var clickedAt: UIPoint?
-    public init(requestId: String, status: Status, detail: String, clickedAt: UIPoint? = nil) {
-        self.requestId = requestId; self.status = status; self.detail = detail; self.clickedAt = clickedAt
+    /// Object Mask: a new mask label appeared in Effect Controls after the click (seen on screen by the Bridge).
+    public var maskSeen: Bool?
+    public init(requestId: String, status: Status, detail: String, clickedAt: UIPoint? = nil, maskSeen: Bool? = nil) {
+        self.requestId = requestId; self.status = status; self.detail = detail; self.clickedAt = clickedAt; self.maskSeen = maskSeen
     }
 }
