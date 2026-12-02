@@ -342,6 +342,14 @@ def analyze_reference(params, progress=None, cancel=None):
     if final_seq is None:
         raise ValueError("Reference sequence not found in snapshot")
     music_a = load_music(prod_dir, song_id)
+    # Transitions and Object Masks the API cannot read come from the saved project file (prproj.py).
+    project_file, pf_warning = None, None
+    if params.get("projectPath"):
+        try:
+            from .prproj import read_project
+            project_file = read_project(params["projectPath"])
+        except Exception as e:  # unreadable file: analysis goes on without it
+            pf_warning = f"The project file could not be read ({e}); transitions and Object Masks are not copied."
     meta = prod_dir / "Metadata"
     tech_path = meta / "Techniques.json"
     existing = read_json(tech_path)["techniques"] if tech_path.exists() else []
@@ -355,7 +363,10 @@ def analyze_reference(params, progress=None, cancel=None):
                               ref_lyrics=load_lyrics(prod_dir, song_id),
                               reused_items=params.get("reusedItems"),
                               nested={s["sequenceId"]: s for s in (snap or {}).get("sequences", [])
-                                      if s.get("sequenceId") != final_seq.get("sequenceId")})
+                                      if s.get("sequenceId") != final_seq.get("sequenceId")},
+                              project_file=project_file)
+    if pf_warning:
+        blue["warnings"].append(pf_warning)
     n_text = sum(1 for s in blue["slots"] if s["role"] == "text")
     lyric_text = sum(1 for s in blue["slots"] if s.get("text") and s["text"]["kind"].startswith("lyric"))
     if n_text and load_lyrics(prod_dir, song_id) is None:

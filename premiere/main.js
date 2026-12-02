@@ -481,6 +481,8 @@ const actions = {
       productionDir: S.dir, songId: S.reference.songId, sessionId: S.reference.sessionId || undefined,
       reusedItems: S.reference.reusedItems || [],
       snapshotPath: snapPath, sequenceId: S.reference.sequenceId,
+      // transitions and Object Masks are read from the saved project file (the API cannot read them)
+      projectPath: proj.path || undefined,
       blueprintId: S.blueprint ? S.blueprint.blueprintId : undefined, profileId: S.profile ? S.profile.profileId : undefined,
     }, (p) => prog(0.4 + p * 0.6));
     await saveReference({ blueprintPath: r.blueprintPath, profilePath: r.profilePath });

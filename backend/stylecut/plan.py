@@ -183,7 +183,8 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             else:
                 warnings.append(f"Target section {i} ({label or sec.get('cluster')}, "
                                 f"{sec['startSec']:.1f}-{sec['endSec']:.1f}s) has no reference counterpart and is not covered.")
-    nests = _to_nest_time(placements, blueprint, warnings)
+    transitions = _transitions(blueprint, ref_music, tgt_music, lead, fps)
+    nests = _to_nest_time(placements, blueprint, warnings, transitions)
     n_masks = sum(1 for p in placements if p.get("uiAssist"))
     if n_masks:
         warnings.append(f"{n_masks} clip(s) need an Object Mask on the performer: applied by UI assist when "
@@ -200,7 +201,7 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
         "referenceSequenceId": blueprint.get("referenceSequenceId"),
         "nests": nests,
         "placements": sorted(placements, key=lambda p: (p["trackKind"], p["trackIndex"], p["startSec"])),
-        "transitions": _transitions(blueprint, ref_music, tgt_music, lead, fps),
+        "transitions": transitions,
         "warnings": warnings, "confidence": confidence,
     }
 
@@ -226,7 +227,8 @@ def _close_gaps(placements: list[dict], blueprint: dict, fps: float | None) -> N
                 a["warnings"].append("trimmed to avoid overlapping the next clip after retiming")
 
 
-def _to_nest_time(placements: list[dict], blueprint: dict, warnings: list[str]) -> list[dict]:
+def _to_nest_time(placements: list[dict], blueprint: dict, warnings: list[str],
+                  transitions: list[dict] | None = None) -> list[dict]:
     """Placements inside nested sequences were planned in top-sequence time like everything else. Convert them to their
     nest's own time: nest time = top time - (planned start of the clip showing the nest - its in point). Returns the
     nests to copy, deepest first (children are built before the parents that show them)."""
@@ -256,14 +258,28 @@ def _to_nest_time(placements: list[dict], blueprint: dict, warnings: list[str]) 
                 p["startSec"] = 0.0
         kept.append(p)
     placements[:] = kept
+    if transitions is not None:
+        keep_t = []
+        for t in transitions:
+            sid = t.get("sequenceId") or top
+            if sid not in offset:
+                continue
+            t["atSec"] = round(t["atSec"] - offset[sid], 6)
+            keep_t.append(t)
+        transitions[:] = keep_t
     return sorted(out, key=lambda n: -n["depth"])
 
 
 def _transitions(blueprint, ref_music, tgt_music, lead, fps) -> list[dict]:
+    """Each transition follows its cut (the edit point between the two clips) to the target song and keeps its length
+    and alignment. atSec is the cut in top-sequence time; nest transitions are converted with the placements."""
     out = []
     for t in blueprint.get("transitions") or []:
-        ts, m, c = map_song_time(ref_music, tgt_music, t["start"])
+        anchor_t = t.get("cut") or t["start"]
+        ts, m, c = map_song_time(ref_music, tgt_music, anchor_t)
         out.append({"trackKind": t["trackKind"], "trackIndex": t["trackIndex"], "matchName": t.get("matchName"),
-                    "name": t.get("name"), "atSec": round(snap(ts + lead, fps), 6),
+                    "name": t.get("name"), "sequenceId": t.get("sequenceId") or blueprint.get("referenceSequenceId"),
+                    "atSec": round(snap(ts + lead, fps), 6), "isCut": t.get("cut") is not None,
+                    "alignment": t.get("alignment"), "singleSided": bool(t.get("singleSided")),
                     "durationSec": t["durationSec"], "mappingMethod": m, "confidence": c})
     return out

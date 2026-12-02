@@ -527,6 +527,36 @@ it must be redone on the new take anyway. Premiere reports only *that* a nest ha
 UI assist has no clip to click. Next: let the user mark the masked clip(s) in the panel (like reused items), then the
 Bridge masks them in the copied nest.
 
+### Transitions and Object Masks from the saved project file (2026-12-01 night)
+
+The API can't list transitions or say which clip has an Object Mask; the saved `.prproj` (gzip XML) holds both.
+`backend/stylecut/prproj.py` reads it, read only.
+- **Transitions:** each one's match name, start/end, cut (start + Alignment), and whether it has clips on both sides.
+- **Object Masks:** an `AE.ADBE AEMask2` component whose second "Tracker" parameter (ParameterID 24) holds tracking
+  data. Drawn shape masks (the Premiere Composer graphics have 8) leave it empty.
+- **Ids:** a Sequence's ObjectUID equals the API's sequence id.
+
+The panel passes `proj.path` to the analysis. Only the last saved state is read; the blueprint warns about this.
+
+**On the example:**
+- 11 transitions on the main sequence's V2 (Mettle VR Mobius Zoom ×7, VR Spherical Blur ×4).
+- Object Masks on Nest 05 V1 (the Nest 03 clip) and V4 (the take), and on Nest 06 V5 (Nest 03). This corrects an
+  earlier hand trace.
+
+**Generator:** adds each transition at its cut, with the original length, `setTransitionAlignment` (fraction before
+the cut) and `setForceSingleSided` where needed. The Mettle transitions are available to scripts.
+`TransitionFactory.getVideoTransitionMatchNames()` lists 106 transitions.
+
+**Live, regenerating the example on the copy, then saving the copy and reading it back:**
+- **11/11 transitions** recreated with the right type at the exact cut, no duplicates; **7/11 identical** (cut,
+  length, alignment).
+- 4 cuts (0.701, 4.604, 7.44, 11.51 s) came back with alignment 0 (the whole transition after the cut), 2 of them
+  slightly shorter (0.267 vs 0.3, 0.317 vs 0.334 s). The clips' in/out points are identical to the original, and
+  adding the transitions one per transaction gave the same result. This looks like Premiere refusing the requested
+  alignment for lack of frames on the outgoing side of those copied graphics. **Open:** check the copies' graphic
+  media length, or keep the copy's own transitions when a layer doesn't move.
+- **Object Masks:** 3 UI-assist steps, each pointing at the right clip in the right copied nest.
+
 ## Apps: StyleCut Bridge
 
 - **Finding (fixed):** Bridge → Backend → **Stop** ended the backend, but the Bridge kept showing "Running", stopped

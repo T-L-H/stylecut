@@ -265,3 +265,51 @@ def test_nested_sequences_are_planned_inside_their_nests(world):
     assert schema.errors("GenerationPlan", pl) == []
     host = next(x for x in pl["placements"] if x.get("nestedSequenceId") == "nest-a")
     assert host["sequenceId"] == "ref-seq" and host["role"] == "nest" and host["components"][0]["params"]
+
+
+def test_project_file_transitions_and_object_masks(world, tmp_path):
+    """Live 27.0: the API cannot read transitions or say which clip has an Object Mask; the saved .prproj can. The
+    reader finds both (Object Mask = AEMask2 whose second Tracker param holds tracking data; shape masks do not), and
+    the blueprint/plan carry them: transitions follow their cut, masked clips (track 0 included) get the UI assist."""
+    import gzip
+    from stylecut.prproj import read_project
+    T = 254016000000
+    xml = f"""<?xml version="1.0"?><PremiereData>
+<Sequence ObjectUID="ref-seq"><Name>Reference</Name><TrackGroups><TrackGroup><Second ObjectRef="5"/></TrackGroup></TrackGroups></Sequence>
+<VideoClipTrack ObjectUID="trk0"><ClipTrack><Track><Index>0</Index></Track>
+  <ClipItems><TrackItems><TrackItem ObjectRef="10"/></TrackItems></ClipItems>
+  <TransitionItems><TrackItems><TrackItem ObjectRef="20"/></TrackItems></TransitionItems></ClipTrack></VideoClipTrack>
+<VideoTrackGroup ObjectID="5"><Tracks><Track ObjectURef="trk0"/></Tracks></VideoTrackGroup>
+<VideoClipTrackItem ObjectID="10"><ClipTrackItem><TrackItem><Start>{10 * T}</Start><End>{18 * T}</End></TrackItem></ClipTrackItem>
+  <Components ObjectRef="11"/></VideoClipTrackItem>
+<VideoComponentChain ObjectID="11"><ComponentChain><Components><Component Index="0" ObjectRef="12"/><Component Index="1" ObjectRef="15"/></Components></ComponentChain></VideoComponentChain>
+<VideoFilterComponent ObjectID="12"><Component><Params><Param Index="9" ObjectRef="13"/></Params></Component><MatchName>AE.ADBE AEMask2</MatchName></VideoFilterComponent>
+<ArbVideoComponentParam ObjectID="13"><ParameterID>24</ParameterID><Name>Tracker</Name><StartKeyframeValue Encoding="base64">FAAAAAAA</StartKeyframeValue></ArbVideoComponentParam>
+<VideoFilterComponent ObjectID="15"><Component><Params><Param Index="9" ObjectRef="16"/></Params></Component><MatchName>AE.ADBE AEMask2</MatchName></VideoFilterComponent>
+<ArbVideoComponentParam ObjectID="16"><ParameterID>24</ParameterID><Name>Tracker</Name><StartKeyframeValue Encoding="base64"/></ArbVideoComponentParam>
+<VideoTransitionTrackItem ObjectID="20"><TransitionTrackItem><TrackItem><Start>{int(9.5 * T)}</Start><End>{int(10.5 * T)}</End></TrackItem>
+  <HasOutgoingClip>true</HasOutgoingClip><HasIncomingClip>true</HasIncomingClip><Alignment>{T // 2}</Alignment>
+  <MatchName>AE.ADBE Cross Dissolve New</MatchName><DisplayName>Cross Dissolve</DisplayName></TransitionTrackItem></VideoTransitionTrackItem>
+</PremiereData>"""
+    path = tmp_path / "ref.prproj"
+    path.write_bytes(gzip.compress(xml.encode()))
+    pf = read_project(path)
+    s = pf["sequences"]["ref-seq"]
+    assert s["objectMaskClips"] == [{"trackKind": "video", "trackIndex": 0, "startTicks": str(10 * T), "endTicks": str(18 * T)}]
+    t = s["transitions"][0]
+    assert t["matchName"] == "AE.ADBE Cross Dissolve New" and t["cutTicks"] == str(10 * T)
+
+    p, songs, angles, takes, intro = world
+    s1, s2, _ = songs
+    seq = reference_sequence(p, songs, angles, intro)
+    ref_music = music_analysis(120, [("verse", 4), ("chorus", 4), ("verse", 4)])
+    blue = bp.build_blueprint(seq, p, s1["songId"], ref_music, project_file=pf)
+    masked = [x for x in blue["slots"] if x.get("objectMask")]
+    assert [(x["trackIndex"], x["start"]["absSec"]) for x in masked] == [(0, 10.0)]   # the chorus clip on track 0
+    tr = blue["transitions"][0]
+    assert tr["source"] == "project_file" and tr["alignment"] == 0.5 and abs(tr["durationSec"] - 1.0) < 1e-6
+    tgt_music = music_analysis(150, [("verse", 6), ("chorus", 4), ("verse", 4)])
+    pl = plan.build_plan(blue, mapping.auto_map(blue, p, s2["songId"]), p, s2["songId"], ref_music, tgt_music)
+    pt = pl["transitions"][0]
+    assert pt["isCut"] and abs(pt["atSec"] - (2.0 + 6 * 4 * 0.4)) < 1 / 30 + 1e-6   # follows the cut into the chorus
+    assert any(x.get("uiAssist") for x in pl["placements"])

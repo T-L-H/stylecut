@@ -65,14 +65,19 @@ def song_time_mapping(final_seq: dict, production: Production, song_id: str) -> 
 def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, music: dict | None, *,
                     previous: dict | None = None, explicit_intrinsic: list[str] | None = None,
                     masked_clips: list[dict] | None = None, ref_lyrics: dict | None = None,
-                    reused_items: list[dict] | None = None, nested: dict[str, dict] | None = None) -> dict:
+                    reused_items: list[dict] | None = None, nested: dict[str, dict] | None = None,
+                    project_file: dict | None = None) -> dict:
     """reused_items: clips the user marked in the reference timeline as the same in every song (intro, overlay,
     logo): [{trackKind, trackIndex, startTicks, timing: "fixed" | "follow"}]. They keep their project item.
 
     nested: sequenceId -> sequence state for the reference's nested sequences (snapshot taken with includeNests).
     A clip showing a nested sequence becomes a "nest" slot, and the nested sequence's clips become slots too, tagged
     with their sequenceId and timed through the nest (top time = nest time + offset), so they are mapped and retimed
-    like everything else; the generator copies the nest tree per song."""
+    like everything else; the generator copies the nest tree per song.
+
+    project_file: prproj.read_project() of the saved project. Its transitions (type, cut, alignment, length) replace
+    the API's unreadable ones, and its Object-Masked clips get the object_mask UI-assist step (live 27.0: the API
+    only says *that* a sequence has a mask)."""
     masked = {m["clipRef"]: m for m in masked_clips or []}
     warnings: list[str] = []
     unsupported: list[dict] = []
@@ -86,6 +91,15 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
     nests: list[dict] = []
     nested = nested or {}
     top_id = final_seq.get("sequenceId")
+    pf = (project_file or {}).get("sequences") or {}
+    tol = 0.5 / (fps or 30.0)
+
+    def file_mask(seq_id: str | None, c: dict) -> bool:
+        st = ticks_to_sec(c["startTicks"])
+        return c["trackKind"] == "video" and any(
+            m.get("trackIndex") is not None and int(m["trackIndex"]) == int(c["trackIndex"])
+            and abs(ticks_to_sec(m["startTicks"]) - st) <= tol
+            for m in (pf.get(seq_id) or {}).get("objectMaskClips") or [])
 
     def add_slots(seq: dict, off: float, seq_id: str | None, depth: int) -> None:
         for c in sorted(_clips(seq), key=lambda c: (c["trackKind"], c["trackIndex"], int(c["startTicks"]))):
@@ -163,7 +177,9 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
                          else None),
                 "reuse": ({"timing": reuse.get("timing") or "follow"} if reuse is not None else None),
                 "objectMask": ({"confidence": masked[c.get("ref")]["confidence"], "evidence": masked[c.get("ref")]["evidence"]}
-                               if c.get("ref") in masked else None),
+                               if c.get("ref") in masked else
+                               {"confidence": "high", "evidence": "Object Mask found on this clip in the saved project file"}
+                               if file_mask(seq_id, c) else None),
             })
             if nest_id:
                 child = nested.get(nest_id)
@@ -188,12 +204,12 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
 
     add_slots(final_seq, 0.0, top_id, 0)
     for n in nests:
-        if n["hasObjectMask"]:
+        if n["hasObjectMask"] and not (pf.get(n["sequenceId"]) or {}).get("objectMaskClips"):
             unsupported.append({"property": "object_mask", "clipRef": None,
                                 "reason": f"Object Mask inside nested sequence '{n['name']}' (presence only through the API). "
                                           "The copied nest keeps the reference's mask, but it follows the reference footage: "
                                           "redo it on the new take (UI assist or by hand)."})
-    if final_seq.get("hasObjectMask"):
+    if final_seq.get("hasObjectMask") and not (pf.get(top_id) or {}).get("objectMaskClips"):
         if masked:
             for ref, m in masked.items():
                 unsupported.append({"property": "object_mask", "clipRef": ref,
@@ -204,15 +220,31 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
                                 "reason": "ObjectMaskUtils.hasObjectMask reports presence only and the clip could not be "
                                           "identified; masks must be recreated manually."})
     transitions = []
-    for kind in ("videoTracks", "audioTracks"):
-        for tr in final_seq.get(kind, []):
-            for t in tr.get("transitions") or []:
-                s, e = ticks_to_sec(t.get("startTicks")), ticks_to_sec(t.get("endTicks"))
-                transitions.append({"trackKind": kind[:5], "trackIndex": tr.get("index"), "matchName": t.get("matchName"),
-                                    "name": t.get("name"),
-                                    "start": anchor(music, s - song_start + song_in, s),
-                                    "end": anchor(music, e - song_start + song_in, e),
-                                    "durationSec": e - s})
+    seq_offsets = [(top_id, final_seq, 0.0)] + [(n["sequenceId"], nested.get(n["sequenceId"]), n["offsetSec"]) for n in nests]
+    for seq_id, seq, off in seq_offsets:
+        if seq is None:
+            continue
+        from_file = (pf.get(seq_id) or {}).get("transitions")
+        if from_file is not None:
+            items = [dict(t) for t in from_file]
+        else:
+            items = [dict(t, trackKind=kind[:5], trackIndex=tr.get("index"))
+                     for kind in ("videoTracks", "audioTracks") for tr in seq.get(kind, []) for t in tr.get("transitions") or []]
+        for t in items:
+            s, e = ticks_to_sec(t.get("startTicks")) + off, ticks_to_sec(t.get("endTicks")) + off
+            cut = ticks_to_sec(t["cutTicks"]) + off if t.get("cutTicks") is not None else None
+            dur = e - s
+            transitions.append({"trackKind": t["trackKind"], "trackIndex": t.get("trackIndex"), "sequenceId": seq_id,
+                                "matchName": t.get("matchName"), "name": t.get("name"),
+                                "start": anchor(music, s - song_start + song_in, s),
+                                "end": anchor(music, e - song_start + song_in, e),
+                                "cut": anchor(music, cut - song_start + song_in, cut) if cut is not None else None,
+                                "alignment": round((cut - s) / dur, 4) if cut is not None and dur > 0 else None,
+                                "singleSided": (not t.get("hasIncomingClip", True)) or (not t.get("hasOutgoingClip", True)),
+                                "durationSec": dur, "source": "project_file" if from_file is not None else "api"})
+    if pf:
+        warnings.append("Transitions and Object Masks were read from the saved project file; save the project before "
+                        "analysing so changes since the last save are included.")
     return {
         "schemaVersion": SCHEMA_VERSION,
         "blueprintId": (previous or {}).get("blueprintId", new_id()),

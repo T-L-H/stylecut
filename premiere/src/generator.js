@@ -33,6 +33,7 @@ class Report {
   toJSON() {
     return { placed: this.placed, failed: this.failed, unsupported: this.unsupported, warnings: this.warnings,
              uiAssist: this.uiAssist, texts: this.texts || [], staleRetries: this.staleRetries,
+             transitionsAdded: this.transitionsAdded || 0,
              status: this.failed.length === 0 ? (this.unsupported.length ? "partial" : "succeeded") : this.placed ? "partial" : "failed" };
   }
 }
@@ -898,40 +899,55 @@ async function placeTextLayers(live, texts, kept, plan, report) {
   }
 }
 
-async function addTransitions(live, plan, report) {
+// Transitions come from the saved project file (backend prproj.py; the API cannot read them) with type, cut point,
+// length and alignment. Each is added at its cut: to the clip that starts there (else the one that ends there), with
+// the same length and alignment (AddTransitionOptions.setTransitionAlignment, fraction of the length before the cut).
+async function addTransitions(live, transitions, report) {
   const list = [];
-  (plan.transitions || []).forEach((t, k) => {
-    if (t.trackKind !== "video") { report.unsup({ slotId: "transition" }, "audio transition", "no audio transition API"); return; }
-    if (!t.matchName) { report.unsup({ slotId: "transition" }, t.name || "transition", "transition type unknown"); return; }
+  transitions.forEach((t, k) => {
+    if (t.trackKind !== "video") { report.unsup({ slotId: "transition" }, `${t.name || "audio transition"} (audio)`, "the API has no way to add audio transitions"); return; }
+    if (!t.matchName) { report.unsup({ slotId: "transition" }, t.name || "transition", "transition type unknown (save the project before analysing so it can be read from the file)"); return; }
     list.push({ key: `tr${k}`, t });
   });
   if (!list.length) return;
   const missing = new Set(), bad = new Map();
-  const failed = await batchEdit(live, "StyleCut: transitions", async ({ seq }) => {
-    missing.clear(); bad.clear();
+  const failed = new Map();
+  // One transaction for all (live: adding them one by one gave the same result).
+  for (const group of [list]) {
+  const f = await batchEdit(live, "StyleCut: transitions", async ({ seq }) => {
+    for (const { key } of group) { missing.delete(key); bad.delete(key); }
     const entries = [];
-    for (const { key, t } of list) {
-      let target = null, atStart = true;
-      for (const it of P.clipItems(await seq.getVideoTrack(t.trackIndex))) {
+    for (const { key, t } of group) {
+      const track = await seq.getVideoTrack(t.trackIndex);
+      let incoming = null, outgoing = null;
+      for (const it of track ? P.clipItems(track) : []) {
         const s = (await it.getStartTime()).seconds, e = (await it.getEndTime()).seconds;
-        if (Math.abs(s - t.atSec) < 0.05) { target = it; atStart = true; break; }
-        if (Math.abs(e - (t.atSec + t.durationSec)) < 0.05 || Math.abs(e - t.atSec) < 0.05) { target = it; atStart = false; }
+        if (Math.abs(s - t.atSec) < 0.02) incoming = it;
+        if (Math.abs(e - t.atSec) < 0.02) outgoing = it;
       }
+      const target = incoming || outgoing;
       if (!target) { missing.add(key); continue; }
       let tr, opts;
       try {
         tr = ppro.TransitionFactory.createVideoTransition(t.matchName);
-        opts = new ppro.AddTransitionOptions().setApplyToStart(atStart).setDuration(P.secs(t.durationSec));
+        opts = new ppro.AddTransitionOptions().setApplyToStart(Boolean(incoming)).setDuration(P.secs(t.durationSec));
+        if (t.alignment != null && typeof opts.setTransitionAlignment === "function") opts = opts.setTransitionAlignment(t.alignment) || opts;
+        if ((t.singleSided || !(incoming && outgoing)) && typeof opts.setForceSingleSided === "function") opts = opts.setForceSingleSided(true) || opts;
       } catch (e) { if (isStale(e)) throw e; bad.set(key, e.message); continue; }
       entries.push({ key, make: () => [target.createAddVideoTransitionAction(tr, opts)] });
     }
     return entries;
   });
+  for (const [k, v] of f) failed.set(k, v);
+  }
+  let added = 0;
   for (const { key, t } of list) {
     if (missing.has(key)) report.warnings.push(`No clip at ${t.atSec.toFixed(2)}s for transition ${t.name || t.matchName}.`);
     const why = bad.get(key) || failed.get(key);
     if (why) report.unsup({ slotId: "transition" }, t.name || t.matchName, why);
+    else if (!missing.has(key)) added += 1;
   }
+  report.transitionsAdded = (report.transitionsAdded || 0) + added;
 }
 
 // Nested sequences (live 27.0, the user's example short2_1): copying a sequence keeps its clips, effects and Object
@@ -1065,6 +1081,9 @@ async function buildSequence(live, plan, mine, ctx) {
     report.placed += 1;
   }
   await phase("Text layers", () => placeTextLayers(live, texts, kept, plan, report));
+  const refId = ctx.refId;
+  const mineTr = (plan.transitions || []).filter((t) => (t.sequenceId || refId) === ctx.ref);
+  if (mineTr.length) await phase("Transitions", () => addTransitions(live, mineTr, report));
   try {
     const added = await live.run("muting camera audio", async ({ seq }) => {
       if ((await seq.getAudioTrackCount()) <= cameraAudioTrack) return false;
@@ -1127,10 +1146,9 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal, re
     if (order.length > 1) progress(at, ref === refId ? "Main sequence" : `Nested sequence ${nests.find((n) => n.sequenceId === ref).name}`);
     // subclip names carry the sequence they are cut for: names are how the new subclips are found after cutting
     const label = ref === refId ? plan.sequenceName : `${plan.sequenceName} · ${nests.find((n) => n.sequenceId === ref).name}`;
-    placed.push(...await buildSequence(new Live(clones.get(ref), report, liveOpts), plan, mine, { ...ctx, label }));
+    placed.push(...await buildSequence(new Live(clones.get(ref), report, liveOpts), plan, mine, { ...ctx, label, ref, refId }));
   }
   progress(0.8, "Text layers");
-  await phase("Transitions", () => addTransitions(new Live(seqId, report, liveOpts), plan, report));
   // Filed last: live (27.0), moving 260 new subclips into a bin kept Premiere busy for minutes (effects waited 2 min
   // with filing first, under 1 s without), so the edit is finished before Premiere gets that work.
   if (fileSubclips && placed.length) {
