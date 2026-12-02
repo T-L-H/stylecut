@@ -558,6 +558,14 @@ the cut) and `setForceSingleSided` where needed. The Mettle transitions are avai
   adding the transitions one per transaction gave the same result. This looks like Premiere refusing the requested
   alignment for lack of frames on the outgoing side of those copied graphics. **Open:** check the copies' graphic
   media length, or keep the copy's own transitions when a layer doesn't move.
+- **Fixed (2026-12-02, 05:35):** `transition_handles_probe.js` showed the generated clips at those cuts identical to
+  the reference (same times and source in/out), and every incoming graphic starts at source 3599.975 s, the start of
+  its media: no frames before the in point, so a transition added through the API cannot be centred and Premiere
+  puts it after the cut. The reference's own transitions were made before that. The copy already has them, but the
+  generator moved every kept text layer aside ("park text") and back, which drops them, then added them again. Now a
+  text layer used once at the same time and length stays in place, and a transition whose clips all stayed is kept
+  instead of added again (`transitionsKept` in the result). Live on the test copy: 56 placed, 0 added, 11 kept; the
+  saved file shows the new sequence's 11 transitions **identical** to IMG_4955's (start, length, alignment).
 - **Object Masks:** 3 UI-assist steps, each pointing at the right clip in the right copied nest.
 
 ### Speed through the Bridge (2026-12-01 night) — works mechanically; one bug open

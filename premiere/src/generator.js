@@ -33,7 +33,7 @@ class Report {
   toJSON() {
     return { placed: this.placed, failed: this.failed, unsupported: this.unsupported, warnings: this.warnings,
              uiAssist: this.uiAssist, texts: this.texts || [], staleRetries: this.staleRetries,
-             transitionsAdded: this.transitionsAdded || 0,
+             transitionsAdded: this.transitionsAdded || 0, transitionsKept: this.transitionsKept || 0,
              status: this.failed.length === 0 ? (this.unsupported.length ? "partial" : "succeeded") : this.placed ? "partial" : "failed" };
   }
 }
@@ -791,10 +791,20 @@ async function textParams(item) {
 const pickText = (params, original) => params.find((p) => original != null && p.text === original) || params[0] || null;
 
 async function placeTextLayers(live, texts, kept, plan, report) {
-  if (!texts.length) return;
+  if (!texts.length) return [];
   const far = Math.max(...plan.placements.map((p) => p.endSec), 0) + 3600;
-  // 1. park every kept layer far beyond the end, 1000 s apart, so later moves never collide (moves are relative)
-  const parks = [...kept.values()].map((loc, k) => ({ key: `park${k}`, loc, target: far + 1000 * k }));
+  const need = {};
+  for (const pl of texts) need[baseSlot(pl.slotId)] = (need[baseSlot(pl.slotId)] || 0) + 1;
+  // A layer used once, at the same time and length as in the reference, stays where it is: moving layers apart drops
+  // the transitions between them, and adding a transition again through the API loses its alignment where a clip has
+  // no frames before its in point (live 27.0: 4 of 11 came back starting at the cut instead of centred on it).
+  const stays = new Set();
+  for (const [base, loc] of kept) {
+    const pl = need[base] === 1 && texts.find((t) => baseSlot(t.slotId) === base);
+    if (pl && Math.abs(pl.startSec - loc.start) <= EPS && Math.abs(pl.endSec - pl.startSec - loc.dur) <= EPS) stays.add(loc);
+  }
+  // 1. park every other kept layer far beyond the end, 1000 s apart, so later moves never collide (moves are relative)
+  const parks = [...kept.values()].filter((loc) => !stays.has(loc)).map((loc, k) => ({ key: `park${k}`, loc, target: far + 1000 * k }));
   try {
     const failed = await batchEdit(live, "StyleCut: park text", async ({ seq }) => {
       const entries = [];
@@ -817,8 +827,6 @@ async function placeTextLayers(live, texts, kept, plan, report) {
   // 2. repeated sections need copies: make them now, while everything is parked (20 s apart, no collisions)
   const pools = new Map();
   for (const [base, loc] of kept) pools.set(base, [loc]);
-  const need = {};
-  for (const pl of texts) need[baseSlot(pl.slotId)] = (need[baseSlot(pl.slotId)] || 0) + 1;
   const copies = [];
   for (const [base, n] of Object.entries(need)) {
     const loc = kept.get(base);
@@ -934,14 +942,21 @@ async function placeTextLayers(live, texts, kept, plan, report) {
       if (items.length) P.removeItems(proj, seq, items, "StyleCut: remove unused text");
     });
   }
+  // layers that never moved and kept their words' slot: their transitions in the copy are the reference's own
+  return [...stays].filter((loc) => used.has(loc)).map((loc) => ({ trackIndex: loc.trackIndex, start: loc.start, end: loc.start + loc.dur }));
 }
 
 // Transitions come from the saved project file (backend prproj.py; the API cannot read them) with type, cut point,
 // length and alignment. Each is added at its cut: to the clip that starts there (else the one that ends there), with
 // the same length and alignment (AddTransitionOptions.setTransitionAlignment, fraction of the length before the cut).
-async function addTransitions(live, transitions, report) {
+async function addTransitions(live, transitions, report, stayed = []) {
   const list = [];
+  // Every clip at the cut (on its track) is a layer that stayed in place from the reference: the copy still has the
+  // reference's own transition there, with its exact alignment, so it is kept rather than added again.
+  const at = (t, edge) => stayed.some((l) => l.trackIndex === t.trackIndex && Math.abs(l[edge] - t.atSec) < 0.02);
+  const keepOwn = (t) => t.trackKind === "video" && (t.singleSided ? at(t, "start") || at(t, "end") : at(t, "start") && at(t, "end"));
   transitions.forEach((t, k) => {
+    if (keepOwn(t)) { report.transitionsKept = (report.transitionsKept || 0) + 1; return; }
     if (t.trackKind !== "video") { report.unsup({ slotId: "transition" }, `${t.name || "audio transition"} (audio)`, "the API has no way to add audio transitions"); return; }
     if (!t.matchName) { report.unsup({ slotId: "transition" }, t.name || "transition", "transition type unknown (save the project before analysing so it can be read from the file)"); return; }
     list.push({ key: `tr${k}`, t });
@@ -1123,10 +1138,10 @@ async function buildSequence(live, plan, mine, ctx) {
     }
     report.placed += 1;
   }
-  await phase("Text layers", () => placeTextLayers(live, texts, kept, plan, report));
+  const stayed = (await phase("Text layers", () => placeTextLayers(live, texts, kept, plan, report))) || [];
   const refId = ctx.refId;
   const mineTr = (plan.transitions || []).filter((t) => (t.sequenceId || refId) === ctx.ref);
-  if (mineTr.length) await phase("Transitions", () => addTransitions(live, mineTr, report));
+  if (mineTr.length) await phase("Transitions", () => addTransitions(live, mineTr, report, stayed));
   try {
     const added = await live.run("muting camera audio", async ({ seq }) => {
       if ((await seq.getAudioTrackCount()) <= cameraAudioTrack) return false;
