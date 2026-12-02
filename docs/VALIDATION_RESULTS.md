@@ -31,6 +31,10 @@ checked; the live Bridge run needs you (permissions, shortcut, calibration).
 **Generation reliability (evening):** solved. See "Generation reliability" below. A phased generator runs a
 261-placement stress edit in 3.1 s with nothing failed and exact lip-sync.
 
+**Example project (evening):** analyzed read-only. One take, three levels of nests with Object Masks,
+Type-tool words, Premiere Composer effects (all built from Adobe's own effects, all readable), sound effects. See
+"Example project short2_1".
+
 **Not done yet:** G live run through the Bridge; the real-iPhone pass; F's 16:9 and Undo checks; H's generation with a
 template title (blocked by the write problem) and "Fill extra sections"; relink (B); 3-minute snapshot timing;
 move/trim events (D).
@@ -438,6 +442,52 @@ The "Stress C" sequence is left in Test Project to look at (260 subclips in `Sty
   is a follow-up.
 - **Running several songs in a row:** the next song's copy may wait while Premiere files the previous song's
   subclips. That is handled by the waits, but it is slow; filing once at the end of a batch would avoid it.
+
+## Example project "short2_1" (the user's real style) — read-only snapshot, 2026-12-01 evening
+
+Opened a **copy** in Premiere 27.0. Premiere converted it to `short2_1 (StyleCut 27.0 copy)_1.prproj`; the original is
+untouched. Snapshot via `premiere/dev/snapshot_dump.js`: 4 sequences in 255 ms, 0 read errors.
+
+**What the edit is:**
+- **Footage:** ONE continuous take (IMG_4955.MOV, 2160x3840, 59.94 fps), not a multi-cut. The style lives in the
+  layers on top of it. Song: RockWitU.m4a on A4. The sequence is 13 s.
+- **Nests, three levels deep:**
+  - IMG_4955 → Nested Sequence 06 → (Nest 05 on V1, Nest 03 on V5); Nest 05 → (Nest 03 on V1, IMG_4955.MOV on V2
+    and V4); Nest 03 → IMG_4955.MOV.
+  - The take appears three times with Lumetri Color.
+  - **Object Masks exist in Nest 05 and 06.** This is the subject-cutout layering (person on top, words behind).
+  - Keyframed Motion Scale on the nest clips (the zoom punches).
+- **Words (V2):** 18 Type-tool graphics (Text + Vector Motion). 11 transitions on that track are unreadable (known
+  27.0 limit). Rhythm: four quick words of ~0.23 s (14 frames), then one held word of 1.5–2.6 s, repeating about
+  every 3.5 s.
+- **"Mister Horse" effects:** these are **Premiere Composer** presets: adjustment-layer Graphics, plus a
+  `.aegraphic` template "Map - Digital 1 v2". They are built only from Adobe's own effects:
+  - Transform, Mirror, Lens Distortion, Alpha Adjust, Color Emboss (Legacy), Tint and Shape
+  - Transform, Mirror and Lens Distortion are keyframed
+
+  Every one of their settings is readable. **No third-party plugin effects**, so StyleCut can recreate all of these
+  by match name. Timing: hits on V5/V7 at 1.83, 5.37 and 8.94 s (the same ~3.5 s phrase), plus intro/outro pieces.
+- **Sound effects (Premiere Composer audio):** Soft Glitchy Hiss ×2 on A2 and Swoosh ×4 on A3. The swooshes are at
+  **speed 0.6**, which the API can't set (flagged).
+- **Readability overall:** every effect setting is readable except the Type-tool Source Text (50 values). Keyframed:
+  Transform 18, Mirror 16, Lens Distortion 8, Motion Scale 2, plus volume.
+
+**What StyleCut needs for this style (new work):**
+1. **Nested sequences:** copy the nest tree for each new song (copy each nest, then point the copies at each other
+   and at the new song's take), not just the top sequence. Today a copied top sequence would still reference the
+   original nests.
+2. **Object Mask inside nests:** the cutout lives in Nest 05/06. The UI assist must open the copied nest and mask
+   the person there.
+3. **Word graphics:**
+   - New lyric words for Type-tool text (not writable through the API: Bridge typing, or templates).
+   - Fit each word to the reference size (scale/crop, measured on screen).
+   - Recreate the 11 unreadable transitions by hand or with a default.
+4. **Phrase-locked timing:** the word groups and Premiere Composer hits follow ~3.5 s phrases. The planner should
+   anchor them to the new song's phrases (the existing beat/section anchoring, with the "reused, follow the music"
+   role).
+5. **Speed 0.6 on the swooshes:** not settable through the API. Report it, or keep the original clip if it is
+   reused.
+6. **59.94 fps, 4K vertical:** the generator's frame math already uses the sequence timebase. Confirm live.
 
 ## Apps: StyleCut Bridge
 
