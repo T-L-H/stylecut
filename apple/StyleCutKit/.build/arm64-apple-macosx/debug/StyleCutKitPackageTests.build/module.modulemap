@@ -1,0 +1,4 @@
+module StyleCutKitPackageTests {
+    header "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.build/StyleCutKitPackageTests-Swift.h"
+    requires objc
+}

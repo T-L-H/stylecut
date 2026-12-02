@@ -557,6 +557,27 @@ the cut) and `setForceSingleSided` where needed. The Mettle transitions are avai
   media length, or keep the copy's own transitions when a layer doesn't move.
 - **Object Masks:** 3 UI-assist steps, each pointing at the right clip in the right copied nest.
 
+### Speed through the Bridge (2026-12-01 night) — works mechanically; one bug open
+
+- **Fixed — safety bug in the Bridge.** It detected the Speed/Duration dialog by the word "Speed" anywhere on screen,
+  matched text in another app, and typed "60.00" + Return into that app (the Claude chat). Nothing in Premiere
+  changed. The Bridge now:
+  - brings Premiere to the front through Accessibility (`AXFrontmost`; `activate()` from the background Bridge was
+    ignored);
+  - finds Premiere's own "Clip speed / duration" window through Accessibility;
+  - types only when Premiere is frontmost and that dialog is its focused window;
+  - the Object Mask step also requires Premiere in front.
+
+  Premiere's dialog field and buttons are not exposed to Accessibility, so the value is typed.
+- **Fixed — wrong sequence in the Timeline.** The panel now opens the generated sequence (`proj.openSequence`)
+  before each step and refuses to act if another sequence is in front.
+- **Live:** the 4 swooshes got "Change Clip Speed" and end exactly where planned, but they play at **42 %**
+  (Premiere's own dialog) instead of 60 %. Typing 60 into the dialog shows 18 frames, so the subclip's source span is
+  ~0.18 s instead of 0.26 s. **Open:** find why the audio-only subclip is cut short. The subclip's in/out read as
+  −400000 s through `ClipProjectItem.getInPoint/OutPoint`, so check the subclip times for audio-only media, or cut
+  speed clips with in/out instead of a subclip. The panel's API check correctly reports these 4 as unverified.
+- **Esc stops the Bridge's UI Assist** (by design). Pressing Esc for any reason while it is on switches it off.
+
 ## Apps: StyleCut Bridge
 
 - **Finding (fixed):** Bridge → Backend → **Stop** ended the backend, but the Bridge kept showing "Running", stopped

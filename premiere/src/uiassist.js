@@ -58,7 +58,14 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
     if (refs.has(seqId)) { u.status = "refused"; u.detail = "points at a reference sequence"; continue; }
     const seq = await P.sequenceById(proj, seqId);
     if (!seq) { u.status = "failed"; u.detail = "sequence not found"; continue; }
+    // Live 27.0: setActiveSequence alone left another sequence in the Timeline panel, so Clip › Speed/Duration had
+    // nothing selected. openSequence shows it in the Timeline (a tab) before the Bridge acts.
+    if (typeof proj.openSequence === "function") await safe(() => proj.openSequence(seq), null);
     await proj.setActiveSequence(seq);
+    await new Promise((r) => setTimeout(r, 600));
+    // Never let the Bridge act while another sequence is in front: its Clip menu acts on whatever is selected there.
+    const front = await safe(() => proj.getActiveSequence(), null);
+    if (!front || front.guid.toString() !== seqId) { u.status = "failed"; u.detail = "could not bring the generated sequence to the Timeline"; continue; }
     const frame = await seq.getFrameSize();
     const kind = u.trackKind || "video";
     const clip = await clipAt(seq, u.trackIndex, u.atSec + 0.01, kind);

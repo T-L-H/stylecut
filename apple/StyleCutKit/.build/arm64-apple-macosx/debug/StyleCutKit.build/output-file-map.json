@@ -1,0 +1,65 @@
+{
+  "": {
+    "swift-dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/master.swiftdeps"
+  },
+  "/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/ChunkLedger.swift": {
+    "dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ChunkLedger.d",
+    "object": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ChunkLedger.swift.o",
+    "swiftmodule": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ChunkLedger~partial.swiftmodule",
+    "swift-dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ChunkLedger.swiftdeps"
+  },
+  "/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/Hashing.swift": {
+    "dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Hashing.d",
+    "object": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Hashing.swift.o",
+    "swiftmodule": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Hashing~partial.swiftmodule",
+    "swift-dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Hashing.swiftdeps"
+  },
+  "/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/JSONValue.swift": {
+    "dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/JSONValue.d",
+    "object": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/JSONValue.swift.o",
+    "swiftmodule": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/JSONValue~partial.swiftmodule",
+    "swift-dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/JSONValue.swiftdeps"
+  },
+  "/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/ManifestMerge.swift": {
+    "dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ManifestMerge.d",
+    "object": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ManifestMerge.swift.o",
+    "swiftmodule": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ManifestMerge~partial.swiftmodule",
+    "swift-dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ManifestMerge.swiftdeps"
+  },
+  "/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/Models.swift": {
+    "dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Models.d",
+    "object": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Models.swift.o",
+    "swiftmodule": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Models~partial.swiftmodule",
+    "swift-dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Models.swiftdeps"
+  },
+  "/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/Organizer.swift": {
+    "dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Organizer.d",
+    "object": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Organizer.swift.o",
+    "swiftmodule": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Organizer~partial.swiftmodule",
+    "swift-dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Organizer.swiftdeps"
+  },
+  "/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/ProductionStore.swift": {
+    "dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ProductionStore.d",
+    "object": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ProductionStore.swift.o",
+    "swiftmodule": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ProductionStore~partial.swiftmodule",
+    "swift-dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ProductionStore.swiftdeps"
+  },
+  "/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/Transport.swift": {
+    "dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Transport.d",
+    "object": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Transport.swift.o",
+    "swiftmodule": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Transport~partial.swiftmodule",
+    "swift-dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Transport.swiftdeps"
+  },
+  "/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/UIAssist.swift": {
+    "dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/UIAssist.d",
+    "object": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/UIAssist.swift.o",
+    "swiftmodule": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/UIAssist~partial.swiftmodule",
+    "swift-dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/UIAssist.swiftdeps"
+  },
+  "/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/Wire.swift": {
+    "dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Wire.d",
+    "object": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Wire.swift.o",
+    "swiftmodule": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Wire~partial.swiftmodule",
+    "swift-dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Wire.swiftdeps"
+  }
+}

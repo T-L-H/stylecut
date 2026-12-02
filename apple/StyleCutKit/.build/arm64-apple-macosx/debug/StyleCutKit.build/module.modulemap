@@ -1,0 +1,4 @@
+module StyleCutKit {
+    header "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/StyleCutKit-Swift.h"
+    requires objc
+}

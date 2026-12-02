@@ -1,0 +1,112 @@
+client:
+  name: basic
+  file-system: device-agnostic
+tools: {}
+targets:
+  "PackageStructure": ["<PackageStructure>"]
+  "StyleCutKit-arm64-apple-macosx15.0-debug.module": ["<StyleCutKit-arm64-apple-macosx15.0-debug.module>"]
+  "StyleCutKitPackageTests-arm64-apple-macosx15.0-debug.module": ["<StyleCutKitPackageTests-arm64-apple-macosx15.0-debug.module>"]
+  "StyleCutKitPackageTests-arm64-apple-macosx15.0-debug.test": ["<StyleCutKitPackageTests-arm64-apple-macosx15.0-debug.test>"]
+  "StyleCutKitTests-arm64-apple-macosx15.0-debug.module": ["<StyleCutKitTests-arm64-apple-macosx15.0-debug.module>"]
+  "main": ["<StyleCutKit-arm64-apple-macosx15.0-debug.module>"]
+  "test": ["<StyleCutKit-arm64-apple-macosx15.0-debug.module>","<StyleCutKitPackageTests-arm64-apple-macosx15.0-debug.test>","<StyleCutKitTests-arm64-apple-macosx15.0-debug.module>"]
+default: "main"
+nodes:
+  "/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/":
+    is-directory-structure: true
+    content-exclusion-patterns: [".git",".build"]
+  "/Users/tlh/stylecut/apple/StyleCutKit/Tests/StyleCutKitTests/":
+    is-directory-structure: true
+    content-exclusion-patterns: [".git",".build"]
+commands:
+  "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/sources":
+    tool: write-auxiliary-file
+    inputs: ["<sources-file-list>","/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/ChunkLedger.swift","/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/Hashing.swift","/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/JSONValue.swift","/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/ManifestMerge.swift","/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/Models.swift","/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/Organizer.swift","/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/ProductionStore.swift","/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/Transport.swift","/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/UIAssist.swift","/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/Wire.swift"]
+    outputs: ["/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/sources"]
+    description: "Write auxiliary file /Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/sources"
+
+  "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.build/sources":
+    tool: write-auxiliary-file
+    inputs: ["<sources-file-list>","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.derived/runner.swift"]
+    outputs: ["/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.build/sources"]
+    description: "Write auxiliary file /Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.build/sources"
+
+  "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.derived/runner.swift":
+    tool: test-entry-point-tool
+    inputs: []
+    outputs: ["/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.derived/runner.swift"]
+
+  "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.product/Objects.LinkFileList":
+    tool: write-auxiliary-file
+    inputs: ["<link-file-list>","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ChunkLedger.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Hashing.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/JSONValue.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ManifestMerge.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Models.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Organizer.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ProductionStore.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Transport.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/UIAssist.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Wire.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.build/runner.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitTests.build/StyleCutKitTests.swift.o"]
+    outputs: ["/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.product/Objects.LinkFileList"]
+    description: "Write auxiliary file /Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.product/Objects.LinkFileList"
+
+  "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitTests.build/sources":
+    tool: write-auxiliary-file
+    inputs: ["<sources-file-list>","/Users/tlh/stylecut/apple/StyleCutKit/Tests/StyleCutKitTests/StyleCutKitTests.swift"]
+    outputs: ["/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitTests.build/sources"]
+    description: "Write auxiliary file /Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitTests.build/sources"
+
+  "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/swift-version--58304C5D6DBC2206.txt":
+    tool: write-auxiliary-file
+    inputs: ["<swift-get-version>","/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"]
+    outputs: ["/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/swift-version--58304C5D6DBC2206.txt"]
+    always-out-of-date: "true"
+    description: "Write auxiliary file /Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/swift-version--58304C5D6DBC2206.txt"
+
+  "<StyleCutKit-arm64-apple-macosx15.0-debug.module>":
+    tool: phony
+    inputs: ["/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ChunkLedger.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Hashing.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/JSONValue.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ManifestMerge.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Models.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Organizer.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ProductionStore.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Transport.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/UIAssist.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Wire.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/Modules/StyleCutKit.swiftmodule"]
+    outputs: ["<StyleCutKit-arm64-apple-macosx15.0-debug.module>"]
+
+  "<StyleCutKitPackageTests-arm64-apple-macosx15.0-debug.module>":
+    tool: phony
+    inputs: ["/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.build/runner.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/Modules/StyleCutKitPackageTests.swiftmodule"]
+    outputs: ["<StyleCutKitPackageTests-arm64-apple-macosx15.0-debug.module>"]
+
+  "<StyleCutKitPackageTests-arm64-apple-macosx15.0-debug.test>":
+    tool: phony
+    inputs: ["/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.xctest/Contents/MacOS/StyleCutKitPackageTests"]
+    outputs: ["<StyleCutKitPackageTests-arm64-apple-macosx15.0-debug.test>"]
+
+  "<StyleCutKitTests-arm64-apple-macosx15.0-debug.module>":
+    tool: phony
+    inputs: ["/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitTests.build/StyleCutKitTests.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/Modules/StyleCutKitTests.swiftmodule"]
+    outputs: ["<StyleCutKitTests-arm64-apple-macosx15.0-debug.module>"]
+
+  "C.StyleCutKit-arm64-apple-macosx15.0-debug.module":
+    tool: shell
+    inputs: ["/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/ChunkLedger.swift","/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/Hashing.swift","/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/JSONValue.swift","/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/ManifestMerge.swift","/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/Models.swift","/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/Organizer.swift","/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/ProductionStore.swift","/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/Transport.swift","/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/UIAssist.swift","/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/Wire.swift","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/swift-version--58304C5D6DBC2206.txt","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/sources"]
+    outputs: ["/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ChunkLedger.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Hashing.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/JSONValue.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ManifestMerge.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Models.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Organizer.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ProductionStore.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Transport.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/UIAssist.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Wire.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/Modules/StyleCutKit.swiftmodule"]
+    description: "Compiling Swift Module 'StyleCutKit' (10 sources)"
+    args: ["/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc","-module-name","StyleCutKit","-emit-dependencies","-emit-module","-emit-module-path","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/Modules/StyleCutKit.swiftmodule","-output-file-map","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/output-file-map.json","-parse-as-library","-incremental","-c","@/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/sources","-I","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/Modules","-target","arm64-apple-macosx14.0","-enable-batch-mode","-index-store-path","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/index/store","-Onone","-enable-testing","-j10","-DSWIFT_PACKAGE","-DDEBUG","-module-cache-path","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/ModuleCache","-parseable-output","-parse-as-library","-emit-objc-header","-emit-objc-header-path","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/StyleCutKit-Swift.h","-swift-version","5","-sdk","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.2.sdk","-F","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks","-I","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-L","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-g","-Xcc","-isysroot","-Xcc","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.2.sdk","-Xcc","-F","-Xcc","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks","-Xcc","-fPIC","-Xcc","-g","-package-name","stylecutkit"]
+
+  "C.StyleCutKitPackageTests-arm64-apple-macosx15.0-debug.module":
+    tool: shell
+    inputs: ["/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.derived/runner.swift","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/swift-version--58304C5D6DBC2206.txt","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/Modules/StyleCutKitTests.swiftmodule","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.build/sources"]
+    outputs: ["/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.build/runner.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/Modules/StyleCutKitPackageTests.swiftmodule"]
+    description: "Compiling Swift Module 'StyleCutKitPackageTests' (1 sources)"
+    args: ["/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc","-module-name","StyleCutKitPackageTests","-emit-dependencies","-emit-module","-emit-module-path","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/Modules/StyleCutKitPackageTests.swiftmodule","-output-file-map","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.build/output-file-map.json","-parse-as-library","-incremental","-c","@/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.build/sources","-I","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/Modules","-target","arm64-apple-macosx14.0","-enable-batch-mode","-index-store-path","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/index/store","-Onone","-enable-testing","-j10","-DSWIFT_PACKAGE","-DDEBUG","-module-cache-path","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/ModuleCache","-parseable-output","-parse-as-library","-emit-objc-header","-emit-objc-header-path","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.build/StyleCutKitPackageTests-Swift.h","-sdk","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.2.sdk","-F","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks","-I","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-L","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-g","-Xcc","-isysroot","-Xcc","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.2.sdk","-Xcc","-F","-Xcc","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks","-Xcc","-fPIC","-Xcc","-g","-package-name","stylecutkit"]
+
+  "C.StyleCutKitPackageTests-arm64-apple-macosx15.0-debug.test":
+    tool: shell
+    inputs: ["/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ChunkLedger.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Hashing.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/JSONValue.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ManifestMerge.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Models.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Organizer.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/ProductionStore.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Transport.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/UIAssist.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKit.build/Wire.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.build/runner.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitTests.build/StyleCutKitTests.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.product/Objects.LinkFileList"]
+    outputs: ["/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.xctest/Contents/MacOS/StyleCutKitPackageTests"]
+    description: "Linking ./.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.xctest/Contents/MacOS/StyleCutKitPackageTests"
+    args: ["/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc","-L","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug","-o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.xctest/Contents/MacOS/StyleCutKitPackageTests","-module-name","StyleCutKitPackageTests","-Xlinker","-no_warn_duplicate_libraries","-Xlinker","-bundle","-Xlinker","-rpath","-Xlinker","@loader_path/../../../","@/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.product/Objects.LinkFileList","-target","arm64-apple-macosx14.0","-Xlinker","-add_ast_path","-Xlinker","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/Modules/StyleCutKit.swiftmodule","-Xlinker","-add_ast_path","-Xlinker","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/Modules/StyleCutKitPackageTests.swiftmodule","-Xlinker","-add_ast_path","-Xlinker","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/Modules/StyleCutKitTests.swiftmodule","-sdk","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.2.sdk","-F","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks","-I","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-L","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-g"]
+
+  "C.StyleCutKitTests-arm64-apple-macosx15.0-debug.module":
+    tool: shell
+    inputs: ["/Users/tlh/stylecut/apple/StyleCutKit/Tests/StyleCutKitTests/StyleCutKitTests.swift","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/swift-version--58304C5D6DBC2206.txt","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/Modules/StyleCutKit.swiftmodule","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitTests.build/sources"]
+    outputs: ["/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitTests.build/StyleCutKitTests.swift.o","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/Modules/StyleCutKitTests.swiftmodule"]
+    description: "Compiling Swift Module 'StyleCutKitTests' (1 sources)"
+    args: ["/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc","-module-name","StyleCutKitTests","-emit-dependencies","-emit-module","-emit-module-path","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/Modules/StyleCutKitTests.swiftmodule","-output-file-map","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitTests.build/output-file-map.json","-parse-as-library","-incremental","-c","@/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitTests.build/sources","-I","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/Modules","-target","arm64-apple-macosx14.0","-enable-batch-mode","-index-store-path","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/index/store","-Onone","-enable-testing","-j10","-DSWIFT_PACKAGE","-DDEBUG","-module-cache-path","/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/ModuleCache","-parseable-output","-parse-as-library","-swift-version","5","-sdk","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.2.sdk","-F","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks","-I","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-L","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib","-g","-Xcc","-isysroot","-Xcc","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.2.sdk","-Xcc","-F","-Xcc","/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks","-Xcc","-fPIC","-Xcc","-g","-package-name","stylecutkit"]
+
+  "PackageStructure":
+    tool: package-structure-tool
+    inputs: ["/Users/tlh/stylecut/apple/StyleCutKit/Sources/StyleCutKit/","/Users/tlh/stylecut/apple/StyleCutKit/Tests/StyleCutKitTests/","/Users/tlh/stylecut/apple/StyleCutKit/Package.swift","/Users/tlh/stylecut/apple/StyleCutKit/Package.resolved"]
+    outputs: ["<PackageStructure>"]
+    description: "Planning build"
+    allow-missing-inputs: true
+

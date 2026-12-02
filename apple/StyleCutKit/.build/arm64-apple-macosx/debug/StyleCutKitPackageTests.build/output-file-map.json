@@ -1,0 +1,11 @@
+{
+  "": {
+    "swift-dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.build/master.swiftdeps"
+  },
+  "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.derived/runner.swift": {
+    "dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.build/runner.d",
+    "object": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.build/runner.swift.o",
+    "swiftmodule": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.build/runner~partial.swiftmodule",
+    "swift-dependencies": "/Users/tlh/stylecut/apple/StyleCutKit/.build/arm64-apple-macosx/debug/StyleCutKitPackageTests.build/runner.swiftdeps"
+  }
+}

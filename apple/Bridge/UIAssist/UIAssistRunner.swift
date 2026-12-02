@@ -155,8 +155,15 @@ final class UIAssistRunner: ObservableObject {
         guard Self.findText(in: shot.image, matching: { $0.hasPrefix("Program") }) != nil else {
             return .init(requestId: req.requestId, status: .needsUser, detail: "Program Monitor not visible on screen")
         }
+        // Keys and clicks go to whatever app is in front: only act when it is Premiere.
+        guard let app = premiereApp(), await Input.bringToFront(app) else {
+            return .init(requestId: req.requestId, status: .needsUser, detail: "Premiere was not in front, so nothing was clicked")
+        }
         Input.pressShortcut(objectMaskShortcut)
         try? await Task.sleep(nanoseconds: 300_000_000)
+        guard Input.isFrontmost(app) else {
+            return .init(requestId: req.requestId, status: .needsUser, detail: "Premiere lost focus, so nothing was clicked")
+        }
         Input.click(at: point, hoverSec: 1.5)
         try? await Task.sleep(nanoseconds: 1_500_000_000)  // selection preview
         // Live 27.0: the first Object Mask in a project shows an "Object Mask Data Storage" notice; dismiss it with OK.
@@ -175,27 +182,54 @@ final class UIAssistRunner: ObservableObject {
     }
 
     private func setSpeed(_ req: UIAssistRequest) async -> UIAssistResult {
-        // Clip is selected by the panel. Open Clip › Speed/Duration… through the menu bar (Accessibility), which
-        // doesn't depend on panel focus. Live: Cmd-R toggled the Program Monitor's rulers when that panel had focus.
-        // Fallback: focus the Timeline (Shift-3, default "Timelines") and press Cmd-R.
-        if let app = premiereApp(), Input.pressMenu(of: app, path: ["Clip", "Speed/Duration"]) {
-            // pressed via the menu
-        } else {
-            Input.pressShortcut("shift+3")
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            Input.pressShortcut("cmd+r")
+        // Clip is selected by the panel, in the sequence it brought to the Timeline.
+        guard let app = premiereApp() else { return .init(requestId: req.requestId, status: .needsUser, detail: "Premiere Pro is not running") }
+        // Premiere must be in front BEFORE the dialog opens, so the dialog gets the keyboard (live: activate() from
+        // the background Bridge was ignored and the dialog opened behind another app's focus).
+        guard await Input.bringToFront(app) else {
+            return .init(requestId: req.requestId, status: .needsUser, detail: "Could not bring Premiere to the front; nothing was done")
         }
-        try? await Task.sleep(nanoseconds: 800_000_000)
-        guard let shot = await captureScreen() else {
+        guard Input.pressMenu(of: app, path: ["Clip", "Speed/Duration"]) else {
             return .init(requestId: req.requestId, status: .needsUser,
-                         detail: "Allow Screen Recording for StyleCut Bridge (System Settings › Privacy & Security › Screen & System Audio Recording), then retry")
+                         detail: "Clip › Speed/Duration is not available (no clip selected in the Timeline)")
         }
-        guard Self.findText(in: shot.image, matching: { $0.contains("Speed") }) != nil else {
+        // Live finding: the dialog used to be detected by the word "Speed" anywhere on screen, which matched text in
+        // another app; the value was then typed into that app. Premiere's own dialog is found through Accessibility.
+        var dialog: AXUIElement?
+        for _ in 0..<20 {
+            dialog = Input.window(of: app, titleContaining: "speed")
+            if dialog != nil { break }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        guard let dlg = dialog else {
             return .init(requestId: req.requestId, status: .needsUser, detail: "Speed/Duration dialog did not appear")
         }
-        Input.typeText(String(format: "%.2f", (req.speed ?? 1) * 100))
+        let value = String(format: "%g", ((req.speed ?? 1) * 100 * 100).rounded() / 100)
+        // 1. Accessibility only: set the Speed field (the first text field), read it back, press OK. No keyboard.
+        if let field = Input.descendants(of: dlg, role: kAXTextFieldRole as String).first,
+           AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, value as CFString) == .success,
+           Double((Input.attr(field, kAXValueAttribute as String) as? String) ?? "") == Double(value),
+           let ok = Input.descendants(of: dlg, role: kAXButtonRole as String).first(where: { Input.title($0) == "OK" }),
+           AXUIElementPerformAction(ok, kAXPressAction as CFString) == .success {
+            return .init(requestId: req.requestId, status: .done, detail: "speed \(value) % set (Accessibility)")
+        }
+        // 2. Keyboard (live 27.0: the dialog's field and buttons are not exposed to Accessibility), only into
+        //    Premiere's dialog: Premiere frontmost and the dialog its focused window.
+        _ = await Input.bringToFront(app)
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        guard Input.isFrontmost(app), let focused = Input.focusedWindow(of: app),
+              Input.title(focused).lowercased().contains("speed") else {
+            Input.press(button: "Cancel", in: dlg)
+            if Input.isFrontmost(app), let f = Input.focusedWindow(of: app), Input.title(f).lowercased().contains("speed") {
+                Input.pressShortcut("escape")   // Esc closes Premiere's dialog without changes
+            }
+            return .init(requestId: req.requestId, status: .needsUser,
+                         detail: "Premiere's dialog did not have the keyboard, so nothing was typed (close the Speed/Duration dialog if it is still open)")
+        }
+        Input.pressShortcut("cmd+a")
+        Input.typeText(value)
         Input.pressShortcut("return")
-        return .init(requestId: req.requestId, status: .done, detail: "speed entered")
+        return .init(requestId: req.requestId, status: .done, detail: "speed \(value) % entered")
     }
 
     // MARK: screen reading (ScreenCaptureKit + on-device Vision text recognition)
@@ -304,6 +338,51 @@ enum Input {
         guard let t = target else { return false }
         if let enabled = attr(t, kAXEnabledAttribute) as? Bool, !enabled { return false }
         return AXUIElementPerformAction(t, kAXPressAction as CFString) == .success
+    }
+
+    // MARK: Accessibility helpers (Premiere's own windows and controls)
+
+    static func attr(_ e: AXUIElement, _ name: String) -> AnyObject? {
+        var v: AnyObject?
+        return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+    }
+    static func title(_ e: AXUIElement) -> String { (attr(e, kAXTitleAttribute as String) as? String) ?? "" }
+    static func isFrontmost(_ app: NSRunningApplication) -> Bool {
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
+    }
+    /// Bring `app` to the front and confirm it. Through Accessibility (AXFrontmost), which works from a background
+    /// app; NSRunningApplication.activate() alone was ignored live.
+    @MainActor static func bringToFront(_ app: NSRunningApplication) async -> Bool {
+        if isFrontmost(app) { return true }
+        AXUIElementSetAttributeValue(AXUIElementCreateApplication(app.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        app.activate()
+        for _ in 0..<10 {
+            if isFrontmost(app) { return true }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return isFrontmost(app)
+    }
+    static func window(of app: NSRunningApplication, titleContaining needle: String) -> AXUIElement? {
+        let windows = (attr(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute as String) as? [AXUIElement]) ?? []
+        return windows.first { title($0).lowercased().contains(needle.lowercased()) }
+    }
+    static func focusedWindow(of app: NSRunningApplication) -> AXUIElement? {
+        guard let w = attr(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute as String) else { return nil }
+        return (w as! AXUIElement)
+    }
+    static func descendants(of e: AXUIElement, role: String, depth: Int = 8) -> [AXUIElement] {
+        guard depth > 0 else { return [] }
+        var out: [AXUIElement] = []
+        for c in (attr(e, kAXChildrenAttribute as String) as? [AXUIElement]) ?? [] {
+            if (attr(c, kAXRoleAttribute as String) as? String) == role { out.append(c) }
+            out += descendants(of: c, role: role, depth: depth - 1)
+        }
+        return out
+    }
+    static func press(button name: String, in e: AXUIElement) {
+        if let b = descendants(of: e, role: kAXButtonRole as String).first(where: { title($0) == name }) {
+            AXUIElementPerformAction(b, kAXPressAction as CFString)
+        }
     }
 
     static func typeText(_ s: String) {
