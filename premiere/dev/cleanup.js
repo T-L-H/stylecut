@@ -5,6 +5,7 @@ const ppro = require("premierepro");
 const P = require("../src/ppro");
 
 async function run(name) {
+  await require("./guard").requireTestCopy();
   if (!name || /Song A Master/.test(name)) throw new Error("refusing");
   const proj = await ppro.Project.getActiveProject();
   let n = 0;

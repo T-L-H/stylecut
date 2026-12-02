@@ -6,6 +6,7 @@ const storage = require("../src/storage");
 const { generate } = require("../src/generator");
 
 async function run(planPath, blueprintPath, { save = false, settleSec = 15 } = {}) {
+  await require("./guard").requireTestCopy();
   globalThis.__run = "running";
   await new Promise((r) => setTimeout(r, settleSec * 1000));
   const plan = await storage.readJson(planPath);

@@ -127,6 +127,7 @@ class ProjectItem {
   async getItems() { premierepro.__getItemsCalls += 1; return this.items; }
   createBinAction(name) { return action(() => { const b = new ProjectItem(name, Constants.ProjectItemType.BIN); b.parent = this; this.items.push(b); }); }
   async getMediaFilePath() { return this.mediaPath; }
+  async getMedia() { return { start: TickTime.createWithSeconds(0), duration: TickTime.createWithSeconds(this.duration) }; }
   // Like 27.0: a sequence's project item reports it (nested sequences)
   async isSequence() { return Boolean(this.sequence); }
   async getSequence() { return this.sequence || null; }

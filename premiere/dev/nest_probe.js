@@ -19,6 +19,7 @@ async function nestOf(item) {
 }
 
 async function run() {
+  await require("./guard").requireTestCopy();
   const out = [];
   const proj = await P.project();
   const seqs = await proj.getSequences();

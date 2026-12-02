@@ -416,6 +416,34 @@ async function placeMedia(live, media, byAsset, opts, report, seqName, progress)
   // Aim a quarter frame into the intended frame so flooring or rounding both land on it.
   const nudge = frame / 4;
   const known = new Set(items.keys());
+  // Live finding (27.0): the example's swooshes play at 60 % for 0.434 s, which needs 0.26 s of sound, but the file is
+  // only 0.181 s long: the reference clip simply runs past the end of its media. A cut that asks for more than the
+  // media has makes Premiere work the speed out from the real length (42 % instead of 60 %). So a slowed clip is cut
+  // no longer than its media, and the UI assist stretches it to its planned end after setting the speed.
+  const slowed = jobs.filter((j) => j.speed);
+  if (slowed.length) {
+    const lengths = await live.read("media lengths", async () => {
+      const out = {};
+      for (const j of slowed) {
+        if (out[j.pid] !== undefined) continue;
+        const media = await soft(async () => ppro.ClipProjectItem.cast(items.get(j.pid)).getMedia(), null);
+        const start = media ? await soft(async () => (await media.start).seconds, 0) : 0;
+        const dur = media ? await soft(async () => (await media.duration).seconds, null) : null;
+        out[j.pid] = dur != null ? start + dur : null;
+      }
+      return out;
+    });
+    for (const j of slowed) {
+      const end = lengths[j.pid];
+      if (end == null) continue;
+      const avail = end - (j.pl.sourceInSec || 0) - nudge;
+      if (avail > 0 && j.srcDur > avail) {
+        j.srcDur = avail;
+        j.expectEnd = j.pl.startSec + avail;
+        j.stretchTo = j.pl.endSec;   // after the speed change: the reference ran past its media too
+      }
+    }
+  }
 
   // 1. cut every source range
   const cutFailed = await batchEdit(live, "StyleCut: cut source ranges", async () => jobs.map((j) => ({
@@ -1084,7 +1112,7 @@ async function buildSequence(live, plan, mine, ctx) {
     if (j.speed) {
       report.uiAssist.push({ slotId: pl.slotId, name: pl.name, action: "set_speed", speed: j.speed, atSec: pl.startSec,
                              endSec: pl.endSec, trackKind: pl.trackKind, trackIndex: pl.trackIndex, sequenceId: live.seqId,
-                             status: "pending" });
+                             stretchToEnd: Boolean(j.stretchTo), status: "pending" });
     } else if (pl.speed != null && Math.abs(pl.speed - 1) > 1e-6) {
       report.unsup(pl, "speed", `reference speed ${pl.speed}${pl.reversed ? " (reversed)" : ""} cannot be set through the API`);
     }

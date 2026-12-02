@@ -269,7 +269,8 @@ test("nested sequences (the user's one-take style): every nest is copied, rebuil
   const TI = fake.__TrackItem, PI = fake.__ProjectItem, Seq = fake.__Sequence;
   const take = new PI("take.mov", fake.Constants.ProjectItemType.CLIP, "/m/take.mov", 120);
   take.parent = project.root; project.root.items.push(take);
-  const swoosh = new PI("Swoosh.wav", fake.Constants.ProjectItemType.CLIP, "/m/Swoosh.wav", 10);
+  // live example: the swoosh file is shorter than its slowed clip needs (0.181 s for 60 % over 0.434 s)
+  const swoosh = new PI("Swoosh.wav", fake.Constants.ProjectItemType.CLIP, "/m/Swoosh.wav", 0.4);
   swoosh.parent = project.root; project.root.items.push(swoosh);
   // reference: top shows Nest (V1, in 0); Nest holds the take (source 2 s in) and has an Object Mask
   const nest = new Seq(project, "Nested Sequence 05", 2160, 3840, 1, 1);
@@ -293,7 +294,7 @@ test("nested sequences (the user's one-take style): every nest is copied, rebuil
         components: [], text: null },
       // a swoosh at 60 % (live example): cut at 0.6 x its length, then the Bridge sets the speed
       { slotId: "swoosh", role: "reused", sequenceId: top.guid.toString(), trackKind: "audio", trackIndex: 0, name: "Swoosh",
-        reuseProjectItemId: swoosh.id, startSec: 2, endSec: 3, sourceInSec: 1, speed: 0.6, components: [], text: null },
+        reuseProjectItemId: swoosh.id, startSec: 2, endSec: 3, sourceInSec: 0, speed: 0.6, components: [], text: null },
     ],
   };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sc-nest-"));
@@ -317,9 +318,13 @@ test("nested sequences (the user's one-take style): every nest is copied, rebuil
   assert.ok(Math.abs(host[0].end - 8) < 1e-6);
   assert.deepStrictEqual(res.referenceSequenceIds.sort(), [top.guid.toString(), nest.guid.toString()].sort());
   const sw = genTop.audio[0].getTrackItems(1).find((c) => c.projectItem.master === swoosh);
-  assert.ok(sw && Math.abs(sw.start - 2) < 1e-6 && Math.abs(sw.end - 2.6) < 1e-6, JSON.stringify(sw && [sw.start, sw.end]));
+  // cut no longer than the media from its in point (0.4 - 1 = ... in point 1 > media: nothing left) -> see below
   const sp = res.uiAssist.find((u) => u.action === "set_speed");
   assert.ok(sp && sp.speed === 0.6 && sp.trackKind === "audio" && sp.sequenceId === res.sequenceId, JSON.stringify(res.uiAssist));
+  assert.ok(sw, "swoosh placed");
+  // plan: 1 s at 60 % = 0.6 s of source, but the media is 0.4 s: cut to the media's end, stretched after the speed step
+  assert.ok(sw.end - sw.start < 0.41 && sw.end - sw.start > 0.39, JSON.stringify([sw.start, sw.end]));
+  assert.strictEqual(sp.stretchToEnd, true);
   assert.ok(!res.unsupported.some((u) => u.property === "speed"));
   const after = JSON.stringify((await takeSnapshot([top], { opts: { includeNests: true } })).sequences);
   assert.ok(after === before, "the reference and its nests are untouched");

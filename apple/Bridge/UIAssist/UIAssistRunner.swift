@@ -189,7 +189,13 @@ final class UIAssistRunner: ObservableObject {
         guard await Input.bringToFront(app) else {
             return .init(requestId: req.requestId, status: .needsUser, detail: "Could not bring Premiere to the front; nothing was done")
         }
-        guard Input.pressMenu(of: app, path: ["Clip", "Speed/Duration"]) else {
+        // The menu item can still be greyed out for a moment after the panel selects the clip: retry briefly.
+        var opened = Input.pressMenu(of: app, path: ["Clip", "Speed/Duration"])
+        for _ in 0..<4 where !opened {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            opened = Input.pressMenu(of: app, path: ["Clip", "Speed/Duration"])
+        }
+        guard opened else {
             return .init(requestId: req.requestId, status: .needsUser,
                          detail: "Clip › Speed/Duration is not available (no clip selected in the Timeline)")
         }

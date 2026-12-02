@@ -72,6 +72,8 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
     if (!clip) { u.status = "failed"; u.detail = "clip not found"; continue; }
     await seq.setPlayerPosition(P.secs(u.atSec + Math.min(0.5, (u.endSec - u.atSec) / 2)));
     ppro.TrackItemSelection.createEmptySelection((sel) => { sel.addItem(clip, true); seq.setSelection(sel); });
+    // live: the first step right after opening a sequence found Clip › Speed/Duration greyed out; let it settle
+    await new Promise((r) => setTimeout(r, 500));
     const before = u.action === "object_mask" ? JSON.stringify((await readSequence(seq)).state.videoTracks[u.trackIndex]) : null;
     const hadMask = await safe(() => ppro.ObjectMaskUtils.hasObjectMask(seq), false);
     const m = kind === "video" ? await motionValues(clip) : { position: null, scale: null };
@@ -90,17 +92,37 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
       speed: u.action === "set_speed" ? u.speed : undefined,
     };
     await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${requestId}.json`), req);
-    const res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), 120000, signal);
+    let res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), 120000, signal);
+    if (res.status === "needs_user" && /not available/i.test(res.detail || "")) {
+      // live: the first step right after opening a sequence found the clip unselected; select it again and ask once more
+      await new Promise((r) => setTimeout(r, 1000));
+      const again = await clipAt(seq, u.trackIndex, u.atSec + 0.01, kind);
+      if (again) ppro.TrackItemSelection.createEmptySelection((sel) => { sel.addItem(again, true); seq.setSelection(sel); });
+      await new Promise((r) => setTimeout(r, 800));
+      const retryId = uuid();
+      await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${retryId}.json`), { ...req, requestId: retryId });
+      res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${retryId}.json`), 120000, signal);
+    }
     u.bridgeStatus = res.status;
     u.detail = res.detail;
     if (u.action === "set_speed" && res.status === "done") {
       // Verified through the API: the clip at this spot now plays at the requested speed and has its planned length.
       await new Promise((r) => setTimeout(r, 800));
-      const now = await clipAt(seq, u.trackIndex, u.atSec + 0.01, kind);
+      let now = await clipAt(seq, u.trackIndex, u.atSec + 0.01, kind);
+      let end = now ? (await now.getEndTime()).seconds : null;
+      // The media was shorter than the slowed clip needs (live: a 0.181 s swoosh at 60 % for 0.434 s): like the
+      // reference, the clip runs past the end of its media, so stretch it to its planned end now.
+      const frame = 1 / 120;
+      if (now && u.stretchToEnd && end != null && end < u.endSec - frame) {
+        const it = now;
+        await safe(async () => P.transactWith(proj, "StyleCut: clip length after speed", () => [it.createSetEndAction(P.secs(u.endSec))]), null);
+        now = await clipAt(seq, u.trackIndex, u.atSec + 0.01, kind);
+        end = now ? (await now.getEndTime()).seconds : null;
+      }
       const sp = now ? await safe(() => now.getSpeed(), null) : null;
-      const end = now ? (await now.getEndTime()).seconds : null;
-      u.status = sp != null && Math.abs(sp - u.speed) < 0.01 ? "verified" : "unverified";
-      u.detail = `speed ${sp}, ends at ${end != null ? end.toFixed(3) : "?"} s (planned ${u.endSec.toFixed(3)} s)`;
+      const lengthOk = end != null && Math.abs(end - u.endSec) < 1 / 30;
+      u.status = sp != null && Math.abs(sp - u.speed) < 0.01 && lengthOk ? "verified" : "unverified";
+      u.detail = `speed ${sp != null ? sp.toFixed(3) : "?"}, ends at ${end != null ? end.toFixed(3) : "?"} s (planned ${u.endSec.toFixed(3)} s)`;
     } else if (res.status === "done" || res.status === "needs_user") {
       await new Promise((r) => setTimeout(r, 1500));
       const after = JSON.stringify((await readSequence(seq)).state.videoTracks[u.trackIndex]);
