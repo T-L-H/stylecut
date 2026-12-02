@@ -143,18 +143,36 @@ final class UIAssistRunner: ObservableObject {
         }
         try? await Task.sleep(nanoseconds: 400_000_000)   // let the Program Monitor redraw the frame at the playhead
         // Make sure the Program panel is visible before clicking into it.
-        guard let shot = await captureScreen() else {
+        guard let firstShot = await captureScreen() else {
             // Live: without Screen Recording permission the capture fails; say so instead of "not visible".
             return .init(requestId: req.requestId, status: .needsUser,
                          detail: "Allow Screen Recording for StyleCut Bridge (System Settings › Privacy & Security › Screen & System Audio Recording), then retry")
         }
-        guard Self.findText(in: shot.image, matching: { $0.hasPrefix("Program") }) != nil else {
+        // Live: one capture right after bringing Premiere forward missed the "Program" label; look again briefly.
+        var shot = firstShot
+        var programTabFound = Self.findText(in: shot.image, matching: { $0.hasPrefix("Program") })
+        for _ in 0..<3 where programTabFound == nil {
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            if let again = await captureScreen() { shot = again; programTabFound = Self.findText(in: shot.image, matching: { $0.hasPrefix("Program") }) }
+        }
+        guard let programTab = programTabFound else {
             return .init(requestId: req.requestId, status: .needsUser, detail: "Program Monitor not visible on screen")
         }
+        // Live 27.0: the panel had just put the Timeline in focus, and a click into the Program Monitor of a panel that
+        // is not in focus only focuses it: the Object Mask tool previewed the person but made no mask (the very next
+        // click did). Focus the Program panel first by clicking its tab label (left part, away from its ≡ menu).
+        let tabPoint = shot.toScreen(CGRect(x: programTab.minX + programTab.width * 0.1, y: programTab.minY,
+                                            width: 0, height: programTab.height))
+        Input.click(at: tabPoint)
+        try? await Task.sleep(nanoseconds: 400_000_000)
         // Where to click: the person Vision finds in the Program Monitor on the frame being shown (the exact frame,
         // after every nest, scale and position); else the backend's estimate from the footage (median over the take).
-        var point: UIPoint? = Self.personPoint(in: shot, monitor: view)
-        var how = "person (or foreground subject) detected in the Program Monitor"
+        let found = Self.personPoint(in: shot, monitor: view)
+        var point: UIPoint? = found?.point
+        // Live (NS05 copy, 90 % frame): the foreground fallback picked the lit couch, not the dark performer, and the
+        // mask went on the couch. So a mask made there is reported as made on a non-person, for the user to check.
+        var how = found?.isPerson == false ? "foreground object (no person detected; check it is the performer)"
+                                           : "person detected in the Program Monitor"
         if point == nil, let subj = req.subject, let sw = req.sourceWidth, let sh = req.sourceHeight {
             point = ProgramMonitorGeometry.subjectScreenPoint(
                 subjectNorm: subj, sourceWidth: sw, sourceHeight: sh, scalePercent: req.scalePercent ?? 100,
@@ -172,48 +190,82 @@ final class UIAssistRunner: ObservableObject {
         guard Input.isFrontmost(app) else {
             return .init(requestId: req.requestId, status: .needsUser, detail: "Premiere lost focus, so nothing was clicked")
         }
-        Input.click(at: point, hoverSec: 1.5)
-        try? await Task.sleep(nanoseconds: 1_500_000_000)  // selection preview
-        // Live 27.0: the first Object Mask in a project shows an "Object Mask Data Storage" notice; dismiss it with OK.
-        if let shot2 = await captureScreen(),
-           Self.findText(in: shot2.image, matching: { $0.contains("Object Mask Data Storage") }) != nil,
-           let ok = Self.findText(in: shot2.image, matching: { $0.trimmingCharacters(in: .whitespaces) == "OK" }) {
-            Input.click(at: shot2.toScreen(ok))
-            try? await Task.sleep(nanoseconds: 500_000_000)
+        // Live 27.0 (short2_1 copy): the tool first analyses the clip under a hovering pointer; a click before that
+        // creates nothing, a click after it creates the mask at once ("Create mask" in History, "Object Mask (01)"
+        // under Effect Controls › Unassigned Masks). The analysis took ~5-12 s and its red preview did not always
+        // show, so: hover (clicking as soon as the preview shows, else after 8 s), then look for the new mask label;
+        // up to 3 rounds, staying on the subject (moving away cancelled it).
+        let baseline = Self.monitorPixels(in: shot, monitor: view)
+        func dismissStorageNotice(_ s: Shot) -> Bool {
+            guard Self.findText(in: s.image, matching: { $0.contains("Object Mask Data Storage") }) != nil,
+                  let ok = Self.findText(in: s.image, matching: { $0.trimmingCharacters(in: .whitespaces) == "OK" }),
+                  Input.isFrontmost(app) else { return false }
+            Input.click(at: s.toScreen(ok))
+            return true
         }
-        // Live 27.0 (short2_1 copy): the mask is committed ("Create mask" in History, "Object Mask (01)" under Effect
-        // Controls › Unassigned Masks) only some seconds after the click; when the panel moved on to the next clip at
-        // once, no mask was ever created. Wait until a new mask label shows, resting the pointer just below the
-        // Program Monitor after a few seconds (a pointer still hovering the frame kept the preview up).
-        var seen = false
-        let start = Date()
-        var nudged = false
-        while Date().timeIntervalSince(start) < 20 {
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            if let s = await captureScreen() {
-                if Self.findText(in: s.image, matching: { $0.contains("Object Mask Data Storage") }) != nil,
-                   let ok = Self.findText(in: s.image, matching: { $0.trimmingCharacters(in: .whitespaces) == "OK" }),
-                   Input.isFrontmost(app) {
-                    Input.click(at: s.toScreen(ok))
-                    continue
+        var seen = false, clicks = 0, previewSeen = false
+        Input.hover(at: point)
+        round: for _ in 0..<3 {
+            let hoverStart = Date()
+            var k = 0
+            while Date().timeIntervalSince(hoverStart) < 8 {
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                guard Input.isFrontmost(app) else {
+                    return .init(requestId: req.requestId, status: .needsUser, detail: "Premiere lost focus, so nothing more was clicked",
+                                 clickedAt: clicks > 0 ? point : nil, maskSeen: false)
                 }
-                if Self.countText(in: s.image, matching: Self.isMaskLabel) > masksBefore { seen = true; break }
+                k += 1
+                Input.move(to: UIPoint(x: point.x + Double(k % 2), y: point.y))
+                if let s = await captureScreen(), Self.redShift(from: baseline, to: Self.monitorPixels(in: s, monitor: view)) > 0.02 {
+                    previewSeen = true
+                    break
+                }
             }
-            if !nudged && Date().timeIntervalSince(start) > 4 && Input.isFrontmost(app) {
-                Input.move(to: UIPoint(x: view.x + view.width / 2, y: view.y + view.height + 40))
-                nudged = true
+            Input.click(at: point)
+            clicks += 1
+            let clickedAt = Date()
+            while Date().timeIntervalSince(clickedAt) < 6 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let s = await captureScreen() else { continue }
+                if dismissStorageNotice(s) { continue }
+                if Self.countText(in: s.image, matching: Self.isMaskLabel) > masksBefore { seen = true; break round }
             }
         }
         // Tracking is started from the icon-only buttons on the "Tracker" row; there is no "Track" text button, and
         // clicking the "Tracker" label does nothing. So never report tracking as started; hand it to the user.
         guard seen else {
             return .init(requestId: req.requestId, status: .needsUser,
-                         detail: "clicked the \(how) but no new Object Mask appeared in Effect Controls within 20 s",
+                         detail: "clicked the \(how) \(clicks)× (preview \(previewSeen ? "seen" : "not seen")) but no new Object Mask appeared in Effect Controls",
                          clickedAt: point, maskSeen: false)
         }
         return .init(requestId: req.requestId, status: .needsUser,
-                     detail: "Object Mask created at the \(how) (seen in Effect Controls); start tracking with the ▶ button on the Tracker row",
+                     detail: "Object Mask created at the \(how) after \(clicks) click(s) (seen in Effect Controls); start tracking with the ▶ button on the Tracker row",
                      clickedAt: point, maskSeen: true)
+    }
+
+    /// The calibrated Program Monitor area of a screenshot, scaled to 60×100 RGBA.
+    static func monitorPixels(in shot: Shot, monitor view: UIRect) -> [UInt8] {
+        let scale = CGFloat(shot.image.width) / shot.frame.width
+        let crop = CGRect(x: (view.x - shot.frame.minX) * scale, y: (view.y - shot.frame.minY) * scale,
+                          width: view.width * scale, height: view.height * scale).integral
+        var px = [UInt8](repeating: 0, count: 60 * 100 * 4)
+        guard let img = shot.image.cropping(to: crop),
+              let ctx = CGContext(data: &px, width: 60, height: 100, bitsPerComponent: 8, bytesPerRow: 240,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return px }
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: 60, height: 100))
+        return px
+    }
+
+    /// Share of the monitor that turned markedly redder than in `base`: the Object Mask tool's red preview tint
+    /// (live: 12 % of the frame for a seated performer, 0 % without the preview).
+    static func redShift(from base: [UInt8], to now: [UInt8]) -> Double {
+        guard base.count == now.count, !base.isEmpty else { return 0 }
+        var n = 0
+        for i in stride(from: 0, to: now.count, by: 4) {
+            if (Int(now[i]) - Int(now[i + 2])) - (Int(base[i]) - Int(base[i + 2])) > 40 { n += 1 }
+        }
+        return Double(n) / Double(now.count / 4)
     }
 
     static func isMaskLabel(_ s: String) -> Bool { s.range(of: #"Object Mask \(\d+\)"#, options: .regularExpression) != nil }
@@ -312,7 +364,7 @@ final class UIAssistRunner: ObservableObject {
 
     /// The largest person Vision finds inside the calibrated Program Monitor area of a screenshot, as a screen point on
     /// the upper body (where Premiere's Object Mask tool picks the person rather than the background).
-    static func personPoint(in shot: Shot, monitor view: UIRect) -> UIPoint? {
+    static func personPoint(in shot: Shot, monitor view: UIRect) -> (point: UIPoint, isPerson: Bool)? {
         let scale = CGFloat(shot.image.width) / shot.frame.width
         let crop = CGRect(x: (view.x - shot.frame.minX) * scale, y: (view.y - shot.frame.minY) * scale,
                           width: view.width * scale, height: view.height * scale).integral
@@ -322,12 +374,12 @@ final class UIAssistRunner: ObservableObject {
         try? VNImageRequestHandler(cgImage: img).perform([req])
         if let best = (req.results ?? []).max(by: { $0.boundingBox.width * $0.boundingBox.height < $1.boundingBox.width * $1.boundingBox.height }) {
             let b = best.boundingBox   // normalised, bottom-left origin
-            return UIPoint(x: view.x + b.midX * view.width, y: view.y + (1 - (b.minY + b.height * 0.62)) * view.height)
+            return (UIPoint(x: view.x + b.midX * view.width, y: view.y + (1 - (b.minY + b.height * 0.62)) * view.height), true)
         }
         // Live (short2_1, Nested Sequence 05): a dark, blue-lit performer half out of frame at the right edge; the
         // human-rectangle, body-pose and face detectors found nothing, the foreground subject mask found him.
         guard let p = foregroundPoint(in: img) else { return nil }
-        return UIPoint(x: view.x + p.x * view.width, y: view.y + p.y * view.height)
+        return (UIPoint(x: view.x + p.x * view.width, y: view.y + p.y * view.height), false)
     }
 
     /// The largest foreground subject Vision separates from the background, as a normalised top-left-origin point
@@ -380,11 +432,13 @@ enum Input {
         usleep(150_000)
         // Live 27.0 (short2_1 copy): the Object Mask tool showed its red preview but never committed the mask on our
         // click; mouse down/up now carry a click count of 1, as a real click does, from a HID-state event source.
-        let src = CGEventSource(stateID: .hidSystemState)
+        let src = CGEventSource(stateID: .combinedSessionState)
         func post(_ type: CGEventType, _ at: CGPoint) {
             let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: at, mouseButton: .left)
             e?.flags = []
             if type == .leftMouseDown || type == .leftMouseUp { e?.setIntegerValueField(.mouseEventClickState, value: 1) }
+            // A real press has pressure 1.0; synthetic events default to 0, which a brush-like tool can ignore.
+            if type == .leftMouseDown { e?.setDoubleValueField(.mouseEventPressure, value: 1.0) }
             e?.post(tap: .cghidEventTap)
         }
         if hoverSec > 0 {
@@ -394,9 +448,19 @@ enum Input {
         } else {
             post(.mouseMoved, pt)
         }
+        post(.mouseMoved, pt)
+        usleep(60_000)
         post(.leftMouseDown, pt)
-        usleep(90_000)
+        usleep(160_000)
         post(.leftMouseUp, pt)
+        usleep(80_000)
+        post(.mouseMoved, CGPoint(x: pt.x + 1, y: pt.y))
+    }
+
+    /// Approach the point with small moves and rest there (the Object Mask tool previews the object under a hovering
+    /// pointer; a click that arrives together with the move is ignored).
+    static func hover(at p: UIPoint) {
+        for d in stride(from: 12.0, through: 0.0, by: -3.0) { move(to: UIPoint(x: p.x - d, y: p.y - d)); usleep(30_000) }
     }
 
     static func move(to p: UIPoint) {
@@ -408,24 +472,26 @@ enum Input {
     /// "cmd+r", "shift+o", "return", "o" … (US layout virtual key codes)
     static func pressShortcut(_ spec: String) {
         let parts = spec.lowercased().split(separator: "+").map(String.init)
-        var flags = CGEventFlags()
-        for m in parts.dropLast() {
-            switch m { case "cmd": flags.insert(.maskCommand); case "shift": flags.insert(.maskShift)
-            case "alt", "opt": flags.insert(.maskAlternate); case "ctrl": flags.insert(.maskControl); default: break }
-        }
+        // Live 27.0: "R with the Control flag" alone left Premiere believing Control was still held, so the Object
+        // Mask click that followed only previewed (a real Ctrl+R then click made the mask at once). Press and release
+        // each modifier key like a keyboard does, with matching flags on every event.
+        let mods: [(name: String, code: CGKeyCode, flag: CGEventFlags)] = [
+            ("ctrl", 0x3B, .maskControl), ("shift", 0x38, .maskShift), ("alt", 0x3A, .maskAlternate),
+            ("opt", 0x3A, .maskAlternate), ("cmd", 0x37, .maskCommand)]
+        let held = parts.dropLast().compactMap { m in mods.first { $0.name == m } }
         guard let key = parts.last, let code = keyCodes[key] else { return }
-        for down in [true, false] {
-            let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
-            e?.flags = flags
+        let src = CGEventSource(stateID: .combinedSessionState)
+        func post(_ c: CGKeyCode, _ down: Bool, _ f: CGEventFlags) {
+            let e = CGEvent(keyboardEventSource: src, virtualKey: c, keyDown: down)
+            e?.flags = f
             e?.post(tap: .cghidEventTap)
+            usleep(20_000)
         }
-        if !flags.isEmpty {
-            // Release the modifiers explicitly so they don't stick to the next event.
-            let release = CGEvent(keyboardEventSource: nil, virtualKey: 0x3B, keyDown: false)
-            release?.type = .flagsChanged
-            release?.flags = []
-            release?.post(tap: .cghidEventTap)
-        }
+        var flags = CGEventFlags()
+        for m in held { flags.insert(m.flag); post(m.code, true, flags) }
+        post(code, true, flags)
+        post(code, false, flags)
+        for m in held.reversed() { flags.remove(m.flag); post(m.code, false, flags) }
     }
 
     /// Press a menu-bar item of `app` by title path (prefix match, ignoring "..."/"…"). Needs Accessibility.

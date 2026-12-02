@@ -1,10 +1,7 @@
 # Live Validation Results
 
-> **OPEN — macOS pop-up waiting for you (2026-12-02, ~04:30).** After rebuilding StyleCut Bridge, a system pop-up came
-> up (most likely Screen Recording or Accessibility for the new build; an earlier one came from my own `screencapture`
-> test and a System Events/Automation request). I did not answer it. While it is open the Bridge accepts UI-assist
-> requests but never answers, and its menus do not open. Please answer it (allow StyleCut Bridge), then the Object
-> Mask live test below can continue.
+> **Resolved (2026-12-02, ~05:00):** the macOS pop-up after rebuilding StyleCut Bridge was allowed by the user; the
+> Object Mask live test continued (see "Object Masks through the Bridge").
 
 > **Resolved (09:18):** the Keychain prompt was answered by hand; the rebuilt Bridge started the backend with the
 > tempo fix. Section D followed.
@@ -607,7 +604,7 @@ the cut) and `setForceSingleSided` where needed. The Mettle transitions are avai
 - StyleCut Bridge builds (Xcode 16.2) and runs ad-hoc signed; launches the backend.
 
 
-### Object Masks through the Bridge (2026-12-02, 03:55–04:35) — partly working, open
+### Object Masks through the Bridge (2026-12-02, 03:55–05:35) — mask creation works; wrong object on dark footage
 
 Test copy only (`short2_1 (StyleCut 27.0 copy)_1`), three steps: copied Nested Sequence 05 V1 and V4, copied
 Nested Sequence 06 V5.
@@ -635,3 +632,20 @@ Nested Sequence 06 V5.
 - **Dev helpers:** `premiere/dev/fresh_uiassist.js` loads `src/uiassist.js` fresh from disk (UXP has no
   `require.cache`); `premiere/dev/transition_handles_probe.js` (read-only) compares clips around the 4 misaligned
   transition cuts in the reference IMG_4955 and the generated sequence. Not run yet.
+**05:00–05:35 follow-up (after the pop-up was allowed):**
+
+- **Root cause of "the click does nothing":** Premiere 27.0's Object Mask tool analyses the clip under a *hovering*
+  pointer for several seconds (~5–12 s) before a click can create anything; clicks before that are ignored, and the
+  red preview does not always show. Moving away cancels the analysis.
+- **Fix (Bridge):** focus the Program panel by clicking its tab label, press the shortcut, hover on the subject with a
+  1-pt jiggle every 0.7 s (up to 8 s, clicking early when the monitor turns red), click, then look for a new
+  "Object Mask (NN)" label for 6 s; up to 3 rounds. The "Object Mask Data Storage" notice is dismissed with OK.
+- **Results:** Nested Sequence 06 copy V5: mask created after 3 clicks at the 50 % frame; the saved copy shows it on
+  **Nest Live Test · Nested Sequence 06**, and the original nests keep exactly their earlier mask components.
+  Nested Sequence 05 copy V1: mask created after 3 clicks at the 90 % frame (`maskSeen: true`), **but on the lit
+  couch, not the performer**: no person was detected and the foreground fallback picked the largest object. Undone
+  with Cmd+Z (test copy). Nested Sequence 05 copy V4: no mask at any frame (very dark footage).
+- **Change:** a mask made at a foreground object that is not a detected person is now reported as "foreground object
+  (no person detected; check it is the performer)", and the panel marks that step **unverified** instead of
+  verified. Only masks at a Vision-detected person count as verified. (Built; not re-run live.)
+- **Still manual:** starting the tracker (icon-only ▶ on the Tracker row), and dark shots where Vision sees no person.
