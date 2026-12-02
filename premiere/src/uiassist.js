@@ -46,14 +46,19 @@ async function waitForResult(outboxPath, timeoutMs, signal) {
 
 async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress, signal } = {}) {
   const proj = await P.project();
-  const seq = await P.sequenceById(proj, result.sequenceId);
-  if (!seq) throw new Error("Generated sequence not found");
-  if (result.sequenceId === referenceSequenceId) throw new Error("Refusing to act on the reference sequence");
-  await proj.setActiveSequence(seq);
-  const frame = await seq.getFrameSize();
+  // Never the reference or any of its nested sequences (nests: each entry names the copied sequence it lives in).
+  const refs = new Set([referenceSequenceId, ...(result.referenceSequenceIds || [])]);
+  if (refs.has(result.sequenceId)) throw new Error("Refusing to act on the reference sequence");
+  if (!(await P.sequenceById(proj, result.sequenceId))) throw new Error("Generated sequence not found");
   const items = (result.uiAssist || []).filter((u) => u.status !== "verified");
   for (let i = 0; i < items.length; i++) {
     const u = items[i];
+    const seqId = u.sequenceId || result.sequenceId;
+    if (refs.has(seqId)) { u.status = "refused"; u.detail = "points at a reference sequence"; continue; }
+    const seq = await P.sequenceById(proj, seqId);
+    if (!seq) { u.status = "failed"; u.detail = "sequence not found"; continue; }
+    await proj.setActiveSequence(seq);
+    const frame = await seq.getFrameSize();
     const clip = await clipAt(seq, u.trackIndex, u.atSec + 0.05);
     if (!clip) { u.status = "failed"; u.detail = "clip not found"; continue; }
     await seq.setPlayerPosition(P.secs(u.atSec + Math.min(0.5, (u.endSec - u.atSec) / 2)));
@@ -67,7 +72,7 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
       : null;
     const requestId = uuid();
     const req = {
-      requestId, action: u.action, sequenceId: result.sequenceId, referenceSequenceId, slotId: u.slotId,
+      requestId, action: u.action, sequenceId: seqId, referenceSequenceId, slotId: u.slotId,
       atSec: u.atSec, trackIndex: u.trackIndex,
       subject: u.subject ? { x: u.subject.center[0], y: u.subject.center[1] } : null,
       sourceWidth: u.sourceSize ? u.sourceSize[0] : null, sourceHeight: u.sourceSize ? u.sourceSize[1] : null,

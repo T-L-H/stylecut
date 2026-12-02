@@ -213,3 +213,55 @@ def test_user_marked_reused_items(world):
     assert abs(logo_pl["startSec"] - (2.0 + 6 * 4 * 0.4)) < 1 / 30 + 1e-6   # follows the chorus
     assert abs(stamp_pl["startSec"] - 0.5) < 1e-6 and abs(stamp_pl["endSec"] - 2.0) < 1e-6  # same position
     assert logo_pl["reuseProjectItemId"] == "pi:logo" and logo_pl["assetId"] is None
+
+
+def test_nested_sequences_are_planned_inside_their_nests(world):
+    """The user's style (live example short2_1): one take inside nested sequences, the top sequence holds the nest.
+    Nest contents become slots tagged with their sequence, are mapped and retimed in song time, and come back in the
+    nest's own time; the plan lists the nests to copy, deepest first."""
+    p, songs, angles, takes, intro = world
+    s1, s2, _ = songs
+    root = "/Users/me/StyleCut/Productions/Promo/"
+    wide = root + f"Songs/{s1['folderName']}/{angles[0]['folderName']}/take.mov"
+    close = root + f"Songs/{s1['folderName']}/{angles[1]['folderName']}/take.mov"
+    # Nest B (innermost): the close take, lip-synced. Nest B time = Nest A time.
+    nest_b = sequence("nest-b", [clip(0, 3.0, 27.0, 2.0, close)], [])
+    nest_b["name"] = "Nested Sequence 03"
+    # Nest A: shows Nest B on V1 and the wide take on V2; nest A time 1 shows at top time 0 (clip in point 1).
+    nb = clip(0, 0.0, 27.0, 0.0, "", pid="pi:nest-b", name="Nested Sequence 03")
+    nb["nestedSequenceId"] = "nest-b"
+    nest_a = sequence("nest-a", [nb, clip(1, 3.0, 27.0, 2.0, wide)], [])
+    nest_a["name"] = "Nested Sequence 05"
+    nest_a["hasObjectMask"] = True
+    na = clip(0, 0.0, 26.0, 1.0, "", pid="pi:nest-a", name="Nested Sequence 05",
+              components=[MOTION(159.2), OPACITY()])
+    na["nestedSequenceId"] = "nest-a"
+    top = sequence("ref-seq", [na], [clip(0, 2.0, 26.0, 0.0, root + f"Songs/{s1['folderName']}/Audio/{s1['name']}.wav",
+                                          kind="audio")])
+    for s in (top, nest_a, nest_b):
+        assign_refs(s)
+    ref_music = music_analysis(120, [("verse", 4), ("chorus", 4), ("verse", 4)])
+    blue = bp.build_blueprint(top, p, s1["songId"], ref_music, nested={"nest-a": nest_a, "nest-b": nest_b})
+    assert [(n["name"], n["depth"], n["offsetSec"]) for n in blue["nests"]] == [
+        ("Nested Sequence 03", 2, -1.0), ("Nested Sequence 05", 1, -1.0)]
+    roles = {(s["sequenceId"], s["trackIndex"], s["trackKind"]): s["role"] for s in blue["slots"]}
+    assert roles[("ref-seq", 0, "video")] == "nest" and roles[("nest-a", 0, "video")] == "nest"
+    assert roles[("nest-a", 1, "video")] == "performance" and roles[("nest-b", 0, "video")] == "performance"
+    inner = next(s for s in blue["slots"] if s["sequenceId"] == "nest-a" and s["role"] == "performance")
+    assert inner["sourceTiming"] == "song_locked" and inner["slipSec"] == 0.0   # lip-sync seen through the nest offset
+    assert any("nested sequence 'Nested Sequence 05'" in u["reason"] for u in blue["unsupported"])
+    assert schema.errors("EditingBlueprint", blue) == []
+
+    m = mapping.auto_map(blue, p, s2["songId"])
+    assert all(e["status"] != "missing" for e in m["entries"]), m["entries"]
+    tgt_music = music_analysis(150, [("verse", 6), ("chorus", 4), ("verse", 4)])
+    pl = plan.build_plan(blue, m, p, s2["songId"], ref_music, tgt_music)
+    assert [n["sequenceId"] for n in pl["nests"]] == ["nest-b", "nest-a"]
+    wide2 = takes[(s2["songId"], angles[0]["angleId"])]["assetId"]
+    w = next(x for x in pl["placements"] if x["sequenceId"] == "nest-a" and x["role"] == "performance")
+    # target song starts at top 2.0 = nest A time 3.0; the take is locked to the song (offset -2 -> source 2.0)
+    assert w["assetId"] == wide2 and abs(w["startSec"] - 3.0) < 1e-6 and abs(w["sourceInSec"] - 2.0) < 1e-6
+    assert abs(w["refStartSec"] - 3.0) < 1e-6
+    assert schema.errors("GenerationPlan", pl) == []
+    host = next(x for x in pl["placements"] if x.get("nestedSequenceId") == "nest-a")
+    assert host["sequenceId"] == "ref-seq" and host["role"] == "nest" and host["components"][0]["params"]

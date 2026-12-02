@@ -262,3 +262,55 @@ test("an incomplete track item list (live 27.0: null entries while Premiere is b
   assert.strictEqual(found, item);
   assert.strictEqual(report.staleRetries, 1);
 });
+
+test("nested sequences (the user's one-take style): every nest is copied, rebuilt, and parents show the copies", async () => {
+  const project = new fake.__Project();
+  fake.__project = project;
+  const TI = fake.__TrackItem, PI = fake.__ProjectItem, Seq = fake.__Sequence;
+  const take = new PI("take.mov", fake.Constants.ProjectItemType.CLIP, "/m/take.mov", 120);
+  take.parent = project.root; project.root.items.push(take);
+  // reference: top shows Nest (V1, in 0); Nest holds the take (source 2 s in) and has an Object Mask
+  const nest = new Seq(project, "Nested Sequence 05", 2160, 3840, 1, 1);
+  nest.hasMask = true;
+  nest.video[0].items.push(new TI(nest.video[0], take, 0, 10, 2, "video"));
+  const top = new Seq(project, "IMG_4955", 2160, 3840, 1, 1);
+  top.video[0].items.push(new TI(top.video[0], nest.projectItem, 0, 10, 0, "video"));
+  project.sequences.push(nest, top);
+  const snap = await takeSnapshot([top], { opts: { includeNests: true } });
+  assert.deepStrictEqual(snap.sequences.map((s) => s.name), ["IMG_4955", "Nested Sequence 05"]);
+  assert.strictEqual(snap.sequences[0].videoTracks[0].items[0].nestedSequenceId, nest.guid.toString());
+  const before = JSON.stringify((await takeSnapshot([top], { opts: { includeNests: true } })).sequences);
+  const plan = {
+    planId: "p1", sequenceName: "Song Two - StyleCut", transitions: [], warnings: [],
+    nests: [{ sequenceId: nest.guid.toString(), name: "Nested Sequence 05", depth: 1, hasObjectMask: true }],
+    placements: [
+      { slotId: "in", role: "reused", sequenceId: nest.guid.toString(), trackKind: "video", trackIndex: 0, name: "take",
+        reuseProjectItemId: take.id, startSec: 0, endSec: 8, sourceInSec: 3, components: [], text: null },
+      { slotId: "host", role: "nest", sequenceId: top.guid.toString(), nestedSequenceId: nest.guid.toString(),
+        trackKind: "video", trackIndex: 0, name: "Nested Sequence 05", startSec: 0, endSec: 8, sourceInSec: 0,
+        components: [], text: null },
+    ],
+  };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sc-nest-"));
+  fake.__strictStale = true; fake.__staleHits = 0;
+  let res;
+  try { res = await generate(dir, plan, { referenceSequenceId: top.guid.toString() }, { retryDelaysSec: [0] }); }
+  finally { fake.__strictStale = false; }
+  assert.deepStrictEqual(res.failed, []);
+  assert.strictEqual(fake.__staleHits, 0, `a wrapper was used after a transaction: ${fake.__staleWhere}`);
+  const genTop = project.sequences.find((s) => s.guid.toString() === res.sequenceId);
+  const genNest = project.sequences.find((s) => s.guid.toString() === res.nestSequenceIds[0]);
+  assert.strictEqual(genNest.name, "Song Two - StyleCut · Nested Sequence 05");
+  assert.ok(genNest.hasMask, "the copied nest keeps the reference's Object Mask");
+  const inner = genNest.video[0].getTrackItems(1);
+  assert.strictEqual(inner.length, 1);
+  assert.strictEqual(inner[0].projectItem.master, take);
+  assert.ok(Math.abs(inner[0].inP - 3) < 1 / 30 && Math.abs(inner[0].end - 8) < 1e-6, JSON.stringify(inner[0].inP));
+  const host = genTop.video[0].getTrackItems(1);
+  assert.strictEqual(host.length, 1);
+  assert.strictEqual(host[0].projectItem, genNest.projectItem, "the main copy shows the COPIED nest, not the reference");
+  assert.ok(Math.abs(host[0].end - 8) < 1e-6);
+  assert.deepStrictEqual(res.referenceSequenceIds.sort(), [top.guid.toString(), nest.guid.toString()].sort());
+  const after = JSON.stringify((await takeSnapshot([top], { opts: { includeNests: true } })).sequences);
+  assert.ok(after === before, "the reference and its nests are untouched");
+});

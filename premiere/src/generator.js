@@ -450,9 +450,15 @@ async function placeMedia(live, media, byAsset, opts, report, seqName, progress)
   progress(0.35, "Placed clips");
 
   // 4. check every placement; correct the rare one that is off by a frame
+  return checkPlacements(live, cut.filter((x) => !placeFailed.has(x.key)), frame, report);
+}
+
+// Read every placed clip back (start, end, in point within half a frame) and correct the rare one that is off.
+// Returns the jobs that are on their track, each with itemOf(seq) for the effect phases.
+async function checkPlacements(live, jobs, frame, report) {
   const tol = frame / 2 + 1e-6;
   const placed = [];
-  for (const j of cut.filter((x) => !placeFailed.has(x.key))) {
+  for (const j of jobs) {
     j.itemOf = async (seq) => {
       const it = await itemCovering(await trackOf(seq, j.pl.trackKind, j.pl.trackIndex), j.pl.startSec + j.dur / 2);
       if (!it) throw new Error("the placed clip is no longer on its track");
@@ -911,6 +917,92 @@ async function addTransitions(live, plan, report) {
   }
 }
 
+// Nested sequences (live 27.0, the user's example short2_1): copying a sequence keeps its clips, effects and Object
+// Masks, but its nest clips still show the ORIGINAL nested sequences. So every nest is copied too, built first, and each
+// parent's nest clips are placed again from the copied child (a sequence item placed with createOverwriteItemAction),
+// then trimmed and given their effects (zoom keyframes) like any clip. A nest's picture and sound are placed together.
+async function placeNests(live, nestPls, clones, opts, report) {
+  const video = nestPls.filter((p) => p.trackKind === "video");
+  const audio = nestPls.filter((p) => p.trackKind === "audio");
+  const pairOf = (v) => audio.find((a) => a.nestedSequenceId === v.nestedSequenceId && Math.abs(a.startSec - v.startSec) < EPS * 4);
+  const entries = video.map((v) => ({ pl: v, audio: pairOf(v) || null }));
+  for (const a of audio) {
+    if (!video.some((v) => pairOf(v) === a)) {
+      entries.push({ pl: a, audioOnly: true });
+      report.warnings.push(`Nested sequence "${a.name}" is sound-only in the reference; its picture was placed on an extra video track. Delete it if unwanted.`);
+    }
+  }
+  if (!entries.length) return [];
+  const extraVideo = await live.read("track count", ({ seq }) => seq.getVideoTrackCount());
+  const failed = await batchEdit(live, "StyleCut: place nested sequences", async ({ proj, seq }) => {
+    const out = [];
+    for (const [k, e] of entries.entries()) {
+      const child = clones.has(e.pl.nestedSequenceId) ? await P.sequenceById(proj, clones.get(e.pl.nestedSequenceId)) : null;
+      if (!child) continue;
+      const item = await child.getProjectItem();
+      const vIdx = e.audioOnly ? extraVideo : e.pl.trackIndex;
+      const aIdx = e.audioOnly ? e.pl.trackIndex : (e.audio ? e.audio.trackIndex : opts.cameraAudioTrack);
+      e.key = `nest${k}`;
+      out.push({ key: e.key, make: () => [ppro.SequenceEditor.getEditor(seq).createOverwriteItemAction(item, P.secs(e.pl.startSec), vIdx, aIdx)] });
+    }
+    return out;
+  });
+  const jobs = [];
+  for (const e of entries) {
+    if (!e.key) { report.fail(e.pl, "the copy of this nested sequence was not found"); continue; }
+    if (failed.has(e.key)) { report.fail(e.pl, `Premiere did not place the nested sequence: ${failed.get(e.key)}`); continue; }
+    for (const pl of [e.pl, e.audio].filter(Boolean)) jobs.push({ key: `${e.key}.${pl.trackKind}`, pl, dur: pl.endSec - pl.startSec });
+  }
+  const frame = await live.read("sequence timebase", ({ seq }) => frameSec(seq));
+  return checkPlacements(live, jobs, frame, report);
+}
+
+// Build one copied sequence from its placements: keep its text layers, clear it, place media and nests, rebuild
+// effects, then text. Returns the placed jobs (for the report and subclip filing).
+async function buildSequence(live, plan, mine, ctx) {
+  const { report, progress, phase, clones, productionDir, signal } = ctx;
+  const texts = mine.filter((p) => p.text);
+  const kept = await keepTextLayers(live, texts);
+  await emptySequence(live, [...kept.values()]);
+  await setAspect(live, plan.aspectRatio, report);
+  const state = await loadItemMap(productionDir, await live.read("project id", ({ proj }) => proj.guid.toString()));
+  // Camera (take) audio goes to one extra, muted track so it never mixes with the song.
+  const cameraAudioTrack = await live.read("track count", ({ seq }) => seq.getAudioTrackCount());
+  const cameraAudioSlots = new Map(mine
+    .filter((p) => p.trackKind === "audio" && ["performance", "reused", "shared"].includes(p.role) && (p.assetId || p.reuseProjectItemId))
+    .map((p) => [`${p.assetId || p.reuseProjectItemId}@${p.startSec.toFixed(3)}`, p.trackIndex]));
+  // Audio slots first: a video slot placed later must not have its camera audio replace an audio slot.
+  const media = mine.filter((p) => !p.text && p.role !== "nest")
+    .sort((a, b) => (a.trackKind === "audio" ? 0 : 1) - (b.trackKind === "audio" ? 0 : 1));
+  if (signal && signal.aborted) throw new Error("Generation cancelled.");
+  const placed = (await phase("Placing clips", () =>
+    placeMedia(live, media, state.map, { cameraAudioTrack, cameraAudioSlots }, report, plan.sequenceName, progress))) || [];
+  const nestPls = mine.filter((p) => p.role === "nest");
+  const nested = nestPls.length ? (await phase("Nested sequences", () => placeNests(live, nestPls, clones, { cameraAudioTrack }, report))) || [] : [];
+  const all = [...placed, ...nested];
+  if (all.length) await phase("Effects", () => rebuildEffects(live, all, report, progress));
+  for (const j of all) {
+    const pl = j.pl;
+    if (pl.speed != null && Math.abs(pl.speed - 1) > 1e-6) report.unsup(pl, "speed", `reference speed ${pl.speed} cannot be set through the API`);
+    for (const a of pl.uiAssist || []) {
+      report.uiAssist.push({ slotId: pl.slotId, name: pl.name, action: a.action, atSec: pl.startSec, endSec: pl.endSec,
+                             trackIndex: pl.trackIndex, subject: a.subject || null, sourceSize: a.sourceSize || null,
+                             sequenceId: live.seqId, status: "pending" });
+    }
+    report.placed += 1;
+  }
+  await phase("Text layers", () => placeTextLayers(live, texts, kept, plan, report));
+  try {
+    const added = await live.run("muting camera audio", async ({ seq }) => {
+      if ((await seq.getAudioTrackCount()) <= cameraAudioTrack) return false;
+      await soft(async () => (await seq.getAudioTrack(cameraAudioTrack)).setMute(true));
+      return true;
+    });
+    if (added) report.warnings.push("Camera audio from takes was placed on the last audio track (muted). Delete it if unwanted.");
+  } catch (e) { report.warnings.push(`The camera audio track could not be muted (${e.message}).`); }
+  return placed;
+}
+
 // opts.retryDelaysSec: back-off for steps Premiere refuses (tests shorten it).
 // onProgress(fraction, label): label names the phase that just finished.
 async function generate(productionDir, plan, blueprint, { onProgress, signal, retryDelaysSec, fileSubclips = true } = {}) {
@@ -930,73 +1022,55 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal, re
     }
   };
   const refId = blueprint.referenceSequenceId;
-  const seqId = await cloneReference(new Live(null, report, liveOpts), refId, plan.sequenceName);
-  if (seqId === refId) throw new Error("Refusing to edit the reference sequence.");
-  const live = new Live(seqId, report, liveOpts);
-  // Tagged first, while the copy is idle: live (27.0), tagging right after a 279-clip edit was refused for over a
+  const nests = plan.nests || [];
+  const refIds = new Set([refId, ...nests.map((n) => n.sequenceId)]);
+  // copies: the reference and each nested sequence it shows (reference id -> copy id)
+  const clones = new Map();
+  const root = new Live(null, report, liveOpts);
+  clones.set(refId, await cloneReference(root, refId, plan.sequenceName));
+  for (const n of nests) clones.set(n.sequenceId, await cloneReference(root, n.sequenceId, `${plan.sequenceName} · ${n.name}`));
+  for (const [ref, copy] of clones) if (refIds.has(copy) || copy === ref) throw new Error("Refusing to edit a reference sequence.");
+  const seqId = clones.get(refId);
+  // Tagged first, while the copies are idle: live (27.0), tagging right after a 279-clip edit was refused for over a
   // minute while Premiere was still busy with the sequence. A failed generation keeps the tag; its report says so.
-  try {
-    await live.run("tagging the generated sequence", ({ proj, seq }) => P.setProps(proj, seq, {
-      "stylecut.role": "generated", "stylecut.planId": plan.planId,
-      "stylecut.referenceSequenceId": blueprint.referenceSequenceId,
-    }));
-  } catch (e) {
-    // A missing tag must not stop or fail the generation.
-    report.warnings.push(`The sequence could not be tagged as StyleCut output (${e.message}); it is complete otherwise.`);
-  }
-  const texts = plan.placements.filter((p) => p.text);
-  const kept = await keepTextLayers(live, texts);
-  await emptySequence(live, [...kept.values()]);
-  await setAspect(live, plan.aspectRatio, report);
-  progress(0.05, "Copied the reference");
-
-  const state = await loadItemMap(productionDir, await live.read("project id", ({ proj }) => proj.guid.toString()));
-  // Camera (take) audio goes to one extra, muted track so it never mixes with the song.
-  const cameraAudioTrack = await live.read("track count", ({ seq }) => seq.getAudioTrackCount());
-  const cameraAudioSlots = new Map(plan.placements
-    .filter((p) => p.trackKind === "audio" && ["performance", "reused", "shared"].includes(p.role) && (p.assetId || p.reuseProjectItemId))
-    .map((p) => [`${p.assetId || p.reuseProjectItemId}@${p.startSec.toFixed(3)}`, p.trackIndex]));
-  // Audio slots first: a video slot placed later must not have its camera audio replace an audio slot.
-  const media = plan.placements.filter((p) => !p.text)
-    .sort((a, b) => (a.trackKind === "audio" ? 0 : 1) - (b.trackKind === "audio" ? 0 : 1));
-  if (signal && signal.aborted) throw new Error("Generation cancelled.");
-  const placed = (await phase("Placing clips", () =>
-    placeMedia(live, media, state.map, { cameraAudioTrack, cameraAudioSlots }, report, plan.sequenceName, progress))) || [];
-  if (placed.length) await phase("Effects", () => rebuildEffects(live, placed, report, progress));
-  for (const j of placed) {
-    const pl = j.pl;
-    if (pl.speed != null && Math.abs(pl.speed - 1) > 1e-6) report.unsup(pl, "speed", `reference speed ${pl.speed} cannot be set through the API`);
-    for (const a of pl.uiAssist || []) {
-      report.uiAssist.push({ slotId: pl.slotId, name: pl.name, action: a.action, atSec: pl.startSec, endSec: pl.endSec,
-                             trackIndex: pl.trackIndex, subject: a.subject || null, sourceSize: a.sourceSize || null,
-                             status: "pending" });
+  for (const [ref, copy] of clones) {
+    try {
+      await new Live(copy, report, liveOpts).run("tagging the generated sequence", ({ proj, seq }) => P.setProps(proj, seq, {
+        "stylecut.role": ref === refId ? "generated" : "generated-nest", "stylecut.planId": plan.planId,
+        "stylecut.referenceSequenceId": ref,
+      }));
+    } catch (e) {
+      // A missing tag must not stop or fail the generation.
+      report.warnings.push(`A sequence could not be tagged as StyleCut output (${e.message}); it is complete otherwise.`);
     }
-    report.placed += 1;
   }
-  await phase("Text layers", () => placeTextLayers(live, texts, kept, plan, report));
+  progress(0.05, "Copied the reference");
+  const ctx = { report, progress, phase, clones, productionDir, signal };
+  // children first (plan.nests is deepest first), so a parent places finished copies; the reference copy last
+  const order = [...nests.map((n) => n.sequenceId), refId];
+  const placed = [];
+  for (const ref of order) {
+    const mine = plan.placements.filter((p) => (p.sequenceId || refId) === ref);
+    if (order.length > 1) progress(at, ref === refId ? "Main sequence" : `Nested sequence ${nests.find((n) => n.sequenceId === ref).name}`);
+    placed.push(...await buildSequence(new Live(clones.get(ref), report, liveOpts), plan, mine, ctx));
+  }
   progress(0.8, "Text layers");
-  try {
-    const added = await live.run("muting camera audio", async ({ seq }) => {
-      if ((await seq.getAudioTrackCount()) <= cameraAudioTrack) return false;
-      await soft(async () => (await seq.getAudioTrack(cameraAudioTrack)).setMute(true));
-      return true;
-    });
-    if (added) report.warnings.push("Camera audio from takes was placed on the last audio track (muted). Delete it if unwanted.");
-  } catch (e) { report.warnings.push(`The camera audio track could not be muted (${e.message}).`); }
-  await phase("Transitions", () => addTransitions(live, plan, report));
+  await phase("Transitions", () => addTransitions(new Live(seqId, report, liveOpts), plan, report));
   // Filed last: live (27.0), moving 260 new subclips into a bin kept Premiere busy for minutes (effects waited 2 min
   // with filing first, under 1 s without), so the edit is finished before Premiere gets that work.
   if (fileSubclips && placed.length) {
     progress(0.95, "Filing subclips");
     try {
-      await fileSubclipsAt(live, placed.map((j) => j.sub), plan.sequenceName);
+      await fileSubclipsAt(new Live(seqId, report, liveOpts), placed.map((j) => j.sub).filter(Boolean), plan.sequenceName);
     } catch (e) {
       report.warnings.push(`The subclips for this sequence stay next to their takes (moving them failed: ${e.message}).`);
     }
   }
   progress(1, "Done");
-  return { sequenceId: seqId, sequenceName: plan.sequenceName, ...report.toJSON() };
+  return { sequenceId: seqId, sequenceName: plan.sequenceName,
+           nestSequenceIds: nests.map((n) => clones.get(n.sequenceId)), referenceSequenceIds: [...refIds],
+           ...report.toJSON() };
 }
 
 module.exports = { generate, placeRange, keyframeTime, toValue, Report, Live, itemCovering, trace, batchEdit,
-  _internal: { cloneReference, keepTextLayers, emptySequence, setAspect, placeMedia, rebuildEffects, placeTextLayers } };
+  _internal: { cloneReference, keepTextLayers, emptySequence, setAspect, placeMedia, placeNests, rebuildEffects, placeTextLayers } };

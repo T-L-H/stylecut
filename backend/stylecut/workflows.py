@@ -320,6 +320,7 @@ def analyze_reference(params, progress=None, cancel=None):
     prod = Production.load(prod_dir)
     song_id = params["songId"]
     analysis = None
+    snap = None
     if params.get("sessionId"):
         ap = session_dir(prod_dir, params["sessionId"]) / "analysis.json"
         if not ap.exists():
@@ -352,7 +353,9 @@ def analyze_reference(params, progress=None, cancel=None):
                               explicit_intrinsic=params.get("intrinsicMatchNames"),
                               masked_clips=(analysis or {}).get("objectMaskedClips"),
                               ref_lyrics=load_lyrics(prod_dir, song_id),
-                              reused_items=params.get("reusedItems"))
+                              reused_items=params.get("reusedItems"),
+                              nested={s["sequenceId"]: s for s in (snap or {}).get("sequences", [])
+                                      if s.get("sequenceId") != final_seq.get("sequenceId")})
     n_text = sum(1 for s in blue["slots"] if s["role"] == "text")
     lyric_text = sum(1 for s in blue["slots"] if s.get("text") and s["text"]["kind"].startswith("lyric"))
     if n_text and load_lyrics(prod_dir, song_id) is None:

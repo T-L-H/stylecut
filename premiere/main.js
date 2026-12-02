@@ -469,7 +469,7 @@ const actions = {
     const seq = await P.sequenceById(proj, S.reference.sequenceId);
     if (!seq) throw new Error("Reference sequence not found.");
     const assetIds = await importer.assetIdByProjectItem(S.dir);
-    const snap = await takeSnapshot([seq], { trigger: "analysis", projectGuid: proj.guid.toString(), opts: { assetIdByProjectItem: assetIds } });
+    const snap = await takeSnapshot([seq], { trigger: "analysis", projectGuid: proj.guid.toString(), opts: { assetIdByProjectItem: assetIds, includeNests: true } });
     const snapPath = meta("Sequences", `${S.reference.sequenceId}-final.json`);
     await storage.writeJson(snapPath, snap);
     const b = await backend();

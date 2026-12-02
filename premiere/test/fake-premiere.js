@@ -127,6 +127,9 @@ class ProjectItem {
   async getItems() { premierepro.__getItemsCalls += 1; return this.items; }
   createBinAction(name) { return action(() => { const b = new ProjectItem(name, Constants.ProjectItemType.BIN); b.parent = this; this.items.push(b); }); }
   async getMediaFilePath() { return this.mediaPath; }
+  // Like 27.0: a sequence's project item reports it (nested sequences)
+  async isSequence() { return Boolean(this.sequence); }
+  async getSequence() { return this.sequence || null; }
   createSetInOutPointsAction(i, o) { return action(() => { this.inP = i.seconds; this.outP = o.seconds; }); }
   createClearInOutPointsAction() { return action(() => { this.inP = null; this.outP = null; }); }
   createSetNameAction(n) { return action(() => { this.name = n; if (this.sequence) this.sequence.name = n; }); }
@@ -240,6 +243,7 @@ class Sequence {
   createCloneAction() {
     return action(() => {
       const c = new Sequence(this.project, `${this.name} Copy`, this.w, this.h, this.video.length, this.audio.length);
+      c.hasMask = this.hasMask;
       for (const [src, dst] of [[this.video, c.video], [this.audio, c.audio]]) {
         src.forEach((t, i) => {
           dst[i].name = t.name;
@@ -283,7 +287,9 @@ class SequenceEditor {
     return action(() => {
       const s = time.seconds;
       const inP = pi.inP != null ? pi.inP : 0;
-      const dur = (pi.outP != null ? pi.outP : pi.duration) - inP;
+      // a nested sequence lasts as long as its contents
+      const full = pi.sequence ? Math.max(0, ...[...pi.sequence.video, ...pi.sequence.audio].flatMap((t) => t.items.map((i) => i.end))) : pi.duration;
+      const dur = (pi.outP != null ? pi.outP : full) - inP;
       const hasVideo = !/\.(wav|mp3|aif|m4a)$/i.test(pi.mediaPath || "") && pi.takeVideo !== false;
       if (hasVideo) {
         while (this.seq.video.length <= vIdx) this.seq.video.push(new Track(this.seq, "video", this.seq.video.length));

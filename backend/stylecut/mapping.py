@@ -71,6 +71,8 @@ def _auto(slot: dict, production: Production, target: dict, target_song_id: str)
     if role == "reused":
         return _e(sid, None, None, "shared", "marked by you as the same in every song; the reference project item is reused",
                   "high", reuseProjectItemId=slot.get("projectItemId"))
+    if role == "nest":
+        return _e(sid, None, None, "shared", "nested sequence: copied for each song and rebuilt inside", "high")
     if role == "adjustment_layer":
         return _e(sid, None, None, "shared", "reuse the reference adjustment layer project item", "high",
                   reuseProjectItemId=slot.get("projectItemId"))

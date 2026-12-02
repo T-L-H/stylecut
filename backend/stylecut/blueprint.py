@@ -65,9 +65,14 @@ def song_time_mapping(final_seq: dict, production: Production, song_id: str) -> 
 def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, music: dict | None, *,
                     previous: dict | None = None, explicit_intrinsic: list[str] | None = None,
                     masked_clips: list[dict] | None = None, ref_lyrics: dict | None = None,
-                    reused_items: list[dict] | None = None) -> dict:
+                    reused_items: list[dict] | None = None, nested: dict[str, dict] | None = None) -> dict:
     """reused_items: clips the user marked in the reference timeline as the same in every song (intro, overlay,
-    logo): [{trackKind, trackIndex, startTicks, timing: "fixed" | "follow"}]. They keep their project item."""
+    logo): [{trackKind, trackIndex, startTicks, timing: "fixed" | "follow"}]. They keep their project item.
+
+    nested: sequenceId -> sequence state for the reference's nested sequences (snapshot taken with includeNests).
+    A clip showing a nested sequence becomes a "nest" slot, and the nested sequence's clips become slots too, tagged
+    with their sequenceId and timed through the nest (top time = nest time + offset), so they are mapped and retimed
+    like everything else; the generator copies the nest tree per song."""
     masked = {m["clipRef"]: m for m in masked_clips or []}
     warnings: list[str] = []
     unsupported: list[dict] = []
@@ -78,79 +83,116 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
     intrinsic = {k: intrinsic_match_names(final_seq, k, explicit_intrinsic) for k in ("video", "audio")}
     fps = _fps(final_seq)
     slots = []
-    for c in sorted(_clips(final_seq), key=lambda c: (c["trackKind"], c["trackIndex"], int(c["startTicks"]))):
-        start, end = ticks_to_sec(c["startTicks"]), ticks_to_sec(c["endTicks"])
-        src_in = ticks_to_sec(c.get("inTicks"))
-        asset = resolve_asset(c, production)
-        role, angle_id, shared_id, take = "unmapped", None, None, None
-        text_value = clip_text(c)
-        graphic = text_value is None and is_graphic_text(c)
-        if text_value is not None or graphic:
-            role = "text"
-        elif c.get("isAdjustmentLayer"):
-            role = "adjustment_layer"
-        elif asset is None:
-            role = "unmapped"
-        elif asset["kind"] == "performance":
-            take = _take_for_asset(production, asset["assetId"])
-            role, angle_id = "performance", take["angleId"] if take else None
-            if take and take["songId"] != ref_song_id:
-                warnings.append(f"Clip {c.get('name')} uses a take from another song in the reference edit.")
-        elif asset["kind"] == "shared":
-            role, shared_id = "shared", asset["assetId"]
-        elif asset["kind"] == "song_audio":
-            role = "song_audio"
-        reuse = _reused_match(c, reused_items, fps=_fps(final_seq))
-        if reuse is not None and role != "text":
-            role, angle_id, shared_id = "reused", None, None
-        song_s, song_e = start - song_start + song_in, end - song_start + song_in
-        timing, slip = "absolute", None
-        speed = c.get("speed")
-        if role == "performance" and take and src_in is not None:
-            off = (take.get("sync") or {}).get("appliedOffsetSec")
-            if off is None:
-                warnings.append(f"Take {take['takeId']} has no applied sync offset; slot keeps absolute source timing.")
-            elif speed not in (None, 1, 1.0):
-                warnings.append(f"Clip {c.get('name')} has speed {speed}; lip-sync lock not applied.")
-            else:
-                expected_in = song_s - off  # video time = song time - offset
-                slip = src_in - expected_in
+    nests: list[dict] = []
+    nested = nested or {}
+    top_id = final_seq.get("sequenceId")
+
+    def add_slots(seq: dict, off: float, seq_id: str | None, depth: int) -> None:
+        for c in sorted(_clips(seq), key=lambda c: (c["trackKind"], c["trackIndex"], int(c["startTicks"]))):
+            start, end = ticks_to_sec(c["startTicks"]) + off, ticks_to_sec(c["endTicks"]) + off
+            src_in = ticks_to_sec(c.get("inTicks"))
+            asset = resolve_asset(c, production)
+            role, angle_id, shared_id, take = "unmapped", None, None, None
+            text_value = clip_text(c)
+            graphic = text_value is None and is_graphic_text(c)
+            nest_id = c.get("nestedSequenceId")
+            if nest_id:
+                role = "nest"
+            elif text_value is not None or graphic:
+                role = "text"
+            elif c.get("isAdjustmentLayer"):
+                role = "adjustment_layer"
+            elif asset is None:
+                role = "unmapped"
+            elif asset["kind"] == "performance":
+                take = _take_for_asset(production, asset["assetId"])
+                role, angle_id = "performance", take["angleId"] if take else None
+                if take and take["songId"] != ref_song_id:
+                    warnings.append(f"Clip {c.get('name')} uses a take from another song in the reference edit.")
+            elif asset["kind"] == "shared":
+                role, shared_id = "shared", asset["assetId"]
+            elif asset["kind"] == "song_audio":
+                role = "song_audio"
+            reuse = _reused_match(c, reused_items, fps=_fps(final_seq)) if depth == 0 else None
+            if reuse is not None and role not in ("text", "nest"):
+                role, angle_id, shared_id = "reused", None, None
+            song_s, song_e = start - song_start + song_in, end - song_start + song_in
+            timing, slip = "absolute", None
+            speed = c.get("speed")
+            if role == "performance" and take and src_in is not None:
+                sync_off = (take.get("sync") or {}).get("appliedOffsetSec")
+                if sync_off is None:
+                    warnings.append(f"Take {take['takeId']} has no applied sync offset; slot keeps absolute source timing.")
+                elif speed not in (None, 1, 1.0):
+                    warnings.append(f"Clip {c.get('name')} has speed {speed}; lip-sync lock not applied.")
+                else:
+                    expected_in = song_s - sync_off  # video time = song time - offset
+                    slip = src_in - expected_in
+                    timing = "song_locked"
+                    if abs(slip) <= LOCK_TOLERANCE_SEC:
+                        slip = 0.0
+            elif role == "song_audio":
                 timing = "song_locked"
-                if abs(slip) <= LOCK_TOLERANCE_SEC:
-                    slip = 0.0
-        elif role == "song_audio":
-            timing = "song_locked"
-            slip = 0.0
-        chain = chain_of(c, intrinsic[c["trackKind"]])
-        for comp in c.get("components") or []:
-            for p in comp.get("params") or []:
-                if p.get("readable") is False:
-                    unsupported.append({"property": f"{comp.get('displayName') or comp['matchName']}.{p.get('displayName') or p['index']}",
-                                        "reason": p.get("unreadableReason") or "parameter value not readable through UXP", "clipRef": c.get("ref")})
-        slots.append({
-            "slotId": c.get("ref") or new_id()[:8],
-            "clipRef": c.get("ref"),
-            "name": c.get("name"),
-            "trackKind": c["trackKind"], "trackIndex": c["trackIndex"],
-            "role": role, "angleId": angle_id, "sharedAssetId": shared_id,
-            "sourceAssetId": asset["assetId"] if asset else None,
-            "sourceTakeId": take["takeId"] if take else None,
-            "projectItemId": c.get("projectItemId"), "mediaPath": c.get("mediaPath"),
-            "start": anchor(music, song_s, start), "end": anchor(music, song_e, end),
-            "sourceInSec": src_in, "sourceTiming": timing, "slipSec": slip,
-            "speed": speed, "disabled": c.get("disabled"),
-            "components": c.get("components") or [],
-            "techniqueSignature": chain_signature(chain) if chain else None,
-            "text": (({"kind": "static", "original": text_value["text"], "uniformStyling": text_value.get("uniform", True)}
-                      if reuse is not None else
-                      dict(lyr.classify(text_value["text"], song_s, ref_lyrics, production.song(ref_song_id)["name"]),
-                           uniformStyling=text_value.get("uniform", True))) if text_value is not None
-                     else {"kind": "unreadable", "original": None, "readable": False, "uniformStyling": True} if graphic
-                     else None),
-            "reuse": ({"timing": reuse.get("timing") or "follow"} if reuse is not None else None),
-            "objectMask": ({"confidence": masked[c.get("ref")]["confidence"], "evidence": masked[c.get("ref")]["evidence"]}
-                           if c.get("ref") in masked else None),
-        })
+                slip = 0.0
+            chain = chain_of(c, intrinsic[c["trackKind"]])
+            for comp in c.get("components") or []:
+                for p in comp.get("params") or []:
+                    if p.get("readable") is False:
+                        unsupported.append({"property": f"{comp.get('displayName') or comp['matchName']}.{p.get('displayName') or p['index']}",
+                                            "reason": p.get("unreadableReason") or "parameter value not readable through UXP", "clipRef": c.get("ref")})
+            slots.append({
+                "slotId": c.get("ref") or new_id()[:8],
+                "clipRef": c.get("ref"),
+                "sequenceId": seq_id, "nestedSequenceId": nest_id,
+                "name": c.get("name"),
+                "trackKind": c["trackKind"], "trackIndex": c["trackIndex"],
+                "role": role, "angleId": angle_id, "sharedAssetId": shared_id,
+                "sourceAssetId": asset["assetId"] if asset else None,
+                "sourceTakeId": take["takeId"] if take else None,
+                "projectItemId": c.get("projectItemId"), "mediaPath": c.get("mediaPath"),
+                "start": anchor(music, song_s, start), "end": anchor(music, song_e, end),
+                "sourceInSec": src_in, "sourceTiming": timing, "slipSec": slip,
+                "speed": speed, "disabled": c.get("disabled"),
+                "components": c.get("components") or [],
+                "techniqueSignature": chain_signature(chain) if chain else None,
+                "text": (({"kind": "static", "original": text_value["text"], "uniformStyling": text_value.get("uniform", True)}
+                          if reuse is not None else
+                          dict(lyr.classify(text_value["text"], song_s, ref_lyrics, production.song(ref_song_id)["name"]),
+                               uniformStyling=text_value.get("uniform", True))) if text_value is not None
+                         else {"kind": "unreadable", "original": None, "readable": False, "uniformStyling": True} if graphic
+                         else None),
+                "reuse": ({"timing": reuse.get("timing") or "follow"} if reuse is not None else None),
+                "objectMask": ({"confidence": masked[c.get("ref")]["confidence"], "evidence": masked[c.get("ref")]["evidence"]}
+                               if c.get("ref") in masked else None),
+            })
+            if nest_id:
+                child = nested.get(nest_id)
+                if child is None:
+                    warnings.append(f"Nested sequence '{c.get('name')}' was not in the snapshot; its contents are not rebuilt "
+                                    "(take the reference snapshot again from the panel).")
+                elif any(n["sequenceId"] == nest_id for n in nests):
+                    warnings.append(f"Nested sequence '{child.get('name')}' is used more than once; StyleCut rebuilds it once "
+                                    "and every use shows the same copy.")
+                else:
+                    # nest time t shows at parent time (clip start + t - clip in), i.e. top time t + child_off
+                    child_off = start - (src_in or 0.0)
+                    nests.append({"sequenceId": nest_id, "name": child.get("name"), "parentSequenceId": seq_id,
+                                  "depth": depth + 1, "offsetSec": child_off,
+                                  "hasObjectMask": bool(child.get("hasObjectMask")),
+                                  "trackCounts": {"video": len(child.get("videoTracks", [])),
+                                                  "audio": len(child.get("audioTracks", []))}})
+                    for cc in _clips(child):
+                        if not cc.get("ref"):
+                            cc["ref"] = new_id()[:8]
+                    add_slots(child, child_off, nest_id, depth + 1)
+
+    add_slots(final_seq, 0.0, top_id, 0)
+    for n in nests:
+        if n["hasObjectMask"]:
+            unsupported.append({"property": "object_mask", "clipRef": None,
+                                "reason": f"Object Mask inside nested sequence '{n['name']}' (presence only through the API). "
+                                          "The copied nest keeps the reference's mask, but it follows the reference footage: "
+                                          "redo it on the new take (UI assist or by hand)."})
     if final_seq.get("hasObjectMask"):
         if masked:
             for ref, m in masked.items():
@@ -187,6 +229,7 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
                        "audio": [t.get("name") for t in final_seq.get("audioTracks", [])]},
         "intrinsicComponents": {k: sorted(v) for k, v in intrinsic.items()},
         "slots": slots,
+        "nests": sorted(nests, key=lambda n: -n["depth"]),
         "transitions": transitions,
         "markers": final_seq.get("markers") or [],
         "unsupported": unsupported,

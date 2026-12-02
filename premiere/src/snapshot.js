@@ -79,12 +79,21 @@ async function readComponents(trackItem, errors, label, opts) {
   return out;
 }
 
+// The sequence a clip shows when it is a nested sequence (live 27.0: ClipProjectItem.isSequence() / getSequence()).
+async function nestedSequenceOf(pi) {
+  const clip = await safe(() => ppro.ClipProjectItem.cast(pi), null);
+  if (!clip || !(await safe(() => clip.isSequence(), false))) return null;
+  const seq = await safe(() => clip.getSequence(), null);
+  return seq ? seq.guid.toString() : null;
+}
+
 async function readClip(item, kind, trackIndex, errors, opts, idCache) {
   const label = `${kind}${trackIndex}`;
   const pi = await safe(() => item.getProjectItem(), null, errors, `${label}.projectItem`);
-  let projectItemId = null, mediaPath = null;
+  let projectItemId = null, mediaPath = null, nestedSequenceId = null;
   if (pi) {
     projectItemId = await safe(() => pi.getId(), null);
+    nestedSequenceId = await nestedSequenceOf(pi);
     if (projectItemId && idCache.has(projectItemId)) mediaPath = idCache.get(projectItemId);
     else {
       mediaPath = await P.mediaPathOf(pi);
@@ -103,6 +112,7 @@ async function readClip(item, kind, trackIndex, errors, opts, idCache) {
     name: await safe(() => item.getName(), ""),
     projectItemId,
     mediaPath,
+    nestedSequenceId,
     assetId: opts.assetIdByProjectItem ? opts.assetIdByProjectItem.get(projectItemId) || null : null,
     startTicks: ticksOf(start) || "0",
     endTicks: ticksOf(end) || "0",
@@ -191,8 +201,26 @@ async function takeSnapshot(sequences, { sessionId = null, trigger = "manual", p
     snapshotId: uuid(), sessionId, timestamp: nowIso(), trigger, projectGuid,
     sequences: [], completeness: { errors: [], unreadable: [] },
   };
-  for (const seq of sequences) {
+  // opts.includeNests: nested sequences are read too (recursively, each once), so the backend can rebuild them.
+  const queue = [...sequences];
+  const seen = new Set();
+  while (queue.length) {
+    const seq = queue.shift();
+    const id = seq.guid.toString();
+    if (seen.has(id)) continue;
+    seen.add(id);
     const { state, errors } = await readSequence(seq, opts);
+    if (opts.includeNests) {
+      const proj = await ppro.Project.getActiveProject();
+      for (const t of [...state.videoTracks, ...state.audioTracks]) {
+        for (const c of t.items) {
+          if (c.nestedSequenceId && !seen.has(c.nestedSequenceId)) {
+            const nest = await safe(() => P.sequenceById(proj, c.nestedSequenceId), null);
+            if (nest) queue.push(nest);
+          }
+        }
+      }
+    }
     snap.sequences.push(state);
     snap.completeness.errors.push(...errors.map((e) => `${state.name}: ${e}`));
     // Live finding (27.0): getTrackItems(TRANSITION) throws "Cannot convert undefined or null to object" as soon

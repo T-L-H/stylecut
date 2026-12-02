@@ -117,6 +117,8 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
         ref_len = end_anchor["absSec"] - start_anchor["absSec"]
         return {
             "slotId": slot["slotId"], "name": slot.get("name"), "role": slot["role"],
+            "sequenceId": slot.get("sequenceId") or blueprint.get("referenceSequenceId"),
+            "nestedSequenceId": slot.get("nestedSequenceId"),
             "trackKind": slot["trackKind"], "trackIndex": slot["trackIndex"],
             "assetId": e.get("assetId"), "takeId": e.get("takeId"),
             "mediaPath": asset.get("relativePath") if asset else None,
@@ -181,6 +183,7 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             else:
                 warnings.append(f"Target section {i} ({label or sec.get('cluster')}, "
                                 f"{sec['startSec']:.1f}-{sec['endSec']:.1f}s) has no reference counterpart and is not covered.")
+    nests = _to_nest_time(placements, blueprint, warnings)
     n_masks = sum(1 for p in placements if p.get("uiAssist"))
     if n_masks:
         warnings.append(f"{n_masks} clip(s) need an Object Mask on the performer: applied by UI assist when "
@@ -194,6 +197,8 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
         "aspectRatio": ar, "fps": fps,
         "referenceFrame": {"width": blueprint.get("frameWidth"), "height": blueprint.get("frameHeight")},
         "trackCounts": blueprint.get("trackCounts"),
+        "referenceSequenceId": blueprint.get("referenceSequenceId"),
+        "nests": nests,
         "placements": sorted(placements, key=lambda p: (p["trackKind"], p["trackIndex"], p["startSec"])),
         "transitions": _transitions(blueprint, ref_music, tgt_music, lead, fps),
         "warnings": warnings, "confidence": confidence,
@@ -206,7 +211,7 @@ def _close_gaps(placements: list[dict], blueprint: dict, fps: float | None) -> N
     frame = 1.0 / fps if fps else 0.01
     tracks: dict = {}
     for p in placements:
-        tracks.setdefault((p["trackKind"], p["trackIndex"]), []).append(p)
+        tracks.setdefault((p.get("sequenceId"), p["trackKind"], p["trackIndex"]), []).append(p)
     for items in tracks.values():
         items.sort(key=lambda p: p["startSec"])
         for a, b in zip(items, items[1:]):
@@ -219,6 +224,39 @@ def _close_gaps(placements: list[dict], blueprint: dict, fps: float | None) -> N
             elif a["endSec"] > b["startSec"]:
                 a["endSec"] = b["startSec"]
                 a["warnings"].append("trimmed to avoid overlapping the next clip after retiming")
+
+
+def _to_nest_time(placements: list[dict], blueprint: dict, warnings: list[str]) -> list[dict]:
+    """Placements inside nested sequences were planned in top-sequence time like everything else. Convert them to their
+    nest's own time: nest time = top time - (planned start of the clip showing the nest - its in point). Returns the
+    nests to copy, deepest first (children are built before the parents that show them)."""
+    top = blueprint.get("referenceSequenceId")
+    offset = {top: 0.0}
+    ref_offset = {n["sequenceId"]: n.get("offsetSec") or 0.0 for n in blueprint.get("nests") or []}
+    out = []
+    for n in sorted(blueprint.get("nests") or [], key=lambda n: n["depth"]):
+        host = next((p for p in placements if p.get("nestedSequenceId") == n["sequenceId"]), None)
+        if host is None or n.get("parentSequenceId") not in offset:
+            warnings.append(f"Nested sequence '{n['name']}' is not shown in this song's plan; its contents are left out.")
+            continue
+        offset[n["sequenceId"]] = host["startSec"] - (host.get("sourceInSec") or 0.0)
+        out.append({k: n[k] for k in ("sequenceId", "name", "parentSequenceId", "depth", "hasObjectMask")})
+    kept = []
+    for p in placements:
+        sid = p.get("sequenceId") or top
+        if sid not in offset:
+            continue
+        if sid != top:
+            off = offset[sid]
+            p["startSec"], p["endSec"] = round(p["startSec"] - off, 6), round(p["endSec"] - off, 6)
+            ref_off = ref_offset.get(sid, 0.0)  # the reference times too, so the generator finds kept layers in the nest
+            p["refStartSec"], p["refEndSec"] = round(p["refStartSec"] - ref_off, 6), round(p["refEndSec"] - ref_off, 6)
+            if p["startSec"] < 0:
+                p["warnings"].append("starts before its nested sequence; clipped to the nest's start")
+                p["startSec"] = 0.0
+        kept.append(p)
+    placements[:] = kept
+    return sorted(out, key=lambda n: -n["depth"])
 
 
 def _transitions(blueprint, ref_music, tgt_music, lead, fps) -> list[dict]:
