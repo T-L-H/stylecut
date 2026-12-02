@@ -8,8 +8,9 @@ const storage = require("./storage");
 const { readSequence } = require("./snapshot");
 const { uuid, safe } = require("./util");
 
-async function clipAt(seq, trackIndex, atSec) {
-  const track = await seq.getVideoTrack(trackIndex);
+async function clipAt(seq, trackIndex, atSec, kind = "video") {
+  const track = kind === "audio" ? await seq.getAudioTrack(trackIndex) : await seq.getVideoTrack(trackIndex);
+  if (!track) return null;
   for (const it of P.clipItems(track)) {
     const s = (await it.getStartTime()).seconds, e = (await it.getEndTime()).seconds;
     if (atSec >= s - 0.01 && atSec < e) return it;
@@ -59,13 +60,14 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
     if (!seq) { u.status = "failed"; u.detail = "sequence not found"; continue; }
     await proj.setActiveSequence(seq);
     const frame = await seq.getFrameSize();
-    const clip = await clipAt(seq, u.trackIndex, u.atSec + 0.05);
+    const kind = u.trackKind || "video";
+    const clip = await clipAt(seq, u.trackIndex, u.atSec + 0.01, kind);
     if (!clip) { u.status = "failed"; u.detail = "clip not found"; continue; }
     await seq.setPlayerPosition(P.secs(u.atSec + Math.min(0.5, (u.endSec - u.atSec) / 2)));
     ppro.TrackItemSelection.createEmptySelection((sel) => { sel.addItem(clip, true); seq.setSelection(sel); });
-    const before = JSON.stringify((await readSequence(seq)).state.videoTracks[u.trackIndex]);
+    const before = u.action === "object_mask" ? JSON.stringify((await readSequence(seq)).state.videoTracks[u.trackIndex]) : null;
     const hadMask = await safe(() => ppro.ObjectMaskUtils.hasObjectMask(seq), false);
-    const m = await motionValues(clip);
+    const m = kind === "video" ? await motionValues(clip) : { position: null, scale: null };
     const normalised = Array.isArray(m.position) && Math.max(Math.abs(m.position[0]), Math.abs(m.position[1])) <= 1.5;
     const positionPx = Array.isArray(m.position)
       ? (normalised ? { x: m.position[0] * frame.width, y: m.position[1] * frame.height } : { x: m.position[0], y: m.position[1] })
@@ -78,12 +80,21 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
       sourceWidth: u.sourceSize ? u.sourceSize[0] : null, sourceHeight: u.sourceSize ? u.sourceSize[1] : null,
       scalePercent: typeof m.scale === "number" ? m.scale : 100, positionPx,
       frameWidth: frame.width, frameHeight: frame.height,
+      speed: u.action === "set_speed" ? u.speed : undefined,
     };
     await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${requestId}.json`), req);
     const res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), 120000, signal);
     u.bridgeStatus = res.status;
     u.detail = res.detail;
-    if (res.status === "done" || res.status === "needs_user") {
+    if (u.action === "set_speed" && res.status === "done") {
+      // Verified through the API: the clip at this spot now plays at the requested speed and has its planned length.
+      await new Promise((r) => setTimeout(r, 800));
+      const now = await clipAt(seq, u.trackIndex, u.atSec + 0.01, kind);
+      const sp = now ? await safe(() => now.getSpeed(), null) : null;
+      const end = now ? (await now.getEndTime()).seconds : null;
+      u.status = sp != null && Math.abs(sp - u.speed) < 0.01 ? "verified" : "unverified";
+      u.detail = `speed ${sp}, ends at ${end != null ? end.toFixed(3) : "?"} s (planned ${u.endSec.toFixed(3)} s)`;
+    } else if (res.status === "done" || res.status === "needs_user") {
       await new Promise((r) => setTimeout(r, 1500));
       const after = JSON.stringify((await readSequence(seq)).state.videoTracks[u.trackIndex]);
       const hasMask = await safe(() => ppro.ObjectMaskUtils.hasObjectMask(seq), false);

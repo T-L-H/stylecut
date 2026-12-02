@@ -372,7 +372,7 @@ views.generate = () => {
       ${p.result ? `<div class="${p.result.status === "succeeded" ? "ok" : "warn"}">Generated: ${esc(p.result.sequenceName)} (${esc(p.result.status)}),
         ${p.result.placed} placed, ${p.result.failed.length} failed, ${p.result.unsupported.length} unsupported</div>
         ${p.result.failed.map((f) => `<div class="bad">${esc(f.name || f.slotId)}: ${esc(f.error)}</div>`).join("")}
-        ${(p.result.uiAssist || []).map((u) => `<div class="${u.status === "verified" ? "ok" : "warn"}">Object Mask on the performer:
+        ${(p.result.uiAssist || []).map((u) => `<div class="${u.status === "verified" ? "ok" : "warn"}">${u.action === "set_speed" ? `Speed ${Math.round(u.speed * 100)} %` : "Object Mask on the performer"}:
           ${esc(u.name || u.slotId)} at ${fmt(u.atSec)} — ${esc(u.status)}${u.detail ? ` (${esc(u.detail)})` : ""}</div>`).join("")}
         ${(p.result.uiAssist || []).some((u) => u.status !== "verified")
           ? `<button data-action="ui-assist" data-song="${p.songId}">Run UI Assist (StyleCut Bridge clicks for you)</button>` : ""}
@@ -514,7 +514,7 @@ const actions = {
     const p = S.plans.find((x) => x.songId === el.dataset.song);
     await runUIAssist(S.settings.root || deriveRoot(S.dir), p.result, p.plan, S.reference.sequenceId, { onProgress: prog });
     const left = p.result.uiAssist.filter((u) => u.status !== "verified").length;
-    toast(left ? `${left} clip(s) still need attention (see list).` : "All Object Masks verified.", left > 0);
+    toast(left ? `${left} clip(s) still need attention (see list).` : "All UI assist steps verified.", left > 0);
   }),
   "sync-all": () => task("Sync", async (prog) => {
     const b = await backend();

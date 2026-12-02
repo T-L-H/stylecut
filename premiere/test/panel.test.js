@@ -269,6 +269,8 @@ test("nested sequences (the user's one-take style): every nest is copied, rebuil
   const TI = fake.__TrackItem, PI = fake.__ProjectItem, Seq = fake.__Sequence;
   const take = new PI("take.mov", fake.Constants.ProjectItemType.CLIP, "/m/take.mov", 120);
   take.parent = project.root; project.root.items.push(take);
+  const swoosh = new PI("Swoosh.wav", fake.Constants.ProjectItemType.CLIP, "/m/Swoosh.wav", 10);
+  swoosh.parent = project.root; project.root.items.push(swoosh);
   // reference: top shows Nest (V1, in 0); Nest holds the take (source 2 s in) and has an Object Mask
   const nest = new Seq(project, "Nested Sequence 05", 2160, 3840, 1, 1);
   nest.hasMask = true;
@@ -289,6 +291,9 @@ test("nested sequences (the user's one-take style): every nest is copied, rebuil
       { slotId: "host", role: "nest", sequenceId: top.guid.toString(), nestedSequenceId: nest.guid.toString(),
         trackKind: "video", trackIndex: 0, name: "Nested Sequence 05", startSec: 0, endSec: 8, sourceInSec: 0,
         components: [], text: null },
+      // a swoosh at 60 % (live example): cut at 0.6 x its length, then the Bridge sets the speed
+      { slotId: "swoosh", role: "reused", sequenceId: top.guid.toString(), trackKind: "audio", trackIndex: 0, name: "Swoosh",
+        reuseProjectItemId: swoosh.id, startSec: 2, endSec: 3, sourceInSec: 1, speed: 0.6, components: [], text: null },
     ],
   };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sc-nest-"));
@@ -311,6 +316,11 @@ test("nested sequences (the user's one-take style): every nest is copied, rebuil
   assert.strictEqual(host[0].projectItem, genNest.projectItem, "the main copy shows the COPIED nest, not the reference");
   assert.ok(Math.abs(host[0].end - 8) < 1e-6);
   assert.deepStrictEqual(res.referenceSequenceIds.sort(), [top.guid.toString(), nest.guid.toString()].sort());
+  const sw = genTop.audio[0].getTrackItems(1).find((c) => c.projectItem.master === swoosh);
+  assert.ok(sw && Math.abs(sw.start - 2) < 1e-6 && Math.abs(sw.end - 2.6) < 1e-6, JSON.stringify(sw && [sw.start, sw.end]));
+  const sp = res.uiAssist.find((u) => u.action === "set_speed");
+  assert.ok(sp && sp.speed === 0.6 && sp.trackKind === "audio" && sp.sequenceId === res.sequenceId, JSON.stringify(res.uiAssist));
+  assert.ok(!res.unsupported.some((u) => u.property === "speed"));
   const after = JSON.stringify((await takeSnapshot([top], { opts: { includeNests: true } })).sequences);
   assert.ok(after === before, "the reference and its nests are untouched");
 });

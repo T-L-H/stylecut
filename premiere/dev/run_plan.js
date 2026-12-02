@@ -12,6 +12,7 @@ async function run(planPath, blueprintPath, { save = false, settleSec = 15 } = {
   const blueprint = await storage.readJson(blueprintPath);
   const t0 = Date.now();
   const r = await generate("/Users/tlh/stylecut/.backend/dev_run", plan, blueprint, {});
+  globalThis.__lastResult = r; globalThis.__lastPlan = plan; globalThis.__lastBlueprint = blueprint;
   const out = { ms: Date.now() - t0, placed: r.placed, transitionsAdded: r.transitionsAdded,
     failed: r.failed.map((f) => `${f.name}: ${String(f.error).slice(0, 80)}`),
     unsup: r.unsupported.map((u) => `${u.property}: ${String(u.reason).slice(0, 60)}`),

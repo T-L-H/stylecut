@@ -397,8 +397,14 @@ async function placeMedia(live, media, byAsset, opts, report, seqName, progress)
     // A take's camera audio goes where the reference had it (its own audio slot at the same time) when the plan has
     // one — that slot places it, so the video takes no audio; otherwise it goes to the extra muted track.
     const slotTrack = isAudio ? undefined : opts.cameraAudioSlots.get(`${pl.assetId || pl.reuseProjectItemId}@${pl.startSec.toFixed(3)}`);
+    // A clip that plays at another speed (live: swooshes at 0.6) is cut from the source length it will play
+    // (length x speed) and placed at 100 %; the Bridge then sets the speed in Clip › Speed/Duration with speed and
+    // duration linked, which stretches it to exactly the reference length. Until then it ends early (expectEnd).
+    const speed = pl.speed != null && pl.speed > 0 && Math.abs(pl.speed - 1) > 1e-6 && !pl.reversed ? pl.speed : null;
+    const srcDur = (pl.endSec - pl.startSec) * (speed || 1);
     jobs.push({
-      key: `job${i}`, pl, pid, name: subclipName(seqName, i, pl), dur: pl.endSec - pl.startSec,
+      key: `job${i}`, pl, pid, name: subclipName(seqName, i, pl), dur: pl.endSec - pl.startSec, srcDur, speed,
+      expectEnd: speed ? pl.startSec + srcDur : null,
       vIdx: isAudio ? 0 : pl.trackIndex,
       aIdx: isAudio ? pl.trackIndex : (slotTrack ?? opts.cameraAudioTrack),
       takeVideo: !isAudio, takeAudio: isAudio || slotTrack === undefined,
@@ -415,7 +421,7 @@ async function placeMedia(live, media, byAsset, opts, report, seqName, progress)
   const cutFailed = await batchEdit(live, "StyleCut: cut source ranges", async () => jobs.map((j) => ({
     key: j.key,
     make: () => [ppro.ClipProjectItem.cast(items.get(j.pid)).createSubClipAction(j.name, P.secs(j.pl.sourceInSec + nudge),
-      P.secs(j.pl.sourceInSec + j.dur + nudge), false, { takeVideo: j.takeVideo, takeAudio: j.takeAudio })],
+      P.secs(j.pl.sourceInSec + j.srcDur + nudge), false, { takeVideo: j.takeVideo, takeAudio: j.takeAudio })],
   })));
   // 2. find them (one walk of the bins) and file them away
   const find = async () => {
@@ -432,7 +438,7 @@ async function placeMedia(live, media, byAsset, opts, report, seqName, progress)
     await batchEdit(live, "StyleCut: cut source ranges (video only)", async () => silent.map((j) => ({
       key: j.key,
       make: () => [ppro.ClipProjectItem.cast(items.get(j.pid)).createSubClipAction(j.name, P.secs(j.pl.sourceInSec + nudge),
-        P.secs(j.pl.sourceInSec + j.dur + nudge), false, { takeVideo: true, takeAudio: false })],
+        P.secs(j.pl.sourceInSec + j.srcDur + nudge), false, { takeVideo: true, takeAudio: false })],
     })));
     await find();
   }
@@ -460,17 +466,19 @@ async function checkPlacements(live, jobs, frame, report) {
   const tol = frame / 2 + 1e-6;
   const placed = [];
   for (const j of jobs) {
+    const endAt = j.expectEnd != null ? j.expectEnd : j.pl.endSec;
+    const probe = j.pl.startSec + (endAt - j.pl.startSec) / 2;
     j.itemOf = async (seq) => {
-      const it = await itemCovering(await trackOf(seq, j.pl.trackKind, j.pl.trackIndex), j.pl.startSec + j.dur / 2);
+      const it = await itemCovering(await trackOf(seq, j.pl.trackKind, j.pl.trackIndex), probe);
       if (!it) throw new Error("the placed clip is no longer on its track");
       return it;
     };
     const state = () => live.read("checking placed clips", async ({ seq }) => {
-      const it = await itemCovering(await trackOf(seq, j.pl.trackKind, j.pl.trackIndex), j.pl.startSec + j.dur / 2);
+      const it = await itemCovering(await trackOf(seq, j.pl.trackKind, j.pl.trackIndex), probe);
       if (!it) return null;
       const start = (await it.getStartTime()).seconds;
       return { start, inOk: Math.abs((await it.getInPoint()).seconds - j.pl.sourceInSec) < tol,
-               startOk: Math.abs(start - j.pl.startSec) < tol, endOk: Math.abs((await it.getEndTime()).seconds - j.pl.endSec) < tol };
+               startOk: Math.abs(start - j.pl.startSec) < tol, endOk: Math.abs((await it.getEndTime()).seconds - endAt) < tol };
     });
     let s = await state();
     if (!s) { report.fail(j.pl, "clip placed but not found on the track"); continue; }
@@ -487,7 +495,8 @@ async function checkPlacements(live, jobs, frame, report) {
 // Off-by-a-frame placement: set the in point, move the start back (createMoveAction is relative, so the offset is
 // measured inside the step) and re-trim the tail. One small transaction each; this is the rare path.
 async function correctPlacement(live, j, tol) {
-  const at = async (seq) => itemCovering(await trackOf(seq, j.pl.trackKind, j.pl.trackIndex), j.pl.startSec + j.dur / 2);
+  const endAt = j.expectEnd != null ? j.expectEnd : j.pl.endSec;
+  const at = async (seq) => itemCovering(await trackOf(seq, j.pl.trackKind, j.pl.trackIndex), j.pl.startSec + (endAt - j.pl.startSec) / 2);
   await live.edit("StyleCut: source in", async ({ seq }) => {
     const it = await at(seq);
     if (!it || Math.abs((await it.getInPoint()).seconds - j.pl.sourceInSec) < tol) return null;
@@ -501,8 +510,8 @@ async function correctPlacement(live, j, tol) {
   });
   await live.edit("StyleCut: trim", async ({ seq }) => {
     const it = await at(seq);
-    if (!it || Math.abs((await it.getEndTime()).seconds - j.pl.endSec) < tol) return null;
-    return () => [it.createSetEndAction(P.secs(j.pl.endSec))];
+    if (!it || Math.abs((await it.getEndTime()).seconds - endAt) < tol) return null;
+    return () => [it.createSetEndAction(P.secs(endAt))];
   });
 }
 
@@ -1072,7 +1081,13 @@ async function buildSequence(live, plan, mine, ctx) {
   if (all.length) await phase("Effects", () => rebuildEffects(live, all, report, progress));
   for (const j of all) {
     const pl = j.pl;
-    if (pl.speed != null && Math.abs(pl.speed - 1) > 1e-6) report.unsup(pl, "speed", `reference speed ${pl.speed} cannot be set through the API`);
+    if (j.speed) {
+      report.uiAssist.push({ slotId: pl.slotId, name: pl.name, action: "set_speed", speed: j.speed, atSec: pl.startSec,
+                             endSec: pl.endSec, trackKind: pl.trackKind, trackIndex: pl.trackIndex, sequenceId: live.seqId,
+                             status: "pending" });
+    } else if (pl.speed != null && Math.abs(pl.speed - 1) > 1e-6) {
+      report.unsup(pl, "speed", `reference speed ${pl.speed}${pl.reversed ? " (reversed)" : ""} cannot be set through the API`);
+    }
     for (const a of pl.uiAssist || []) {
       report.uiAssist.push({ slotId: pl.slotId, name: pl.name, action: a.action, atSec: pl.startSec, endSec: pl.endSec,
                              trackIndex: pl.trackIndex, subject: a.subject || null, sourceSize: a.sourceSize || null,
