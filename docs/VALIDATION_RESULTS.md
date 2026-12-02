@@ -489,6 +489,44 @@ untouched. Snapshot via `premiere/dev/snapshot_dump.js`: 4 sequences in 255 ms, 
    reused.
 6. **59.94 fps, 4K vertical:** the generator's frame math already uses the sequence timebase. Confirm live.
 
+### Nested-sequence support — built and run live on the example copy (2026-12-01 night)
+
+**API facts (live, 27.0):**
+- `ClipProjectItem.isSequence()` and `getSequence()` identify a nest clip.
+- A copied sequence keeps its clips, effects and Object Masks, but **its nest clips still show the original nested
+  sequences** (they must be relinked).
+- A sequence item can be placed with `createOverwriteItemAction`, and in/out set on a (new) copied sequence item is
+  honoured.
+- An index past the last track creates **one** new track at index = current count.
+- Audio effects created by display name can come back with a different match name (Internal Treble Mono vs
+  Stereo).
+
+**What StyleCut does now:**
+- **Snapshot:** reads nested sequences (`includeNests`) and records `nestedSequenceId`.
+- **Blueprint:** nest clips become role `nest`; nest contents become slots tagged with their sequence and timed in
+  song time through the nest offsets.
+- **Plan:** puts nest contents back in each nest's time and lists the nests to copy, deepest first.
+- **Generator:**
+  - Copies the reference and every nest, building children first.
+  - Places each parent's nest clips from the copied child (range set on the copy, one batch per round). The unwanted
+    picture or sound of a sound-only or picture-only use is removed.
+  - Rebuilds nest clips' effects (zoom keyframes) like any clip.
+  - Subclip names carry their sequence (two nests cutting the same take collided before).
+  - A missing clip no longer stops a sequence's effects.
+- **UI assist:** entries carry their sequence, and every reference sequence is refused.
+
+**Live run on the example copy (same edit regenerated through the real backend):**
+- 3 nests (Nest 03 used twice); 56/56 placed, 0 failed, **0.66 s**.
+- Every clip in Nests 03, 05 and 06 and in the main sequence matches the original: start, end, in point, the
+  sound-only 0.15 s use of Nest 03, graphics, sound effects and song.
+- Only expected notes remain: speed 0.6 on the 4 swooshes (API), 11 unreadable word transitions (API), and take
+  camera sound on the muted extra track.
+
+**Open:** the copies have **no Object Mask**. The mask sat on the reference clip, which is replaced, and for a new song
+it must be redone on the new take anyway. Premiere reports only *that* a nest has a mask, not on which clip, so the
+UI assist has no clip to click. Next: let the user mark the masked clip(s) in the panel (like reused items), then the
+Bridge masks them in the copied nest.
+
 ## Apps: StyleCut Bridge
 
 - **Finding (fixed):** Bridge → Backend → **Stop** ended the backend, but the Bridge kept showing "Running", stopped

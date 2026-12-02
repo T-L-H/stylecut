@@ -537,23 +537,40 @@ function paramActions(param, sp, pl) {
 const effectLabel = (saved) => saved.displayName || saved.matchName;
 const isMotion = (dn, mn) => dn === "Motion" || /Motion/i.test(mn || "");
 
-async function rebuildEffects(live, jobs, report, progress) {
+async function rebuildEffects(live, allJobs, report, progress) {
+  // A clip that is not on its track any more (reported when it was placed) is skipped, not allowed to stop the rest.
+  const present = await live.read("finding placed clips", async ({ seq }) => {
+    const out = [];
+    for (const j of allJobs) {
+      try { await j.itemOf(seq); out.push(true); } catch (e) { if (isStale(e)) throw e; out.push(false); }
+    }
+    return out;
+  });
+  const jobs = allJobs.filter((j, k) => present[k]);
+  for (const j of allJobs.filter((x, k) => !present[k])) report.unsup(j.pl, "effects", "the clip was not on its track when effects were applied");
+  if (!jobs.length) return;
   // a. which saved components each clip already has (by match name, in order) and which must be appended
   const readNames = () => live.read("reading effects", async ({ seq }) => {
     const out = [];
     for (const j of jobs) {
       const chain = await (await j.itemOf(seq)).getComponentChain();
-      const names = [];
-      for (let i = 0; i < chain.getComponentCount(); i++) names.push(await soft(() => chain.getComponentAtIndex(i).getMatchName(), ""));
-      out.push(names);
+      const names = [], displays = [];
+      for (let i = 0; i < chain.getComponentCount(); i++) {
+        names.push(await soft(() => chain.getComponentAtIndex(i).getMatchName(), ""));
+        displays.push(await soft(() => chain.getComponentAtIndex(i).getDisplayName(), ""));
+      }
+      out.push({ names, displays });
     }
     return out;
   });
   // saved component -> index on the clip: the first unused component with the same match name
-  const mapComps = (j, names) => {
+  const mapComps = (j, names, displays) => {
     const used = new Set();
     for (const c of j.comps) {
-      const idx = names.findIndex((m, i) => !used.has(i) && m === c.saved.matchName);
+      let idx = names.findIndex((m, i) => !used.has(i) && m === c.saved.matchName);
+      // audio effects are created by display name, and live (27.0) the new one's match name can differ from the
+      // reference's (Internal Treble Mono vs Stereo): fall back to the display name
+      if (idx < 0 && displays && c.saved.displayName) idx = displays.findIndex((d, i) => !used.has(i) && d === c.saved.displayName);
       if (idx < 0) { c.idx = null; continue; }
       used.add(idx);
       c.idx = idx;
@@ -562,7 +579,7 @@ async function rebuildEffects(live, jobs, report, progress) {
   const layout = await readNames();
   jobs.forEach((j, k) => {
     j.comps = (j.pl.components || []).map((saved) => ({ saved }));
-    mapComps(j, layout[k]);
+    mapComps(j, layout[k].names, null);
     for (const c of j.comps) c.append = c.idx == null;
   });
   // b. append the missing effects
@@ -594,7 +611,7 @@ async function rebuildEffects(live, jobs, report, progress) {
     }
     // indices from the clips themselves: busy clips may have taken their effects in a later round
     const after = await readNames();
-    jobs.forEach((j, k) => mapComps(j, after[k]));
+    jobs.forEach((j, k) => mapComps(j, after[k].names, j.pl.trackKind === "audio" ? after[k].displays : null));
     for (const j of jobs) for (const c of j.comps) if (c.idx == null && !c.failed) { c.failed = true; report.unsup(j.pl, effectLabel(c.saved), "effect not found on the clip after adding it"); }
   }
   progress(0.5, "Added effects");
@@ -924,36 +941,92 @@ async function addTransitions(live, plan, report) {
 async function placeNests(live, nestPls, clones, opts, report) {
   const video = nestPls.filter((p) => p.trackKind === "video");
   const audio = nestPls.filter((p) => p.trackKind === "audio");
-  const pairOf = (v) => audio.find((a) => a.nestedSequenceId === v.nestedSequenceId && Math.abs(a.startSec - v.startSec) < EPS * 4);
+  const pairOf = (v) => audio.find((a) => a.nestedSequenceId === v.nestedSequenceId && Math.abs(a.startSec - v.startSec) < EPS * 4
+    && Math.abs(a.endSec - v.endSec) < EPS * 4);
   const entries = video.map((v) => ({ pl: v, audio: pairOf(v) || null }));
-  for (const a of audio) {
-    if (!video.some((v) => pairOf(v) === a)) {
-      entries.push({ pl: a, audioOnly: true });
-      report.warnings.push(`Nested sequence "${a.name}" is sound-only in the reference; its picture was placed on an extra video track. Delete it if unwanted.`);
-    }
-  }
+  for (const a of audio) if (!video.some((v) => pairOf(v) === a)) entries.push({ pl: a, audioOnly: true });
   if (!entries.length) return [];
-  const extraVideo = await live.read("track count", ({ seq }) => seq.getVideoTrackCount());
-  const failed = await batchEdit(live, "StyleCut: place nested sequences", async ({ proj, seq }) => {
-    const out = [];
-    for (const [k, e] of entries.entries()) {
-      const child = clones.has(e.pl.nestedSequenceId) ? await P.sequenceById(proj, clones.get(e.pl.nestedSequenceId)) : null;
-      if (!child) continue;
-      const item = await child.getProjectItem();
-      const vIdx = e.audioOnly ? extraVideo : e.pl.trackIndex;
-      const aIdx = e.audioOnly ? e.pl.trackIndex : (e.audio ? e.audio.trackIndex : opts.cameraAudioTrack);
-      e.key = `nest${k}`;
-      out.push({ key: e.key, make: () => [ppro.SequenceEditor.getEditor(seq).createOverwriteItemAction(item, P.secs(e.pl.startSec), vIdx, aIdx)] });
-    }
-    return out;
-  });
-  const jobs = [];
-  for (const e of entries) {
-    if (!e.key) { report.fail(e.pl, "the copy of this nested sequence was not found"); continue; }
-    if (failed.has(e.key)) { report.fail(e.pl, `Premiere did not place the nested sequence: ${failed.get(e.key)}`); continue; }
-    for (const pl of [e.pl, e.audio].filter(Boolean)) jobs.push({ key: `${e.key}.${pl.trackKind}`, pl, dur: pl.endSec - pl.startSec });
-  }
+  entries.forEach((e, k) => { e.key = `nest${k}`; });
   const frame = await live.read("sequence timebase", ({ seq }) => frameSec(seq));
+  const nudge = frame / 4;
+  // Unwanted halves go to tracks of their own and are removed afterwards: the picture of a sound-only use, the sound of
+  // a picture-only use (never onto the camera-audio track, where it would replace take audio).
+  // Live 27.0: an index past the last track creates ONE new track there (index = current count), so that is the spare.
+  const spare = await live.read("track count", async ({ seq }) => ({ video: await seq.getVideoTrackCount(), audio: await seq.getAudioTrackCount() }));
+  const spareAudio = spare.audio;
+  const childItem = async (proj, e) => {
+    const child = clones.has(e.pl.nestedSequenceId) ? await P.sequenceById(proj, clones.get(e.pl.nestedSequenceId)) : null;
+    return child ? child.getProjectItem() : null;
+  };
+  // The range is set on the copied nest itself (a new item, never busy) before placing — one use of each nest per round.
+  const pending = [...entries];
+  while (pending.length) {
+    const round = [], used = new Set();
+    for (const e of [...pending]) {
+      if (used.has(e.pl.nestedSequenceId)) continue;
+      used.add(e.pl.nestedSequenceId);
+      round.push(e);
+      pending.splice(pending.indexOf(e), 1);
+    }
+    await batchEdit(live, "StyleCut: nest ranges", async ({ proj }) => {
+      const out = [];
+      for (const e of round) {
+        const item = await childItem(proj, e);
+        if (!item) continue;
+        const clip = ppro.ClipProjectItem.cast(item);
+        const inSec = e.pl.sourceInSec || 0, dur = e.pl.endSec - e.pl.startSec;
+        out.push({ key: e.key, make: () => [clip.createSetInOutPointsAction(P.secs(inSec + nudge), P.secs(inSec + dur + nudge))] });
+      }
+      return out;
+    });
+    const failed = await batchEdit(live, "StyleCut: place nested sequences", async ({ proj, seq }) => {
+      const out = [];
+      for (const e of round) {
+        const item = await childItem(proj, e);
+        if (!item) { e.missing = true; continue; }
+        const vIdx = e.audioOnly ? spare.video : e.pl.trackIndex;
+        const aIdx = e.audioOnly ? e.pl.trackIndex : (e.audio ? e.audio.trackIndex : spareAudio);
+        out.push({ key: e.key, make: () => [ppro.SequenceEditor.getEditor(seq).createOverwriteItemAction(item, P.secs(e.pl.startSec), vIdx, aIdx)] });
+      }
+      return out;
+    });
+    for (const e of round) if (failed.has(e.key)) e.failed = failed.get(e.key);
+    const cleared = await batchEdit(live, "StyleCut: clear nest ranges", async ({ proj }) => {
+      const out = [];
+      for (const e of round) {
+        const item = await childItem(proj, e);
+        if (item) out.push({ key: e.key, make: () => [ppro.ClipProjectItem.cast(item).createClearInOutPointsAction()] });
+      }
+      return out;
+    });
+    if (cleared.size) report.warnings.push("In/out points of a copied nested sequence could not be cleared; clear them in the Project panel.");
+  }
+  const ok = entries.filter((e) => !e.missing && !e.failed);
+  for (const e of entries) {
+    if (e.missing) report.fail(e.pl, "the copy of this nested sequence was not found");
+    else if (e.failed) report.fail(e.pl, `Premiere did not place the nested sequence: ${e.failed}`);
+  }
+  // remove the unwanted halves
+  const extras = ok.filter((e) => e.audioOnly || !e.audio);
+  if (extras.length) {
+    try {
+      await live.run("removing unused nest parts", async ({ proj, seq }) => {
+        const items = [];
+        for (const e of extras) {
+          const mid = e.pl.startSec + (e.pl.endSec - e.pl.startSec) / 2;
+          const track = e.audioOnly ? await seq.getVideoTrack(spare.video) : await seq.getAudioTrack(spareAudio);
+          const it = track ? await itemCovering(track, mid) : null;
+          if (it) items.push(it);
+        }
+        if (items.length) P.removeItems(proj, seq, items, "StyleCut: remove unused nest parts");
+      });
+    } catch (e) {
+      if (isStale(e)) throw e;
+      report.warnings.push(`Extra picture/sound of a nested sequence stayed on a spare track (${e && e.message ? e.message : e}); delete it.`);
+    }
+  }
+  const jobs = [];
+  for (const e of ok) for (const pl of [e.pl, e.audio].filter(Boolean)) jobs.push({ key: `${e.key}.${pl.trackKind}`, pl, dur: pl.endSec - pl.startSec });
   return checkPlacements(live, jobs, frame, report);
 }
 
@@ -969,14 +1042,14 @@ async function buildSequence(live, plan, mine, ctx) {
   // Camera (take) audio goes to one extra, muted track so it never mixes with the song.
   const cameraAudioTrack = await live.read("track count", ({ seq }) => seq.getAudioTrackCount());
   const cameraAudioSlots = new Map(mine
-    .filter((p) => p.trackKind === "audio" && ["performance", "reused", "shared"].includes(p.role) && (p.assetId || p.reuseProjectItemId))
+    .filter((p) => p.trackKind === "audio" && !["song_audio", "nest", "text"].includes(p.role) && (p.assetId || p.reuseProjectItemId))
     .map((p) => [`${p.assetId || p.reuseProjectItemId}@${p.startSec.toFixed(3)}`, p.trackIndex]));
   // Audio slots first: a video slot placed later must not have its camera audio replace an audio slot.
   const media = mine.filter((p) => !p.text && p.role !== "nest")
     .sort((a, b) => (a.trackKind === "audio" ? 0 : 1) - (b.trackKind === "audio" ? 0 : 1));
   if (signal && signal.aborted) throw new Error("Generation cancelled.");
   const placed = (await phase("Placing clips", () =>
-    placeMedia(live, media, state.map, { cameraAudioTrack, cameraAudioSlots }, report, plan.sequenceName, progress))) || [];
+    placeMedia(live, media, state.map, { cameraAudioTrack, cameraAudioSlots }, report, ctx.label, progress))) || [];
   const nestPls = mine.filter((p) => p.role === "nest");
   const nested = nestPls.length ? (await phase("Nested sequences", () => placeNests(live, nestPls, clones, { cameraAudioTrack }, report))) || [] : [];
   const all = [...placed, ...nested];
@@ -1052,7 +1125,9 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal, re
   for (const ref of order) {
     const mine = plan.placements.filter((p) => (p.sequenceId || refId) === ref);
     if (order.length > 1) progress(at, ref === refId ? "Main sequence" : `Nested sequence ${nests.find((n) => n.sequenceId === ref).name}`);
-    placed.push(...await buildSequence(new Live(clones.get(ref), report, liveOpts), plan, mine, ctx));
+    // subclip names carry the sequence they are cut for: names are how the new subclips are found after cutting
+    const label = ref === refId ? plan.sequenceName : `${plan.sequenceName} · ${nests.find((n) => n.sequenceId === ref).name}`;
+    placed.push(...await buildSequence(new Live(clones.get(ref), report, liveOpts), plan, mine, { ...ctx, label }));
   }
   progress(0.8, "Text layers");
   await phase("Transitions", () => addTransitions(new Live(seqId, report, liveOpts), plan, report));
