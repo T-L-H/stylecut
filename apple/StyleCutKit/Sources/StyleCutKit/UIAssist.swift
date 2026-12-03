@@ -72,6 +72,12 @@ public struct UIAssistRequest: Codable, Equatable, Sendable {
     /// The generated sequence's name: the Bridge focuses its Timeline through Window › Timelines › <name> (Shift+3
     /// cycles through open sequences: live 27.0 it switched to another project's sequence).
     public var sequenceName: String?
+    /// object_mask: after the mask is made, track it with the Tracker row's button: "both" (◀▶), "forward" (▶),
+    /// "backward" (◀), as in the master edit; nil = do not track. `projectPath` (the open .prproj) lets the Bridge see
+    /// the tracking data Premiere writes to "<project> Masks/"; `clipSec` sizes the wait.
+    public var tracking: String?
+    public var projectPath: String?
+    public var clipSec: Double?
 
     public init(requestId: String, action: Action, sequenceId: String, referenceSequenceId: String, slotId: String,
                 atSec: Double, trackIndex: Int, subject: UIPoint? = nil, sourceWidth: Double? = nil, sourceHeight: Double? = nil,
@@ -96,6 +102,7 @@ public struct UIAssistRequest: Codable, Equatable, Sendable {
             if steps.count > 40 { return "too many steps" }
             if let why = steps.lazy.compactMap({ $0.refusalReason() }).first { return why }
         }
+        if let t = tracking, MaskTracking.buttonIndex(t) == nil { return "unknown tracking direction" }
         return nil
     }
 }
@@ -119,12 +126,25 @@ public struct UIAssistResult: Codable, Equatable, Sendable {
     /// replay: how many steps were performed, and whether Premiere's window looked different afterwards.
     public var stepsDone: Int?
     public var screenChanged: Bool?
+    /// object_mask tracking: a new tracking-data file appeared in the project's Masks folder after the Tracker click;
+    /// how long it ran; that file's size; the median share of the mask outline that lay on the detected person.
+    public var tracked: Bool?
+    public var trackSec: Double?
+    public var trackDataBytes: Int?
+    public var onPersonShare: Double?
+    /// true: measured against Vision's person detection; false: only against the foreground subject (which the red
+    /// mask overlay itself can pull towards it), so a person should confirm.
+    public var onPersonDetected: Bool?
     public init(requestId: String, status: Status, detail: String, clickedAt: UIPoint? = nil, maskSeen: Bool? = nil,
                 boxBefore: UIRect? = nil, boxAfter: UIRect? = nil, textSeen: Bool? = nil,
-                stepsDone: Int? = nil, screenChanged: Bool? = nil) {
+                stepsDone: Int? = nil, screenChanged: Bool? = nil,
+                tracked: Bool? = nil, trackSec: Double? = nil, trackDataBytes: Int? = nil, onPersonShare: Double? = nil,
+                onPersonDetected: Bool? = nil) {
         self.requestId = requestId; self.status = status; self.detail = detail; self.clickedAt = clickedAt; self.maskSeen = maskSeen
         self.boxBefore = boxBefore; self.boxAfter = boxAfter; self.textSeen = textSeen
         self.stepsDone = stepsDone; self.screenChanged = screenChanged
+        self.tracked = tracked; self.trackSec = trackSec; self.trackDataBytes = trackDataBytes; self.onPersonShare = onPersonShare
+        self.onPersonDetected = onPersonDetected
     }
 }
 
@@ -198,5 +218,75 @@ public struct ReplayStep: Codable, Equatable, Sendable {
             return "step \(self.do) is not replayed"
         }
         return nil
+    }
+}
+
+/// Object Mask tracking (live 27.0): Effect Controls › Object Mask (NN) › "Tracker" row has six icon buttons,
+/// left to right ◀| (one frame back), ◀ (track backward), ◀▶ (both ways), ▶ (forward), |▶ (one frame forward), 🔧.
+/// While it tracks Premiere shows a modal "Tracking…" window; when it ends it writes the tracking data as a new
+/// `<uuid>.prmf` in "<project name> Masks/" next to the .prproj (live: 4.3 MB for 13 s, the seed mask ~60–100 KB).
+public enum MaskTracking {
+    public static func buttonIndex(_ direction: String) -> Int? {
+        ["backward": 1, "both": 2, "forward": 3][direction.lowercased()]
+    }
+
+    /// Icon spans along a row: runs of columns with ink, joining gaps of up to `mergeGap` columns (a ◀| icon is a
+    /// bar and a triangle), dropping runs narrower than `minWidth`.
+    public static func iconSpans(ink: [Bool], mergeGap: Int, minWidth: Int) -> [ClosedRange<Int>] {
+        var runs: [ClosedRange<Int>] = []
+        var start: Int? = nil
+        for (i, on) in ink.enumerated() {
+            if on, start == nil { start = i }
+            if !on, let s = start { runs.append(s...(i - 1)); start = nil }
+        }
+        if let s = start { runs.append(s...(ink.count - 1)) }
+        var merged: [ClosedRange<Int>] = []
+        for r in runs {
+            if let last = merged.last, r.lowerBound - last.upperBound - 1 <= mergeGap { merged[merged.count - 1] = last.lowerBound...r.upperBound }
+            else { merged.append(r) }
+        }
+        return merged.filter { $0.count >= minWidth }
+    }
+
+    /// The Tracker buttons among the spans right of the "Tracker" label: at least five icons, evenly spaced
+    /// (centres `minStep`…`maxStep` apart). Returns their centres, or nil when the row does not look like that.
+    public static func buttonCenters(_ spans: [ClosedRange<Int>], minStep: Double, maxStep: Double) -> [Double]? {
+        let c = spans.map { Double($0.lowerBound + $0.upperBound) / 2 }
+        guard c.count >= 5 else { return nil }
+        for i in 1..<5 { let d = c[i] - c[i - 1]; if d < minStep || d > maxStep { return nil } }
+        return c
+    }
+
+    public static func masksFolder(projectPath: String) -> String {
+        let url = URL(fileURLWithPath: projectPath)
+        return url.deletingLastPathComponent().appendingPathComponent(url.deletingPathExtension().lastPathComponent + " Masks").path
+    }
+
+    /// A tracking-data file is far larger than a single-frame seed mask.
+    public static func isTrackingData(bytes: Int, seedBytes: Int?) -> Bool {
+        bytes >= 300_000 && (seedBytes.map { bytes >= 4 * $0 } ?? true)
+    }
+
+    /// Share of the mask outline's box that lies inside the person's box (both in the same coordinates).
+    public static func onPersonShare(outline: UIRect, person: UIRect) -> Double {
+        let w = min(outline.maxX, person.maxX) - max(outline.x, person.x)
+        let h = min(outline.maxY, person.maxY) - max(outline.y, person.y)
+        guard w > 0, h > 0, outline.width > 0, outline.height > 0 else { return 0 }
+        return (w * h) / (outline.width * outline.height)
+    }
+
+    /// The box of the white dotted mask outline in an RGBA buffer, ignoring stray bright pixels (2nd–98th percentile),
+    /// normalised 0…1 with a top-left origin; nil when there are too few outline pixels to be an outline.
+    public static func outlineBox(rgba: [UInt8], width: Int, height: Int, minPixels: Int = 40) -> UIRect? {
+        var xs: [Int] = [], ys: [Int] = []
+        for y in 0..<height { for x in 0..<width {
+            let i = (y * width + x) * 4
+            if rgba[i] > 215 && rgba[i + 1] > 215 && rgba[i + 2] > 215 { xs.append(x); ys.append(y) }
+        } }
+        guard xs.count >= minPixels else { return nil }
+        xs.sort(); ys.sort()
+        let lo = xs.count / 50, hi = xs.count - 1 - xs.count / 50
+        return UIRect(x: Double(xs[lo]) / Double(width), y: Double(ys[lo]) / Double(height),
+                      width: Double(xs[hi] - xs[lo]) / Double(width), height: Double(ys[hi] - ys[lo]) / Double(height))
     }
 }

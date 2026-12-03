@@ -87,6 +87,14 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
             for t in r.get("targets") or []:
                 replays.setdefault(t["clipRef"], []).append(
                     {"recipeId": r["recipeId"], "label": r["label"], "steps": r["steps"], "expect": r["expect"]})
+    # How the user tracked Object Masks in the master edit (the Tracker ◀ / ◀▶ / ▶ click): per clip, else their habit.
+    tracked_by_ref: dict[str, str] = {}
+    habit: str | None = None
+    for r in recipes or []:
+        if r.get("builtin") == "object_mask" and r.get("tracking") and not r.get("abandoned"):
+            habit = r["tracking"]
+            for t in r.get("targets") or []:
+                tracked_by_ref[t["clipRef"]] = r["tracking"]
     warnings: list[str] = []
     unsupported: list[dict] = []
     song_start, song_in, w = song_time_mapping(final_seq, production, ref_song_id)
@@ -102,12 +110,28 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
     pf = (project_file or {}).get("sequences") or {}
     tol = 0.5 / (fps or 30.0)
 
-    def file_mask(seq_id: str | None, c: dict) -> bool:
+    def file_mask(seq_id: str | None, c: dict) -> dict | None:
         st = ticks_to_sec(c["startTicks"])
-        return c["trackKind"] == "video" and any(
-            m.get("trackIndex") is not None and int(m["trackIndex"]) == int(c["trackIndex"])
-            and abs(ticks_to_sec(m["startTicks"]) - st) <= tol
-            for m in (pf.get(seq_id) or {}).get("objectMaskClips") or [])
+        if c["trackKind"] != "video":
+            return None
+        return next((m for m in (pf.get(seq_id) or {}).get("objectMaskClips") or []
+                     if m.get("trackIndex") is not None and int(m["trackIndex"]) == int(c["trackIndex"])
+                     and abs(ticks_to_sec(m["startTicks"]) - st) <= tol), None)
+
+    def mask_slot(seq_id: str | None, c: dict) -> dict | None:
+        ref, fm = c.get("ref"), file_mask(seq_id, c)
+        if ref in masked:
+            m = {"confidence": masked[ref]["confidence"], "evidence": masked[ref]["evidence"]}
+        elif fm:
+            m = {"confidence": "high", "evidence": "Object Mask found on this clip in the saved project file"}
+        else:
+            return None
+        # Track it the way the user did: the direction recorded for this clip, else their habit; a mask the saved
+        # project shows as tracked (tracking data present) but with no recorded click is tracked both ways.
+        tracking = tracked_by_ref.get(ref) or habit or ("both" if fm and fm.get("tracked") else None)
+        if tracking:
+            m["tracking"] = tracking
+        return m
 
     def add_slots(seq: dict, off: float, seq_id: str | None, depth: int) -> None:
         for c in sorted(_clips(seq), key=lambda c: (c["trackKind"], c["trackIndex"], int(c["startTicks"]))):
@@ -185,10 +209,7 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
                          else None),
                 "reuse": ({"timing": reuse.get("timing") or "follow"} if reuse is not None else None),
                 "recipes": replays.get(c.get("ref")) or [],
-                "objectMask": ({"confidence": masked[c.get("ref")]["confidence"], "evidence": masked[c.get("ref")]["evidence"]}
-                               if c.get("ref") in masked else
-                               {"confidence": "high", "evidence": "Object Mask found on this clip in the saved project file"}
-                               if file_mask(seq_id, c) else None),
+                "objectMask": mask_slot(seq_id, c),
             })
             if nest_id:
                 child = nested.get(nest_id)

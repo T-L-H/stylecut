@@ -295,7 +295,8 @@ def test_project_file_transitions_and_object_masks(world, tmp_path):
     path.write_bytes(gzip.compress(xml.encode()))
     pf = read_project(path)
     s = pf["sequences"]["ref-seq"]
-    assert s["objectMaskClips"] == [{"trackKind": "video", "trackIndex": 0, "startTicks": str(10 * T), "endTicks": str(18 * T)}]
+    assert s["objectMaskClips"] == [{"trackKind": "video", "trackIndex": 0, "startTicks": str(10 * T), "endTicks": str(18 * T),
+                                     "maskComponents": 1, "tracked": False, "trackDataBytes": None}]
     t = s["transitions"][0]
     assert t["matchName"] == "AE.ADBE Cross Dissolve New" and t["cutTicks"] == str(10 * T)
 
@@ -313,3 +314,28 @@ def test_project_file_transitions_and_object_masks(world, tmp_path):
     pt = pl["transitions"][0]
     assert pt["isCut"] and abs(pt["atSec"] - (2.0 + 6 * 4 * 0.4)) < 1 / 30 + 1e-6   # follows the cut into the chorus
     assert any(x.get("uiAssist") for x in pl["placements"])
+    assert not any(a.get("tracking") for x in pl["placements"] for a in x["uiAssist"])   # the mask was never tracked
+
+    # The same mask, tracked (live 27.0: the Tracker value then names the seed and the tracking data, saved as
+    # <uuid>.prmf in "<project> Masks/"): the generated clip's mask is tracked too.
+    import base64
+    ids = ["965e0c24-a693-4507-b7b4-5faedbeffd90", "aec42097-4d19-40e9-9015-daed00bb3914", "1ede4009-ff97-4f01-bebe-55cc0bbee00f"]
+    value = base64.b64encode(b"\x14\x00" + b"\x00".join(u.encode() for u in ids)).decode()
+    path.write_bytes(gzip.compress(xml.replace("FAAAAAAA", value).encode()))
+    masks = tmp_path / "ref Masks"
+    masks.mkdir()
+    (masks / f"{ids[1]}.prmf").write_bytes(b"p" * 72_180)
+    (masks / f"{ids[2]}.prmf").write_bytes(b"p" * 400_000)
+    m = read_project(path)["sequences"]["ref-seq"]["objectMaskClips"][0]
+    assert m["tracked"] and m["trackDataBytes"] == 400_000
+    blue = bp.build_blueprint(seq, p, s1["songId"], ref_music, project_file=read_project(path))
+    assert [x["objectMask"].get("tracking") for x in blue["slots"] if x.get("objectMask")] == ["both"]
+    # a recorded Tracker click (here ▶ forward) wins over the default
+    blue = bp.build_blueprint(seq, p, s1["songId"], ref_music, project_file=read_project(path),
+                              recipes=[{"kind": "builtin", "builtin": "object_mask", "tracking": "forward", "targets": [], "abandoned": False}])
+    assert [x["objectMask"].get("tracking") for x in blue["slots"] if x.get("objectMask")] == ["forward"]
+    pl = plan.build_plan(blue, mapping.auto_map(blue, p, s2["songId"]), p, s2["songId"], ref_music, tgt_music)
+    assert [a["tracking"] for x in pl["placements"] for a in x["uiAssist"] if a["action"] == "object_mask"] == ["forward"]
+    (masks / f"{ids[2]}.prmf").write_bytes(b"p" * 100_000)   # not much more than the seed: not tracking data
+    assert not read_project(path)["sequences"]["ref-seq"]["objectMaskClips"][0]["tracked"]
+

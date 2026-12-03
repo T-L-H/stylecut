@@ -58,7 +58,8 @@ def load(capture_dir: Path) -> list[dict]:
     for r in rows:
         c = ctx.get(r.get("cid"))
         if c and "context" not in r:
-            r["context"] = {"panel": c.get("panel"), "near": c.get("near")}
+            r["context"] = {"panel": c.get("panel"), "near": c.get("near"),
+                            **({"tracker": c["tracker"]} if c.get("tracker") else {})}
     rows.sort(key=lambda r: parse_iso(r["t"]))
     return rows
 
@@ -123,10 +124,14 @@ def actions(rows: list[dict], typing_gap: float = 1.5) -> list[dict]:
                 if down.get("type") == "right_down":
                     verb = "right-click"
                 label = verb + (f" in {where}" if where else "") + (f" on “{near}”" if near else "")
+                if ctx.get("tracker"):
+                    # an icon button of an Object Mask's Tracker row (the Bridge tells which one)
+                    label = f"{verb} Object Mask Tracker “{ctx['tracker']}”"
                 emit("drag" if down["moved"] else "click", label, down, r,
                      x=down.get("x"), y=down.get("y"), xEnd=r.get("x"), yEnd=r.get("y"), mods=down.get("mods") or [],
                      panel=where, near=near, element=el.get("title") or el.get("desc"),
-                     **({"monitorNorm": down["monitorNorm"]} if down.get("monitorNorm") else {}))
+                     **({"monitorNorm": down["monitorNorm"]} if down.get("monitorNorm") else {}),
+                     **({"tracker": ctx["tracker"]} if ctx.get("tracker") else {}))
             down = None
         elif typ == "key":
             k = _key(r)

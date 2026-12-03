@@ -32,6 +32,16 @@ final class UIAssistRunner: ObservableObject {
     var inbox: URL { root.appendingPathComponent(".backend/uiassist/inbox") }
     var outbox: URL { root.appendingPathComponent(".backend/uiassist/outbox") }
 
+    /// Saves a screen capture next to the results for diagnosis (.backend/uiassist/debug/<name>.png); returns its path.
+    func saveDebug(_ image: CGImage, name: String) -> String? {
+        let dir = root.appendingPathComponent(".backend/uiassist/debug")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(name + ".png")
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, image, nil)
+        return CGImageDestinationFinalize(dest) ? url.path : nil
+    }
+
     private var escMonitor: Any?
     /// True while the Bridge itself clicks/types in Premiere: the session capture must not log those as the editor's.
     static var acting = false
@@ -160,7 +170,9 @@ final class UIAssistRunner: ObservableObject {
             if let again = await captureScreen() { shot = again; programTabFound = Self.findText(in: shot.image, matching: { $0.hasPrefix("Program") }) }
         }
         guard let programTab = programTabFound else {
-            return .init(requestId: req.requestId, status: .needsUser, detail: "Program Monitor not visible on screen")
+            // live (NS05 V1/V4, 4th–5th tries): the tab was plainly on screen yet not read; keep what was seen
+            let png = saveDebug(shot.image, name: req.requestId)
+            return .init(requestId: req.requestId, status: .needsUser, detail: "Program Monitor not visible on screen" + (png.map { " (capture: \($0))" } ?? ""))
         }
         // Live 27.0: the panel had just put the Timeline in focus, and a click into the Program Monitor of a panel that
         // is not in focus only focuses it: the Object Mask tool previewed the person but made no mask (the very next
@@ -242,9 +254,192 @@ final class UIAssistRunner: ObservableObject {
                          detail: "clicked the \(how) \(clicks)× (preview \(previewSeen ? "seen" : "not seen")) but no new Object Mask appeared in Effect Controls",
                          clickedAt: point, maskSeen: false)
         }
-        return .init(requestId: req.requestId, status: .needsUser,
-                     detail: "Object Mask created at the \(how) after \(clicks) click(s) (seen in Effect Controls); start tracking with the ▶ button on the Tracker row",
-                     clickedAt: point, maskSeen: true)
+        guard let direction = req.tracking else {
+            return .init(requestId: req.requestId, status: .needsUser,
+                         detail: "Object Mask created at the \(how) after \(clicks) click(s) (seen in Effect Controls); start tracking with the ▶ button on the Tracker row",
+                         clickedAt: point, maskSeen: true)
+        }
+        let t = await trackNewestMask(req, direction: direction, app: app, view: view)
+        let made = "Object Mask created at the \(how) after \(clicks) click(s); "
+        return .init(requestId: req.requestId, status: t.tracked ? .done : .needsUser, detail: made + t.detail,
+                     clickedAt: point, maskSeen: true, tracked: t.tracked, trackSec: t.sec, trackDataBytes: t.bytes, onPersonShare: t.share,
+                     onPersonDetected: t.byPerson)
+    }
+
+    /// Tracks the newest Object Mask with its Tracker row button and waits for Premiere to finish. Never presses Stop
+    /// or Esc. Tracked = Premiere wrote a new tracking-data file (far larger than the seed mask) to "<project> Masks/".
+    private func trackNewestMask(_ req: UIAssistRequest, direction: String, app: NSRunningApplication, view: UIRect) async
+        -> (tracked: Bool, detail: String, sec: Double?, bytes: Int?, share: Double?, byPerson: Bool?) {
+        guard let index = MaskTracking.buttonIndex(direction) else { return (false, "unknown tracking direction", nil, nil, nil, nil) }
+        guard let projectPath = req.projectPath else { return (false, "no project path to check the tracking data; track it with the Tracker row", nil, nil, nil, nil) }
+        let folder = MaskTracking.masksFolder(projectPath: projectPath)
+        let before = Self.maskFiles(folder)
+        // The seed (single-frame) mask Premiere just wrote for the new mask: the newest file there.
+        let seedBytes = before.values.max(by: { $0.date < $1.date })?.bytes
+        guard let shot = await captureScreen() else { return (false, "screen capture failed", nil, nil, nil, nil) }
+        guard let target = Self.trackerButton(in: shot, index: index) else {
+            return (false, "could not find the Tracker buttons of the new mask in Effect Controls; track it with the Tracker row", nil, nil, nil, nil)
+        }
+        guard Input.isFrontmost(app) else { return (false, "Premiere lost focus, so tracking was not started", nil, nil, nil, nil) }
+        Input.click(at: target, hoverSec: 0.4)
+        let started = Date()
+        // Wait for the "Tracking…" window (AX window title, else its "N secs remaining" text) to show and then close.
+        var seenRunning = false, goneStreak = 0, personShares: [Double] = [], subjectShares: [Double] = [], noOutline = 0, noPerson = 0
+        func tally(_ c: OutlineCheck) {
+            switch c {
+            case .share(let v, let isPerson): if isPerson { personShares.append(v) } else { subjectShares.append(v) }
+            case .noOutline: noOutline += 1
+            case .noPerson: noPerson += 1
+            }
+        }
+        let limit = min(1800, max(180, (req.clipSec ?? 30) * 25))
+        while Date().timeIntervalSince(started) < limit {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            let s = await captureScreen()
+            let running = Input.window(of: app, titleContaining: "Tracking") != nil
+                || (s.map { Self.findText(in: $0.image, matching: { $0.contains("remaining") || $0.hasPrefix("Tracking") }) != nil } ?? false)
+            if let s { tally(Self.outlineOnPerson(in: s, monitor: view)) }
+            if running { seenRunning = true; goneStreak = 0; continue }
+            goneStreak += 1
+            // A very short clip can finish before the first look: then the new data file is the sign it ran.
+            let newData = Self.newTrackingData(before: before, now: Self.maskFiles(folder), seedBytes: seedBytes)
+            if (seenRunning && goneStreak >= 2) || (newData != nil && goneStreak >= 2) || (!seenRunning && Date().timeIntervalSince(started) > 20) { break }
+        }
+        let sec = Date().timeIntervalSince(started)
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        if let s = await captureScreen() { tally(Self.outlineOnPerson(in: s, monitor: view)) }
+        // measured against a detected person where Vision found one, else against the foreground subject
+        let byPerson = !personShares.isEmpty
+        let shares = byPerson ? personShares : subjectShares
+        let share = shares.isEmpty ? nil : shares.sorted()[shares.count / 2]
+        let looks = personShares.count + subjectShares.count + noOutline + noPerson
+        let shareText = (share.map { String(format: "%.0f %% of the mask outline on the %@ (median of %d frames)", $0 * 100,
+                                            byPerson ? "detected person" : "foreground subject (no person detected)", shares.count) }
+                         ?? "mask outline not measured") + (noOutline + noPerson > 0 ? " [of \(looks) looks: no outline \(noOutline), no person \(noPerson)]" : "")
+        let by: Bool? = share == nil ? nil : byPerson
+        if sec >= limit { return (false, "tracking still running after \(Int(sec)) s; let it finish in Premiere", sec, nil, share, by) }
+        guard let data = Self.newTrackingData(before: before, now: Self.maskFiles(folder), seedBytes: seedBytes) else {
+            return (false, seenRunning ? "Premiere showed Tracking… but wrote no tracking data" : "clicked the Tracker \(direction) button but tracking did not start",
+                    sec, nil, share, by)
+        }
+        return (true, String(format: "tracked %@ in %.0f s (%.1f MB of tracking data), %@", direction, sec, Double(data) / 1e6, shareText), sec, data, share, by)
+    }
+
+    static func maskFiles(_ folder: String) -> [String: (bytes: Int, date: Date)] {
+        var out: [String: (bytes: Int, date: Date)] = [:]
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [] where name.hasSuffix(".prmf") {
+            if let a = try? FileManager.default.attributesOfItem(atPath: folder + "/" + name) {
+                out[name] = ((a[.size] as? NSNumber)?.intValue ?? 0, (a[.modificationDate] as? Date) ?? .distantPast)
+            }
+        }
+        return out
+    }
+
+    static func newTrackingData(before: [String: (bytes: Int, date: Date)], now: [String: (bytes: Int, date: Date)], seedBytes: Int?) -> Int? {
+        now.filter { before[$0.key] == nil || before[$0.key]!.date != $0.value.date }
+            .map(\.value.bytes).filter { MaskTracking.isTrackingData(bytes: $0, seedBytes: seedBytes) }.max()
+    }
+
+    /// The screen point of the `index`-th Tracker button of the newest "Object Mask (NN)" in Effect Controls.
+    static func trackerButton(in shot: Shot, index: Int) -> UIPoint? {
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        try? VNImageRequestHandler(cgImage: shot.image).perform([req])
+        var masks: [(n: Int, box: CGRect)] = [], trackers: [CGRect] = []
+        for obs in req.results ?? [] {
+            guard let c = obs.topCandidates(1).first else { continue }
+            if let r = c.string.range(of: #"Object Mask \((\d+)\)"#, options: .regularExpression) {
+                let n = Int(c.string[r].filter(\.isNumber)) ?? 0
+                masks.append((n, obs.boundingBox))
+            }
+            if let r = c.string.range(of: "Tracker"), let box = try? c.boundingBox(for: r)?.boundingBox { trackers.append(box) }
+        }
+        // Vision boxes: normalised, bottom-left origin. The newest mask's Tracker row is the first one below its label.
+        let tracker: CGRect?
+        if let newest = masks.max(by: { $0.n < $1.n }) {
+            tracker = trackers.filter { $0.midY < newest.box.midY && newest.box.midY - $0.midY < 0.15 }
+                .max(by: { $0.midY < $1.midY })
+        } else { tracker = trackers.count == 1 ? trackers[0] : nil }
+        guard let tb = tracker, let centers = trackerButtonCenters(image: shot.image, frame: shot.frame, wordBox: tb),
+              index < centers.count else { return nil }
+        return centers[index]
+    }
+
+    static let trackerButtonNames = ["frame_back", "backward", "both", "forward", "frame_forward", "settings"]
+
+    /// The Tracker row's icon buttons right of the "Tracker" word (`wordBox`: Vision-normalised, bottom-left origin),
+    /// as screen points left to right; nil when the row does not show evenly spaced icons there.
+    static func trackerButtonCenters(image img: CGImage, frame: CGRect, wordBox tb: CGRect) -> [UIPoint]? {
+        let W = img.width, H = img.height
+        let ppt = Double(W) / frame.width   // pixels per point
+        let y0 = Int((1 - tb.maxY) * Double(H)), y1 = Int((1 - tb.minY) * Double(H))
+        let x0 = Int(tb.maxX * Double(W) + 4 * ppt), x1 = min(W, x0 + Int(220 * ppt))
+        guard y1 > y0, x1 > x0, let row = img.cropping(to: CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)) else { return nil }
+        let w = row.width, h = row.height
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.draw(row, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let ink = (0..<w).map { x in (0..<h).contains { y in
+            let i = (y * w + x) * 4
+            return (Int(px[i]) + Int(px[i + 1]) + Int(px[i + 2])) / 3 > 120
+        } }
+        let spans = MaskTracking.iconSpans(ink: ink, mergeGap: Int(3 * ppt), minWidth: Int(2 * ppt))
+        // live: buttons ~20 pt apart
+        guard let centers = MaskTracking.buttonCenters(spans, minStep: 12 * ppt, maxStep: 32 * ppt) else { return nil }
+        return centers.prefix(6).map { UIPoint(x: frame.minX + (Double(x0) + $0) / ppt, y: frame.minY + (Double(y0 + y1) / 2) / ppt) }
+    }
+
+    /// Share of the mask's white dotted outline (its box) that lies on the person Vision finds in the Program Monitor
+    /// (human rectangle, else the largest foreground subject); nil when either is not found.
+    enum OutlineCheck { case share(Double, person: Bool), noOutline, noPerson }
+
+    static func outlineOnPerson(in shot: Shot, monitor view: UIRect) -> OutlineCheck {
+        guard let img = crop(shot, to: view) else { return .noOutline }
+        // one pixel per point: the dotted outline is ~2 pt wide; at a quarter of that a performer half out of frame
+        // left too few outline pixels (live, NS05 V4: nothing measured)
+        let w = img.width / 2, h = img.height / 2
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        guard w > 10, h > 10, let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return .noOutline }
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let outline = MaskTracking.outlineBox(rgba: px, width: w, height: h) else { return .noOutline }
+        let req = VNDetectHumanRectanglesRequest()
+        req.upperBodyOnly = false
+        try? VNImageRequestHandler(cgImage: img).perform([req])
+        var person: UIRect?, isPerson = true
+        if let b = (req.results ?? []).max(by: { $0.boundingBox.width * $0.boundingBox.height < $1.boundingBox.width * $1.boundingBox.height })?.boundingBox {
+            person = UIRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height)
+        } else if let b = foregroundBox(in: img) { person = b; isPerson = false }
+        guard var p = person else { return .noPerson }
+        // the outline is drawn just outside the subject: give the person box a small margin
+        p = UIRect(x: p.x - 0.03, y: p.y - 0.03, width: p.width + 0.06, height: p.height + 0.06)
+        return .share(MaskTracking.onPersonShare(outline: outline, person: p), person: isPerson)
+    }
+
+    /// The box (normalised, top-left origin) of the largest foreground subject Vision separates from the background.
+    static func foregroundBox(in img: CGImage) -> UIRect? {
+        let req = VNGenerateForegroundInstanceMaskRequest()
+        let handler = VNImageRequestHandler(cgImage: img)
+        guard (try? handler.perform([req])) != nil, let obs = req.results?.first else { return nil }
+        var best: (n: Int, box: UIRect)? = nil
+        for inst in obs.allInstances {
+            guard let buf = try? obs.generateScaledMaskForImage(forInstances: IndexSet(integer: inst), from: handler) else { continue }
+            CVPixelBufferLockBaseAddress(buf, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(buf, .readOnly) }
+            let w = CVPixelBufferGetWidth(buf), h = CVPixelBufferGetHeight(buf), row = CVPixelBufferGetBytesPerRow(buf) / 4
+            guard let base = CVPixelBufferGetBaseAddress(buf)?.assumingMemoryBound(to: Float32.self) else { continue }
+            var n = 0, minX = w, minY = h, maxX = 0, maxY = 0
+            for y in stride(from: 0, to: h, by: 2) { for x in stride(from: 0, to: w, by: 2) where base[y * row + x] > 0.5 {
+                n += 1; minX = min(minX, x); minY = min(minY, y); maxX = max(maxX, x); maxY = max(maxY, y)
+            } }
+            if n > (best?.n ?? 0), maxX > minX, maxY > minY {
+                best = (n, UIRect(x: Double(minX) / Double(w), y: Double(minY) / Double(h),
+                                  width: Double(maxX - minX) / Double(w), height: Double(maxY - minY) / Double(h)))
+            }
+        }
+        return best?.box
     }
 
     /// The calibrated Program Monitor area of a screenshot, scaled to 60×100 RGBA.

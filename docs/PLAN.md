@@ -85,7 +85,16 @@ blueprint slot → plan placement → generator `uiAssist` (`action: "replay"`) 
 Checks: an API-visible recipe must change the clip's track again; a UI-only one must have run every step and changed
 the screen, then the user confirms it on the phone (`review: true`). Never replayed: Esc, quit/close/save/export,
 drags (rebuilt from the values they set), clicks on no label outside the picture.
-Next for step 3: learn the Object Mask tracking click and its result check from a recording (the nested-clip masks).
+Object Mask tracking (done 2026-12-02 night): after making a mask the Bridge clicks the Tracker row's ◀ / ◀▶ / ▶
+button of the newest mask (found by its icons right of the "Tracker" word), waits out Premiere's "Tracking…" window
+(never Stop), and calls it tracked only when a new tracking-data file appears in "<project> Masks/" (far larger than
+the seed mask). While it tracks it compares the mask's white dotted outline with the person Vision finds; verified =
+tracked + outline on a *detected person*; outline only on the foreground subject, or not measured → phone review.
+The direction is learned: the recorder names which Tracker button a click hit, the recipe is `builtin object_mask`
+with `tracking`, and blueprint → plan → generator pass it on (else the user's habit; else "both" when the saved
+reference mask is tracked, read from its Tracker value + .prmf sizes).
+Next: making the mask on dark footage (NS05: performer dark and half out of frame; Premiere's tool shows no preview)
+→ phone tap-the-person fallback; then the minimal-button panel (step 4).
 
 ## Phase 16 — UI assist: reproduce what the API cannot (Object Mask, speed)
 

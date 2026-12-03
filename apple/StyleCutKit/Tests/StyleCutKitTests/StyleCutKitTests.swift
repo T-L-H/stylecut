@@ -249,6 +249,38 @@ final class UIAssistTests: XCTestCase {
         XCTAssertEqual(PanelLocator.labels(text: "Effect", rect: .zero, sequenceNames: []).count, 0)
     }
 
+    func testMaskTracking() throws {
+        XCTAssertEqual(MaskTracking.buttonIndex("both"), 2)
+        XCTAssertEqual(MaskTracking.buttonIndex("Forward"), 3)
+        XCTAssertNil(MaskTracking.buttonIndex("sideways"))
+        // A Tracker row at 2 px/pt: ◀| is a bar + gap + triangle, then ◀, ◀▶, ▶, |▶, 🔧 about 20 pt apart.
+        var ink = [Bool](repeating: false, count: 360)
+        for r in [10...12, 15...26, 54...66, 92...112, 138...150, 176...179, 182...193, 218...236] { for i in r { ink[i] = true } }
+        ink[300] = true   // a speck
+        let spans = MaskTracking.iconSpans(ink: ink, mergeGap: 6, minWidth: 3)
+        XCTAssertEqual(spans.count, 6)
+        let c = try XCTUnwrap(MaskTracking.buttonCenters(spans, minStep: 24, maxStep: 64))
+        XCTAssertEqual(c[2], 102)   // ◀▶
+        XCTAssertNil(MaskTracking.buttonCenters(Array(spans.prefix(4)), minStep: 24, maxStep: 64))
+        XCTAssertEqual(MaskTracking.masksFolder(projectPath: "/a/b/short2_1 (copy)_1.prproj"), "/a/b/short2_1 (copy)_1 Masks")
+        XCTAssertTrue(MaskTracking.isTrackingData(bytes: 4_323_916, seedBytes: 72_180))
+        XCTAssertFalse(MaskTracking.isTrackingData(bytes: 101_452, seedBytes: 72_180))
+        // An outline drawn as a white rectangle border on a dark frame.
+        let w = 100, h = 200
+        var px = [UInt8](repeating: 20, count: w * h * 4)
+        for y in 50...150 { for x in 30...60 where y == 50 || y == 150 || x == 30 || x == 60 { for k in 0..<3 { px[(y * w + x) * 4 + k] = 250 } } }
+        let box = try XCTUnwrap(MaskTracking.outlineBox(rgba: px, width: w, height: h))
+        XCTAssertEqual(box.x, 0.3, accuracy: 0.02); XCTAssertEqual(box.maxY, 0.75, accuracy: 0.02)
+        XCTAssertEqual(MaskTracking.onPersonShare(outline: box, person: UIRect(x: 0.25, y: 0.2, width: 0.4, height: 0.7)), 1, accuracy: 0.01)
+        XCTAssertEqual(MaskTracking.onPersonShare(outline: box, person: UIRect(x: 0.7, y: 0, width: 0.3, height: 1)), 0)
+        XCTAssertEqual(UIAssistRequest(requestId: "r", action: .objectMask, sequenceId: "a", referenceSequenceId: "b", slotId: "s",
+                                       atSec: 0, trackIndex: 0, frameWidth: 1080, frameHeight: 1920).refusalReason(), nil)
+        var bad = UIAssistRequest(requestId: "r", action: .objectMask, sequenceId: "a", referenceSequenceId: "b", slotId: "s",
+                                  atSec: 0, trackIndex: 0, frameWidth: 1080, frameHeight: 1920)
+        bad.tracking = "up"
+        XCTAssertEqual(bad.refusalReason(), "unknown tracking direction")
+    }
+
     func testReplaySafety() throws {
         func req(_ steps: [ReplayStep]) -> UIAssistRequest {
             UIAssistRequest(requestId: "r", action: .replay, sequenceId: "gen", referenceSequenceId: "ref", slotId: "s", atSec: 1,

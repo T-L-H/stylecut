@@ -248,6 +248,14 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
       speed: u.action === "set_speed" ? u.speed : undefined,
       sequenceName: seq.name,
     };
+    if (u.action === "object_mask" && u.tracking) {
+      // Track the new mask as the master edit did (Tracker ◀▶ / ▶ / ◀); the Bridge watches "<project> Masks/" for the data.
+      req.tracking = u.tracking;
+      req.projectPath = proj.path;
+      req.clipSec = u.endSec - u.atSec;
+    }
+    // Tracking runs ~10–12× the clip length (live: 13 s clip in ~150 s); give the Bridge time to finish.
+    const waitMs = req.tracking ? Math.min(1800, Math.max(180, req.clipSec * 25)) * 1000 + 120000 : 120000;
     if (u.action === "replay") {
       await replayStep(root, seq, u, req, signal);
       if (onProgress) onProgress((i + 1) / items.length);
@@ -261,7 +269,7 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
       continue;
     }
     await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${requestId}.json`), req);
-    let res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), 120000, signal);
+    let res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), waitMs, signal);
     if (res.status === "needs_user" && /not available/i.test(res.detail || "")) {
       // live: the first step right after opening a sequence found the clip unselected; select it again and ask once more
       await new Promise((r) => setTimeout(r, 1000));
@@ -272,7 +280,9 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
       await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${retryId}.json`), { ...req, requestId: retryId });
       res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${retryId}.json`), 120000, signal);
     }
-    const retryFrame = (r) => r.status === "needs_user" && (/no person found/i.test(r.detail || "") || r.maskSeen === false);
+    // live: a capture once missed the Program tab label ("not visible") on the one frame where the performer was lit;
+    // like a dark frame, look at the next frame rather than give up
+    const retryFrame = (r) => r.status === "needs_user" && (/no person found|Program Monitor not visible/i.test(r.detail || "") || r.maskSeen === false);
     if (u.action === "object_mask" && retryFrame(res)) {
       // live: the frame half a second into a nest clip was almost black (the person lit up later); look at other
       // frames of the clip before giving up, the way an editor scrubs to a frame where the subject is clear.
@@ -283,7 +293,7 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
         await new Promise((r) => setTimeout(r, 1200));
         const tryId = uuid();
         await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${tryId}.json`), { ...req, requestId: tryId });
-        res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${tryId}.json`), 120000, signal);
+        res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${tryId}.json`), waitMs, signal);
         if (!retryFrame(res)) break;
       }
     }
@@ -312,6 +322,19 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
       // tells whether a sequence has any mask (and a copied nest already reports the reference's), so this is the check.
       // A mask made on a foreground object that is not a detected person may sit on the wrong thing (live: a couch).
       u.status = res.maskSeen && !/no person detected/i.test(res.detail || "") ? "verified" : "unverified";
+      if (u.tracking) {
+        // Tracking asked for: verified only when Premiere wrote the tracking data AND the mask outline stayed on the
+        // person while it tracked (median share of the outline on the detected person).
+        u.tracked = !!res.tracked;
+        u.onPersonShare = res.onPersonShare != null ? res.onPersonShare : null;
+        u.onPersonDetected = res.onPersonDetected === true;
+        const onPerson = u.onPersonShare != null && u.onPersonShare >= 0.6;
+        // Verified: tracked, and the outline sat on a person Vision detected. Measured only against the foreground
+        // subject (dark performer: no person detected; the red overlay can pull that subject towards the mask), or not
+        // measured at all: tracked but for the user to confirm on the phone.
+        if (u.status === "verified" && !(u.tracked && onPerson && u.onPersonDetected)) u.status = "unverified";
+        if (u.tracked && !(onPerson && u.onPersonDetected)) u.review = true;
+      }
     } else if (u.action === "object_mask" && !res.clickedAt && res.status !== "done") {
       u.status = "unverified";  // the Bridge clicked nothing (no person found, Premiere not in front, …)
     } else if (res.status === "done" || res.status === "needs_user") {

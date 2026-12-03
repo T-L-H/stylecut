@@ -780,3 +780,34 @@ runs; the panel's session starts/pauses/resumes/stops it.
 - Tests: backend `test_capture.py` (recipe kinds, undo, targets from selection, unsafe/drag steps, the live session's
   shape incl. the unread keyframe), StyleCutKit `testReplaySafety` (Esc, close/save/export menus, label-less clicks,
   reference target refused).
+
+### Object Mask tracking (2026-12-02 night) — tracking works live; making masks on dark NS05 frames does not
+
+- **Where Premiere keeps it** (test copy, read only): an Object Mask's Tracker param (ParameterID 24) holds a base64
+  flatbuffer of UUIDs — 1 = untracked; 3 = the mask's id, its seed (single-frame mask, `<uuid>.prmf`, 3–100 KB) and the
+  tracking data (`<uuid>.prmf`, 2–6 MB for a 13 s clip) in "<project name> Masks/" next to the .prproj. The data file
+  is written when tracking ends, before any save — so the Bridge can check it at once. Premiere writes each mask as
+  two AEMask2 components with the same value (the user's masks too). The reader now reports `tracked`,
+  `trackDataBytes`, `maskComponents` per masked clip: the reference NS05 V1 / V4 and NS06 V5 are all tracked.
+- **Tracker row** (Effect Controls › Object Mask (NN)): ◀| ◀ ◀▶ ▶ |▶ 🔧 icon buttons, ~20 pt apart, no text, no
+  tooltip seen. ◀▶ opens a modal "Tracking…" window (progress, "N secs remaining", ~6 fps, Stop); 13 s took ~2.5 min.
+  The Program Monitor follows the frames being tracked with the mask's red tint and white dotted outline.
+- **Live, generated "Nest Live Test · Nested Sequence 05"** (`premiere/dev/track_mask.js`):
+  - V4 clip ("…Nested Sequence 05 · 002 IMG_4955.MOV"): 1st frame no mask (dark), 2nd frame **mask made, Tracker ◀▶
+    found and clicked, tracked both ways in 142 s, new 2.27 MB data file seen** (seed 22.5 KB). One mask on the clip
+    (History: one "Create mask", "Add Keyframes"); the saved copy reads it as tracked like the reference's V4 (2.31 MB).
+    Outline check gave nothing on that run (outline measured at ¼ px/pt: too few pixels for a performer half out of
+    frame) → panel result tracked + unverified + review, as designed. Fixed: measured at 1 px/pt; on a full-density
+    capture of the tracked frame the outline box (0.68–0.97 × 0.49–0.85) matched the foreground subject (0.67–0.97 ×
+    0.49–0.85). No person rectangle is found on this dark performer, and the red overlay can pull the "foreground
+    subject" to itself, so such a measure only sends it to review; verified needs a detected person.
+  - V1 clip (the nest "Nested Sequence 03"): no mask on any of the 5 frames tried — the performer is dark and half out
+    of frame at the right edge; Premiere's Object Mask tool showed **no preview** where the Bridge hovered. Open: the
+    phone tap-the-person fallback (the user marks the frame/point) is the way for such footage.
+  - Twice, the 4th–5th tries said "Program Monitor not visible" while the Program tab was plainly on screen. Now the
+    panel tries the next frame on that too, and the Bridge saves what it saw (.backend/uiassist/debug/<request>.png).
+- Learned from recordings: a click on a Tracker icon is logged with `tracker` (which button); it becomes a `builtin
+  object_mask` recipe carrying `tracking` (never a replay step). Tests: backend (reader on a tracked/untracked mask,
+  seed-size rule, blueprint/plan direction, Tracker click → recipe), StyleCutKit `testMaskTracking`.
+- Left in the copy (generated sequences only): the tracked masks on "Nest Live Test · Nested Sequence 05" V4 and
+  "…06" (copy saved). Nothing in the reference sequences, Test Project or the user's original was touched.

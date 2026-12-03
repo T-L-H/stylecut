@@ -257,7 +257,7 @@ final class SessionCapture: ObservableObject {
             let seg = segment
             Task { @MainActor in
                 guard let ctx = await Self.clickContext(at: pt) else { return }
-                self.log(["type": "click_context", "cid": cid, "panel": ctx.panel ?? NSNull(), "near": ctx.near ?? NSNull(), "tabRow": ctx.tabRow, "ofSeg": seg])
+                self.log(["type": "click_context", "cid": cid, "panel": ctx.panel ?? NSNull(), "near": ctx.near ?? NSNull(), "tabRow": ctx.tabRow, "tracker": ctx.tracker ?? NSNull(), "ofSeg": seg])
             }
         }
     }
@@ -326,7 +326,7 @@ final class SessionCapture: ObservableObject {
     /// The project's sequence names (sent by the panel with "start"): a Timeline panel's tab shows its sequence's name.
     static var sequenceNames: [String] = []
 
-    struct ClickContext { var panel: String?; var near: String?; var tabRow: [String] = [] }
+    struct ClickContext { var panel: String?; var near: String?; var tabRow: [String] = []; var tracker: String? = nil }
 
     static func clickContext(at p: CGPoint) async -> ClickContext? {
         guard let shot = await screen() else { return nil }
@@ -350,7 +350,19 @@ final class SessionCapture: ObservableObject {
         let above = lines.filter { $0.1.minY <= p.y && p.y - $0.1.maxY < 600 && abs($0.1.minX - p.x) < 500 }
         let rowY = above.filter { PanelLocator.labels(text: $0.0, rect: $0.1, sequenceNames: sequenceNames).count > 0 }.map(\.1.minY).max()
         let tabRow = rowY.map { y in above.filter { abs($0.1.minY - y) < 8 }.sorted { $0.1.minX < $1.1.minX }.map { String($0.0.prefix(60)) } } ?? []
-        return ClickContext(panel: PanelLocator.panel(at: p, labels: labels), near: near, tabRow: tabRow)
+        // A click on the Object Mask "Tracker" row's icon buttons (no text under them): which button it was.
+        var tracker: String? = nil
+        for o in req.results ?? [] {
+            guard let c = o.topCandidates(1).first, let r = c.string.range(of: "Tracker"),
+                  let wb = try? c.boundingBox(for: r)?.boundingBox else { continue }
+            let midY = frame.minY + (1 - wb.midY) * frame.height, right = frame.minX + wb.maxX * frame.width
+            guard abs(midY - p.y) < 10, p.x > right, p.x - right < 230,
+                  let centers = UIAssistRunner.trackerButtonCenters(image: img, frame: frame, wordBox: wb) else { continue }
+            if let i = centers.indices.min(by: { abs(centers[$0].x - p.x) < abs(centers[$1].x - p.x) }), abs(centers[i].x - p.x) < 12 {
+                tracker = UIAssistRunner.trackerButtonNames[i]
+            }
+        }
+        return ClickContext(panel: PanelLocator.panel(at: p, labels: labels), near: near, tabRow: tabRow, tracker: tracker)
     }
 
     static func dist(_ p: CGPoint, _ r: CGRect) -> CGFloat {

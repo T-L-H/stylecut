@@ -14,8 +14,10 @@ Only what was last SAVED is in the file.
 """
 from __future__ import annotations
 
+import base64
 import gzip
 import os
+import re
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 
@@ -75,13 +77,43 @@ def _track_index(doc: _Doc, track_id: str) -> int | None:
     return _int(v) if v is not None else None
 
 
-def _is_object_mask(doc: _Doc, comp: ET.Element) -> bool:
+def _tracker_value(doc: _Doc, comp: ET.Element) -> str:
     params = comp.find("Component/Params")
     for p in params if params is not None else []:
         el = doc.ref(p)
         if el is not None and el.findtext("ParameterID") == "24" and el.findtext("Name") == "Tracker":
-            return bool((el.findtext("StartKeyframeValue") or "").strip())
-    return False
+            return (el.findtext("StartKeyframeValue") or "").strip()
+    return ""
+
+
+def _is_object_mask(doc: _Doc, comp: ET.Element) -> bool:
+    return bool(_tracker_value(doc, comp))
+
+
+_UUID = re.compile(rb"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def mask_tracking(value: str, masks_dir: str | os.PathLike | None) -> dict:
+    """What an Object Mask's Tracker value says about it (live 27.0). The value is a base64 flatbuffer of UUIDs: the
+    mask's own id; once Premiere has the subject, the seed mask's; once tracked, the tracking data's. The seed and
+    data live as <uuid>.prmf in "<project> Masks/" (live: seed 60–100 KB, data 2–6 MB for a 13 s clip)."""
+    try:
+        ids = [u.decode() for u in _UUID.findall(base64.b64decode(value))]
+    except (ValueError, TypeError):
+        ids = []
+
+    def size(u: str) -> int | None:
+        if not masks_dir:
+            return None
+        f = os.path.join(masks_dir, f"{u}.prmf")
+        return os.path.getsize(f) if os.path.exists(f) else None
+
+    seed = size(ids[1]) if len(ids) > 1 else None
+    data = size(ids[2]) if len(ids) > 2 else None
+    return {"uuids": len(ids), "seedBytes": seed, "trackDataBytes": data,
+            # tracked = a third id whose data file is far larger than the seed (or the file cannot be checked)
+            "tracked": len(ids) > 2 and (data is None and not masks_dir or
+                                         data is not None and data >= 300_000 and (seed is None or data >= 4 * seed))}
 
 
 def read_project(path: str | os.PathLike) -> dict:
@@ -91,6 +123,7 @@ def read_project(path: str | os.PathLike) -> dict:
     if data[:2] == b"\x1f\x8b":
         data = gzip.decompress(data)
     doc = _Doc(ET.fromstring(data))
+    masks_dir = os.path.splitext(str(path))[0] + " Masks"
     seqs: dict[str, dict] = {}
     for oid, el in doc.byid.items():
         if el.tag == "Sequence":
@@ -126,8 +159,17 @@ def read_project(path: str | os.PathLike) -> dict:
             loc = {"trackKind": "video", "trackIndex": _track_index(doc, track),
                    "startTicks": str(_int(ti.findtext("Start") if ti is not None else None)),
                    "endTicks": str(_int(ti.findtext("End") if ti is not None else None))}
-            if loc not in seqs[seq]["objectMaskClips"]:
-                seqs[seq]["objectMaskClips"].append(loc)
+            tr = mask_tracking(_tracker_value(doc, el), masks_dir)
+            known = next((m for m in seqs[seq]["objectMaskClips"]
+                          if all(m[k] == loc[k] for k in ("trackKind", "trackIndex", "startTicks", "endTicks"))), None)
+            # Premiere 27.0 writes each Object Mask as two AEMask2 components with the same Tracker value (seen in
+            # the user's own masks too): maskComponents counts components, not masks
+            if known is None:
+                seqs[seq]["objectMaskClips"].append(dict(loc, maskComponents=1, tracked=tr["tracked"], trackDataBytes=tr["trackDataBytes"]))
+            else:
+                known["maskComponents"] += 1
+                known["tracked"] = known["tracked"] or tr["tracked"]
+                known["trackDataBytes"] = max([b for b in (known["trackDataBytes"], tr["trackDataBytes"]) if b] or [None])
     for s in seqs.values():
         s["transitions"].sort(key=lambda t: (t["trackKind"], t["trackIndex"] or 0, int(t["startTicks"])))
     return {"path": str(path), "savedAt": os.path.getmtime(path), "sequences": seqs}

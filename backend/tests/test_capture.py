@@ -188,6 +188,26 @@ def test_recipes_kinds_undo_and_targets(tmp_path):
     assert cap["summary"]["abandoned"] == 1
 
 
+def test_tracker_click_is_the_object_masks_tracking(tmp_path):
+    """The Bridge names which Tracker icon a click hit (no text under it); the click becomes an object_mask builtin
+    that carries the direction, and is never a replay step."""
+    d = tmp_path / "capture"
+    d.mkdir()
+    rows = [row(1.0, "mouse_down", x=219, y=192, clicks=1, mods=[], element={}, cid="c1"),
+            row(1.1, "mouse_up", x=219, y=192),
+            row(1.6, "click_context", cid="c1", panel="Effect Controls", near="Tracker", tracker="both")]
+    (d / "input.jsonl").write_text("\n".join(json.dumps(r) for r in rows))
+    acts = capture.actions(capture.load(d))
+    assert acts[0]["label"] == "click Object Mask Tracker “both”" and acts[0]["tracker"] == "both"
+    assert recipes.tracking_for(acts) == "both"
+    s0 = snapshot(t(0), [sequence(SEQ, clips(), [])], "session_start")
+    s1 = snapshot(t(90), [sequence(SEQ, clips(), [])], "session_stop")
+    result = learning.analyze_session({"sessionId": "s", "referenceSequenceId": SEQ}, [s0, s1], [])
+    cap = capture.analyze(d, result["history"], result["snapshotsWithRefs"], [], SEQ)
+    r = cap["recipes"][0]
+    assert (r["kind"], r["builtin"], r["tracking"], r["replayable"]) == ("builtin", "object_mask", "both", False)
+
+
 def test_replay_step_refuses_closing_menus():
     s = recipes.replay_step({"kind": "menu", "label": "File › Close Project"})
     assert s["replayable"] is False

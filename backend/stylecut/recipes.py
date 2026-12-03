@@ -72,7 +72,18 @@ def replay_step(a: dict) -> dict:
     return {"do": k, "replayable": False, "why": f"{k} is not replayed"}
 
 
+TRACKING_DIRECTIONS = ("backward", "both", "forward")
+
+
+def tracking_for(acts: list[dict]) -> str | None:
+    """The direction the user tracked an Object Mask in (the last Tracker ◀ / ◀▶ / ▶ click), else None."""
+    dirs = [a["tracker"] for a in acts if a.get("tracker") in TRACKING_DIRECTIONS]
+    return dirs[-1] if dirs else None
+
+
 def _builtin_for(acts: list[dict]) -> str | None:
+    if tracking_for(acts):
+        return "object_mask"
     labels = " | ".join(a["label"] for a in acts)
     if re.search(r"Speed/Duration", labels):
         return "set_speed"
@@ -203,7 +214,9 @@ def build(capture: dict, history: list[dict], snapshots: list[dict], events: lis
             recipes.append(r)
             continue
         types = sorted({c["eventType"] for c in u["changes"]})
-        builtin = next((BUILTIN_CHANGES[t] for t in types if t in BUILTIN_CHANGES), None) or (None if u["changes"] else _builtin_for(acts))
+        # A Tracker click is the Object Mask's tracking whatever Premiere reported for it (keyframes, nothing readable).
+        builtin = ("object_mask" if tracking_for(acts) else None) or next(
+            (BUILTIN_CHANGES[t] for t in types if t in BUILTIN_CHANGES), None) or (None if u["changes"] else _builtin_for(acts))
         kind = "builtin" if builtin else "api" if u["changes"] and all(t in API_CHANGES for t in types) else "replay"
         steps = [replay_step(a) for a in acts if a["kind"] != "navigation"]
         targets = []
@@ -226,6 +239,7 @@ def build(capture: dict, history: list[dict], snapshots: list[dict], events: lis
             "actions": [a["actionId"] for a in acts], "changes": [c["eventId"] for c in u["changes"]],
             "steps": steps, "targets": targets, "video": u["video"], "confidence": u["confidence"],
             "abandoned": False,
+            **({"tracking": tracking_for(acts)} if builtin == "object_mask" and tracking_for(acts) else {}),
             # how a replay is checked: the same kinds of change on the target clip, else a look at the screen
             # (UI-only work) that the user confirms on the phone
             "expect": {"changes": types} if types else {"screen": True, "review": "confirm on the phone"},
