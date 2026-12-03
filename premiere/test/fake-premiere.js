@@ -366,8 +366,13 @@ const premierepro = {
       exportSequence: async (seq, type, out, preset, full) => {
         exports_.push({ sequenceId: seq.guid.toString(), type, out, preset, full });
         const nodeFs = require("fs");
-        setTimeout(() => nodeFs.writeFileSync(out, Buffer.alloc(1000)), 10);
-        setTimeout(() => nodeFs.appendFileSync(out, Buffer.alloc(500)), 40);
+        // a real movie when a test sets __exportVideo (so the backend can read it), otherwise placeholder bytes
+        const real = module.exports.__exportVideo;
+        if (real) setTimeout(() => nodeFs.copyFileSync(real, out), 10);
+        else {
+          setTimeout(() => nodeFs.writeFileSync(out, Buffer.alloc(1000)), 10);
+          setTimeout(() => nodeFs.appendFileSync(out, Buffer.alloc(500)), 40);
+        }
         return true;
       },
     }),

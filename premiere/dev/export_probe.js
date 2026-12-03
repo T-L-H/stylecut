@@ -2,6 +2,7 @@
 // sequence through src/exporter.js.
 //   await __dev('export_probe').api()
 //   await __dev('export_probe').run("Nest Live Test · Nested Sequence 05", "preview")
+// (run() exports at full size; the panel's previews go through exporter.exportPreview + the backend's shrink_preview)
 const ppro = require("premierepro");
 
 async function api() {

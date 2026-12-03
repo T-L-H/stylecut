@@ -967,7 +967,8 @@ function sendForApproval(plans) {
       prog(i / plans.length, `Exporting a preview of ${p.result.sequenceName}`);
       try {
         await askForApproval(root, { sequenceId: p.result.sequenceId, productionDir: S.dir, songName: songName(p.songId),
-                                     referenceSequenceIds: [S.reference && S.reference.sequenceId].filter(Boolean) });
+                                     referenceSequenceIds: [S.reference && S.reference.sequenceId].filter(Boolean),
+                                     runJob: async (name, params) => (await backend()).run(name, params) });
         p.approval = "Waiting on your phone";
       } catch (e) { p.approval = `Not sent: ${e.message}`; }
       i += 1;

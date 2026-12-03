@@ -120,6 +120,40 @@ def thumbnail(path: str | Path, out_path: str | Path, at_sec: float = 1.0, width
     return out_path
 
 
+def ready(path: str | Path) -> dict:
+    """Is an export finished? Premiere pauses while writing (seen for 4 s in 27.0), so a file that stopped growing is
+    not proof; a movie ffprobe can read (its index written) is."""
+    path = Path(path)
+    if not path.exists() or path.stat().st_size == 0:
+        return {"ready": False, "durationSec": None}
+    r = subprocess.run([_bin("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                       capture_output=True, text=True)
+    try:
+        d = float(r.stdout.strip())
+    except ValueError:
+        d = None
+    return {"ready": r.returncode == 0 and bool(d and d > 0), "durationSec": d}
+
+
+def shrink(path: str | Path, out_path: str | Path, max_side: int = 1280) -> dict:
+    """A phone-sized copy of a full-size export: the long side at most `max_side`, the shape kept (a vertical edit
+    stays vertical). Never touches the source. Returns {"path", "width", "height", "bytes"}."""
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    m = max_side
+    vf = (f"scale='if(gte(iw,ih),min({m},iw),-2)':'if(gte(iw,ih),-2,min({m},ih))'")
+    r = subprocess.run([_bin("ffmpeg"), "-v", "error", "-nostdin", "-y", "-i", str(path), "-vf", vf,
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p",
+                        "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", str(out_path)],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise MediaError(f"Shrinking the preview failed: {r.stderr.strip()[:300]}")
+    pr = subprocess.run([_bin("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                         "-of", "csv=p=0", str(out_path)], capture_output=True, text=True)
+    w, h = (int(x) for x in pr.stdout.strip().split(",")[:2])
+    return {"path": str(out_path), "width": w, "height": h, "bytes": out_path.stat().st_size}
+
+
 def clip(path: str | Path, out_path: str | Path, start_sec: float, duration_sec: float, height: int = 640) -> Path:
     """A short, phone-sized H.264 excerpt (decision previews). Never touches the source."""
     out_path = Path(out_path)

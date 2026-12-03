@@ -578,6 +578,29 @@ def interpret_master(params, progress=None, cancel=None):
     return {"path": str(meta / "Interpretation.json"), "aiUsed": out["aiUsed"], "status": out["status"]}
 
 
+def media_ready(params, progress=None, cancel=None):
+    """params: path. {"ready", "durationSec"}: whether an export Premiere is writing is finished."""
+    return media.ready(params["path"])
+
+
+def shrink_preview(params, progress=None, cancel=None):
+    """params: src (a full-size export from Premiere), dst, maxSide? (1280). Makes the phone-sized preview with the
+    edit's own shape and deletes `src` (it is a temporary file the panel wrote next to `dst`)."""
+    import time
+    src, dst = Path(params["src"]), Path(params["dst"])
+    if src.resolve() == dst.resolve():
+        raise ValueError("src and dst must differ")
+    deadline = time.time() + float(params.get("waitSec", 120))
+    while not media.ready(src)["ready"]:   # Premiere may still be writing it
+        if time.time() > deadline or (cancel is not None and cancel.is_set()):
+            raise media.MediaError(f"{src.name} is not a finished movie")
+        time.sleep(1.0)
+    out = media.shrink(src, dst, int(params.get("maxSide") or 1280))
+    if params.get("deleteSrc", True):
+        src.unlink(missing_ok=True)
+    return out
+
+
 def decision_previews(params, progress=None, cancel=None):
     """params: productionDir, mediaDir, masterVideo (an export of the master), target? {video, songName, planPath}.
     Cuts a short clip per decision moment for the phone review; returns {"entries": [...]}."""
@@ -707,6 +730,8 @@ REGISTRY = {
     "editor_profile": editor_profile,
     "set_preference": set_preference,
     "decision_previews": decision_previews,
+    "shrink_preview": shrink_preview,
+    "media_ready": media_ready,
     "ai_status": ai_status,
     "interpret_master": interpret_master,
     "record_generation": record_generation,

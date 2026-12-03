@@ -6,6 +6,23 @@
 > **Resolved (09:18):** the Keychain prompt was answered by hand; the rebuilt Bridge started the backend with the
 > tempo fix. Section D followed.
 
+## Preview export, live in Premiere Pro 27.0 (2026-12-03, ~08:15–08:35)
+
+UDT console was still connected (StyleCut, Premiere v27.0.0 Debug, project = the test copy). Sequence used:
+"Nest Live Test · Nested Sequence 05" (2160x3840, 13 s; a test sequence, not a reference).
+
+| What | Result |
+|---|---|
+| Export API (`EncoderManager.getManager`, `exportSequence`, `ExportType.IMMEDIATELY`, `isAMEInstalled` true) | as the code assumes |
+| Old "preview" preset (`Proxy/02_H.264 MP4`) | **bug:** fixed 1280x720, so the vertical edit was squeezed sideways. Previews now export with Match Source (the edit's own shape) and the backend's new `shrink_preview` job makes the phone copy (long side 1280): live result 720x1280, 13 s, 0.55 MB, picture correct |
+| "Finished" detection | **bug:** Premiere pauses for up to ~4 s while writing (12 MB, then nothing, then more), and no `EVENT_RENDER_*` event fired on either the static or the manager listener. The old rule (two equal sizes 1 s apart) handed over an unfinished movie ("moov atom not found"). Now finished = the backend can read it (`media_ready`, ffprobe), or, without a backend, no growth for 10 s; `shrink_preview` also waits for a readable file. Live: 13 s of 4K took ~33–45 s to export |
+| Backend | the backend server had been running since 2026-12-01, so jobs added since (mode_previews, decision_previews hints, editor_profile…) were unknown to it live; restarted 08:31 with the current code |
+
+Mistake during this run (no harm): one click used coordinates from a half-size screenshot, brought Premiere to the
+front, and a console line was typed into Premiere as shortcuts. History showed no new step (still 64 undos ending in
+"Add Keyframes"); playback ran to the end of the open sequence and the active tool changed. Since then all console
+input goes to the UDT window itself (accessibility), never by screen position.
+
 ## 8 songs × 4 camera setups (2026-12-03)
 
 `premiere/test/scale.test.js` (fake Premiere + real backend): master once, 7 songs made in Adaptive and planned in Strict.
@@ -43,7 +60,7 @@ song, profile sees the verdicts. **It found and fixed three real bugs:**
 | Backend `decision_previews`: one clip per decision moment from the master (and the same moment in a generated song), 640 px high, H.264 + AAC | real ffmpeg on a test video (`test_reasoning.py`) | works |
 | Panel → item → phone answer → `approve_decision` per verdict → item closed, open decisions re-asked | `test/panel.test.js` with fake Premiere | works |
 | Phone: list grouped by kind, tap → clip plays, "Your master" / "Song 2" switch, My style / Not my style, jumps to the next open decision, "Send N answers to the Mac" | iPhone 16 Pro simulator + live Bridge | works; the answer file `{"verdicts":{"sim-c1":true,"sim-s1":false}}` arrived on the Mac (test item removed afterwards) |
-| Master/song preview export from Premiere (`exporter` "preview" preset) | — | **not yet run live** (same export path as Watch and approve) |
+| Master/song preview export from Premiere (`exporter` "preview" preset) | live, Premiere 27.0 | works after two fixes (shape kept, finished = readable); see "Preview export, live" |
 
 ## Simple home, tutorials and "Studio dark" style (2026-12-03)
 
@@ -888,7 +905,7 @@ runs; the panel's session starts/pauses/resumes/stops it.
 | Guided angle-first shoot | StyleCutKit: 8 songs × 4 angles walk, never switches setup by itself; skipped cell offered last | Record tab showed "Setup 2 of 2 · Side Close-up · 1/3 songs on this setup · 4/6 overall" (test production written into the simulator) | — | not yet |
 
 **Open live checks (for the next session with Premiere):**
-1. `EncoderManager.exportSequence` in Premiere 27.0: run `__dev('export_probe').api()` then
+1. ~~`EncoderManager.exportSequence` in Premiere 27.0~~ — done 2026-12-03, see "Preview export, live". Was: run `__dev('export_probe').api()` then
    `__dev('export_probe').run("<generated sequence>", "preview")` in the UXP console (project copy only). The export
    code assumes `getManager()` / `exportSequence(seq, ExportType.IMMEDIATELY, out, preset, true)`.
 2. A Remote take with two audio tracks placed by the generator: the generator now mutes *every* audio track added

@@ -10,12 +10,12 @@ const exporter = require("./exporter");
 const { uuid } = require("./util");
 
 // Exports `seq` as a preview into review/media once per key (the file name); returns the path or throws.
-async function previewOf(root, seq, name, exportOpts = {}) {
+async function previewOf(root, seq, name, exportOpts = {}, runJob = null) {
   const path = storage.join(review.paths(root).media, name);
   if (await storage.exists(path)) return path;
-  const r = await exporter.exportSequence(seq, path, "preview", exportOpts);
+  const r = await exporter.exportPreview(seq, path, { runJob, ...exportOpts });
   if (!r.ok) throw new Error(`preview export failed: ${r.reason}`);
-  return path;
+  return r.path;
 }
 
 // runJob(name, params) → backend result. target: { sequenceId, songName, planPath } of one generated song, or null.
@@ -24,11 +24,11 @@ async function askDecisionReview(root, { productionDir, record, referenceSequenc
   const proj = await P.project();
   const master = await P.sequenceById(proj, referenceSequenceId);
   if (!master) throw new Error("The master sequence is not in this project.");
-  const masterVideo = await previewOf(root, master, `master-${record.recordId}.mp4`, exportOpts);
+  const masterVideo = await previewOf(root, master, `master-${record.recordId}.mp4`, exportOpts, runJob);
   let t = null;
   if (target && target.sequenceId) {
     const seq = await P.sequenceById(proj, target.sequenceId);
-    if (seq) t = { video: await previewOf(root, seq, `song-${target.sequenceId}.mp4`, exportOpts), songName: target.songName, planPath: target.planPath };
+    if (seq) t = { video: await previewOf(root, seq, `song-${target.sequenceId}.mp4`, exportOpts, runJob), songName: target.songName, planPath: target.planPath };
   }
   const r = await runJob("decision_previews", { productionDir, mediaDir: review.paths(root).media, masterVideo, target: t });
   return ask(root, r.entries, { productionDir, recordId: record.recordId, total: r.total });

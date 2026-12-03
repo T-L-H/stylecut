@@ -271,7 +271,7 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
     const { askForApproval } = require("../src/approval");
     const preset = path.join(dir, "test.epr");
     fs.writeFileSync(preset, "<fake/>");
-    const opts = { previewPreset: preset, exportOpts: { pollMs: 20, presetPath: preset } };
+    const opts = { previewPreset: preset, exportOpts: { pollMs: 20, stableSec: 0.2, presetPath: preset } };
     await assert.rejects(askForApproval(root, { sequenceId: ref.guid.toString(), productionDir: dir, referenceSequenceIds: [ref.guid.toString()], ...opts }),
                          /reference sequence/);
     const a1 = await askForApproval(root, { sequenceId: res.sequenceId, productionDir: dir, songName: "Song Two",
@@ -288,7 +288,7 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
     const approval = require("../src/approval");
     const a2 = await askForApproval(root, { sequenceId: res.sequenceId, productionDir: dir, referenceSequenceIds: [ref.guid.toString()], ...opts });
     answer(a2.itemId, { choice: "approve" });
-    const line = await approval.handleWatchAnswer(root, item(a2.itemId), { choice: "approve" }, { finalPreset: preset, exportOpts: { pollMs: 20 } });
+    const line = await approval.handleWatchAnswer(root, item(a2.itemId), { choice: "approve" }, { finalPreset: preset, exportOpts: { pollMs: 20, stableSec: 0.2 } });
     assert.match(line, /exported to/);
     const exported = fs.readdirSync(path.join(dir, "Exports"));
     assert.strictEqual(exported.length, 1);
@@ -296,7 +296,7 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
     assert.match(item(a2.itemId).outcome, /^exported: /);
     // a second approval of the same sequence never overwrites: " (2)"
     const a3 = await askForApproval(root, { sequenceId: res.sequenceId, productionDir: dir, referenceSequenceIds: [ref.guid.toString()], ...opts });
-    await approval.handleWatchAnswer(root, item(a3.itemId), { choice: "approve" }, { finalPreset: preset, exportOpts: { pollMs: 20 } });
+    await approval.handleWatchAnswer(root, item(a3.itemId), { choice: "approve" }, { finalPreset: preset, exportOpts: { pollMs: 20, stableSec: 0.2 } });
     assert.ok(fs.readdirSync(path.join(dir, "Exports")).some((f) => f.endsWith(" (2).mp4")));
     assert.strictEqual(item(a3.itemId).state, "handled");
   }
@@ -310,14 +310,25 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
     const record = JSON.parse(fs.readFileSync(recPath, "utf-8"));
     assert.ok(record.decisions.length >= 3);
     const runJob = async (name, params) => job(name, params);
+    // Premiere's export is faked with a real vertical movie, so the backend's shrink step runs for real
+    const vertical = path.join(dir, "vertical-export.mp4");
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=1080x1920:rate=30:duration=2",
+      "-f", "lavfi", "-i", "sine=duration=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", vertical]);
+    fake.__exportVideo = vertical;
     const refBefore = JSON.stringify((await takeSnapshot([ref])).sequences);
     const id = await askDecisionReview(root, { productionDir: dir, record, referenceSequenceId: ref.guid.toString(), runJob,
-                                               exportOpts: { pollMs: 20, presetPath: preset } });
+                                               exportOpts: { pollMs: 20, stableSec: 0.2, presetPath: preset } });
     assert.strictEqual(JSON.stringify((await takeSnapshot([ref])).sequences), refBefore, "the master is only read");
     const q = item(id);
     assert.strictEqual(q.kind, "review_decisions");
     assert.strictEqual(q.entries.length, record.decisions.length);
-    assert.ok(fs.existsSync(path.join(reviewDir, "media", `master-${record.recordId}.mp4`)));
+    const masterPreview = path.join(reviewDir, "media", `master-${record.recordId}.mp4`);
+    assert.ok(fs.existsSync(masterPreview));
+    const dims = execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+      "-of", "csv=p=0", masterPreview], { encoding: "utf-8" }).trim();
+    assert.strictEqual(dims, "720,1280", "a vertical edit stays vertical on the phone");
+    assert.ok(!fs.readdirSync(path.join(reviewDir, "media")).some((f) => /-full-\d+\.mp4$/.test(f)), "full-size export removed");
+    fake.__exportVideo = null;
     const [first, second] = q.entries;
     answer(id, { choice: "save", verdicts: { [first.id]: true, [second.id]: false } });
     assert.deepStrictEqual(await handleAnswers(root), [], "needs the backend: left for later");
@@ -336,6 +347,11 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
   {
     const { askModeCompare } = require("../src/modeCompare");
     const runJob = async (name, params) => job(name, params);
+    // Premiere's export is faked with a real vertical movie, so the backend's shrink step runs for real
+    const vertical = path.join(dir, "vertical-export.mp4");
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=1080x1920:rate=30:duration=2",
+      "-f", "lavfi", "-i", "sine=duration=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", vertical]);
+    fake.__exportVideo = vertical;
     const refBefore = JSON.stringify((await takeSnapshot([ref])).sequences);
     const seqCount = project.sequences.length;
     const r = await askModeCompare(root, { productionDir: dir, blueprintPath: ar.blueprintPath, songId: song2.songId, runJob });

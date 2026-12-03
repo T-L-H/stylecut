@@ -136,6 +136,11 @@ with `IngestPresets/Transcode/Match Source - H.264 High Bitrate.epr` to `<produc
 (never overwrites: " (2)"…; never a reference sequence); `changes` (note required) → the note is appended to
 `review/feedback.jsonl` and nothing in Premiere changes.
 
+**Preview files** (all kinds above): Premiere exports with Match Source (the edit's own shape; its small H.264 preset
+is a fixed 1280x720 and stretches vertical edits) to `<name>-full-<ms>.mp4`; the backend job `shrink_preview`
+writes the phone copy `<name>.mp4` (long side 1280, shape kept) and deletes the full file. An export counts as finished
+when `media_ready` (ffprobe) can read it; Premiere 27.0 pauses while writing and sends no render events.
+
 **What I learned** (`review_decisions`, panel `src/decisionReview.js`): the master is exported once as a preview to
 `media/master-<recordId>.mp4` (export only reads it) and, when a generated song exists, that song to
 `media/song-<sequenceId>.mp4`. The backend job `decision_previews` cuts a short clip around each decision (1.5 s
