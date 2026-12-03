@@ -45,6 +45,119 @@ async function waitForResult(outboxPath, timeoutMs, signal) {
   return { status: "failed", detail: "StyleCut Bridge did not answer (is UI assist enabled?)" };
 }
 
+// ---- set_text: new words for a Type-tool word graphic (the API cannot read or write its Source Text) ----
+// Live 27.0 (short2_1 copy): with the other tracks visible, clicks in the Program Monitor hit the full-frame
+// adjustment layers above the words; so every other video track is hidden while the Bridge types, and the word is
+// then also the only thing drawn (on black), which lets the Bridge measure its box. Clip selection handles would add
+// to that box, so the clip is deselected before each measurement.
+async function textScaleParams(item) {
+  const chain = await item.getComponentChain();
+  for (let i = 0; i < chain.getComponentCount(); i++) {
+    const c = chain.getComponentAtIndex(i);
+    if ((await safe(() => c.getMatchName(), "")) !== "AE.ADBE Text") continue;
+    const ps = [];
+    for (let k = 0; k < c.getParamCount(); k++) ps.push(c.getParam(k));
+    const scale = ps.find((p) => p.displayName === "Scale");
+    const hscale = ps.find((p) => p.displayName === "Horizontal Scale");
+    return scale ? { scale, hscale } : null;
+  }
+  return null;
+}
+
+async function paramNumber(param) {
+  const v = await safe(() => param.getStartValue(), null);
+  const n = v && v.value !== undefined ? (v.value.value !== undefined ? v.value.value : v.value) : v;
+  return typeof n === "number" ? n : null;
+}
+
+async function soloTrack(seq, keep) {
+  const was = [];
+  const n = await seq.getVideoTrackCount();
+  for (let i = 0; i < n; i++) {
+    const t = await seq.getVideoTrack(i);
+    was.push(await safe(() => t.isMuted(), false));
+    if (i !== keep && !was[i]) await safe(() => t.setMute(true), null);
+  }
+  return async () => {
+    for (let i = 0; i < n; i++) {
+      const t = await seq.getVideoTrack(i);
+      if (i !== keep && !was[i]) await safe(() => t.setMute(false), null);
+    }
+  };
+}
+
+const deselect = (seq) => ppro.TrackItemSelection.createEmptySelection((sel) => seq.setSelection(sel));
+const boxW = (b) => (b ? b.width : 0), boxH = (b) => (b ? b.height : 0);
+
+async function setTextStep(root, proj, seq, u, base, signal) {
+  const ask = async (text) => {
+    const requestId = uuid();
+    await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${requestId}.json`), { ...base, requestId, text });
+    return waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), 120000, signal);
+  };
+  const restore = await soloTrack(seq, u.trackIndex);
+  try {
+    deselect(seq);
+    await new Promise((r) => setTimeout(r, 800));
+    const typed = await ask(u.text);
+    if (typed.status !== "done" || !typed.boxBefore) { u.status = "unverified"; u.detail = typed.detail; u.bridgeStatus = typed.status; return; }
+    // The reference word's box: kept from a first attempt, so a retry never measures an already-changed word.
+    u.refBox = u.refBox || typed.boxBefore;
+    u.bridgeStatus = typed.status;
+    // Live: a box measured right after typing was between the old and the new word (Premiere had not finished
+    // drawing the new frame), so the fit came out 9 % wide. A box counts only when two measurements agree.
+    const measure = async () => {
+      deselect(seq);
+      let last = null;
+      for (let k = 0; k < 5; k++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        const m = await ask("");
+        const b = m.status === "done" ? m.boxBefore : null;
+        if (b && last && Math.abs(b.width - last.width) <= 1 && Math.abs(b.height - last.height) <= 1) return b;
+        last = b;
+      }
+      return last;
+    };
+    let box = await measure();
+    const clip = await clipAt(seq, u.trackIndex, u.atSec + 0.01);
+    const tp = clip ? await textScaleParams(clip) : null;
+    const factor = (b) => (b && boxW(b) > 0 && boxH(b) > 0 ? Math.min(boxW(u.refBox) / boxW(b), boxH(u.refBox) / boxH(b)) : null);
+    const fit = factor(box);
+    let scaled = null;
+    if (fit && tp && Math.abs(fit - 1) > 0.02) {
+      const animated = await safe(() => tp.scale.isTimeVarying(), false);
+      let now = await paramNumber(tp.scale);
+      let hnow = tp.hscale ? await paramNumber(tp.hscale) : null;
+      if (animated || now == null) {
+        u.detail = `${typed.detail}; the word's scale is animated, so fit it by hand (×${fit.toFixed(2)})`;
+      } else {
+        // Up to 3 rounds: scale by the measured factor, measure again (the text scales about its own anchor).
+        for (let round = 0; round < 3; round++) {
+          const f = factor(box);
+          if (!f || Math.abs(f - 1) <= 0.02) break;
+          scaled = now * f;
+          const h = hnow != null ? hnow * f : null;
+          await P.transactWith(proj, "StyleCut: fit word", () => [
+            tp.scale.createSetValueAction(tp.scale.createKeyframe(scaled), true),
+            ...(h != null ? [tp.hscale.createSetValueAction(tp.hscale.createKeyframe(h), true)] : []),
+          ]);
+          now = scaled; hnow = h;
+          box = await measure();
+        }
+      }
+    }
+    // Fitted: the new word fills the reference box in one dimension (±4 %) and overflows it in none.
+    const rw = boxW(box) / boxW(u.refBox), rh = boxH(box) / boxH(u.refBox);
+    const fits = box && Math.max(rw, rh) <= 1.04 && Math.max(rw, rh) >= 0.96;
+    u.fit = { reference: u.refBox, now: box, factor: fit, scale: scaled };
+    u.status = typed.textSeen && fits ? "verified" : "unverified";
+    u.detail = `${u.detail || typed.detail}; size ${box ? `${(rw * 100).toFixed(0)} % × ${(rh * 100).toFixed(0)} %` : "not measured"} of the reference word` +
+      (scaled != null ? ` (text scale set to ${scaled.toFixed(1)})` : "");
+  } finally {
+    await restore();
+  }
+}
+
 async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress, signal } = {}) {
   const proj = await P.project();
   // Never the reference or any of its nested sequences (nests: each entry names the copied sequence it lives in).
@@ -70,7 +183,8 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
     const kind = u.trackKind || "video";
     const clip = await clipAt(seq, u.trackIndex, u.atSec + 0.01, kind);
     if (!clip) { u.status = "failed"; u.detail = "clip not found"; continue; }
-    await seq.setPlayerPosition(P.secs(u.atSec + Math.min(0.5, (u.endSec - u.atSec) / 2)));
+    // set_text: the middle of the word's time, where it is fully on screen
+    await seq.setPlayerPosition(P.secs(u.action === "set_text" ? (u.atSec + u.endSec) / 2 : u.atSec + Math.min(0.5, (u.endSec - u.atSec) / 2)));
     ppro.TrackItemSelection.createEmptySelection((sel) => { sel.addItem(clip, true); seq.setSelection(sel); });
     // live: the first step right after opening a sequence found Clip › Speed/Duration greyed out; let it settle
     await new Promise((r) => setTimeout(r, 500));
@@ -91,6 +205,12 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
       frameWidth: frame.width, frameHeight: frame.height,
       speed: u.action === "set_speed" ? u.speed : undefined,
     };
+    if (u.action === "set_text") {
+      await setTextStep(root, proj, seq, u, { ...req, atSec: u.atSec }, signal);
+      if (onProgress) onProgress((i + 1) / items.length);
+      if (signal && signal.aborted) break;
+      continue;
+    }
     await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${requestId}.json`), req);
     let res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), 120000, signal);
     if (res.status === "needs_user" && /not available/i.test(res.detail || "")) {

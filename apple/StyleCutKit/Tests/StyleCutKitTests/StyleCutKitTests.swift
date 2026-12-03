@@ -182,4 +182,27 @@ final class UIAssistTests: XCTestCase {
         XCTAssertEqual(round, r)
         XCTAssertTrue(String(data: try JSONEncoder().encode(r), encoding: .utf8)!.contains("\"object_mask\""))
     }
+
+    func testWordFit() throws {
+        // OK (wide box) replaced by YES (wider): shrink to the reference width; a shorter word grows to it.
+        let ref = UIRect(x: 0, y: 0, width: 137, height: 96)
+        XCTAssertEqual(WordFit.scaleFactor(reference: ref, new: UIRect(x: 0, y: 0, width: 155, height: 96))!, 137.0 / 155, accuracy: 1e-9)
+        XCTAssertEqual(WordFit.scaleFactor(reference: ref, new: UIRect(x: 0, y: 0, width: 60, height: 96))!, 1.0, accuracy: 1e-9)
+        XCTAssertNil(WordFit.scaleFactor(reference: ref, new: UIRect(x: 0, y: 0, width: 0, height: 0)))
+        // a 10x10 black bitmap with a bright 4x2 patch at (3,5)
+        var px = [UInt8](repeating: 0, count: 10 * 10 * 4)
+        for y in 5..<7 { for x in 3..<7 { px[(y * 10 + x) * 4] = 200 } }
+        XCTAssertEqual(WordFit.brightBox(rgba: px, width: 10, height: 10), UIRect(x: 0.3, y: 0.5, width: 0.4, height: 0.2))
+        XCTAssertNil(WordFit.brightBox(rgba: [UInt8](repeating: 0, count: 400), width: 10, height: 10))
+        XCTAssertNil(WordFit.brightBox(rgba: [UInt8](repeating: 255, count: 400), width: 10, height: 10))
+        // set_text requests: one line only, and round-trip with the new fields
+        let r = UIAssistRequest(requestId: "r", action: .setText, sequenceId: "g", referenceSequenceId: "ref", slotId: "s",
+                                atSec: 1, trackIndex: 1, frameWidth: 1080, frameHeight: 1920, text: "YES")
+        XCTAssertNil(r.refusalReason())
+        var bad = r; bad.text = "A\nB"
+        XCTAssertNotNil(bad.refusalReason())
+        XCTAssertEqual(try JSONDecoder().decode(UIAssistRequest.self, from: JSONEncoder().encode(r)), r)
+        let res = UIAssistResult(requestId: "r", status: .done, detail: "", boxBefore: ref, boxAfter: ref, textSeen: true)
+        XCTAssertEqual(try JSONDecoder().decode(UIAssistResult.self, from: JSONEncoder().encode(res)), res)
+    }
 }

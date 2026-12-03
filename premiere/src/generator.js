@@ -918,7 +918,14 @@ async function placeTextLayers(live, texts, kept, plan, report) {
       return out;
     });
     wording.forEach((t, k) => {
-      if (noParam.has(t.key)) { report.fail(t.pl, "no editable text parameter on this layer"); t.failed = true; return; }
+      if (noParam.has(t.key)) {
+        // A Type-tool word (short2_1): the API cannot read or write its words, so StyleCut Bridge types them and the
+        // panel fits the new word to the reference word's size (UI assist "set_text").
+        report.uiAssist.push({ slotId: t.pl.slotId, name: t.pl.name || "word", action: "set_text", text: t.pl.text.text,
+                               original: t.pl.text.original, atSec: t.pl.startSec, endSec: t.pl.endSec,
+                               trackIndex: t.loc.trackIndex, sequenceId: live.seqId, status: "pending" });
+        return;
+      }
       if (failed.has(t.key) || !took[k]) {
         report.warnings.push(`Text at ${t.pl.startSec.toFixed(2)}s: Premiere did not take the new words "${t.pl.text.text}"; ` +
           `the layer still shows the reference words. Type them in by hand (Properties → Templates).`);

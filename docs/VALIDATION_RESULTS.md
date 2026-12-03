@@ -657,3 +657,42 @@ Nested Sequence 06 V5.
   (no person detected; check it is the performer)", and the panel marks that step **unverified** instead of
   verified. Only masks at a Vision-detected person count as verified. (Built; not re-run live.)
 - **Still manual:** starting the tracker (icon-only ▶ on the Tracker row), and dark shots where Vision sees no person.
+
+### Type-tool words: new words typed by the Bridge, fitted to the reference size (2026-12-02 evening) — works
+
+Test copy only, generated sequence "Nest Live Test" (aaa59fdd), word graphics on V2.
+
+**API facts (live 27.0):** a Type-tool word clip is named "Graphic" and its component "Text" (the words are not in
+either); Effect Controls › Source Text shows only the font. The Text component has its own Transform (Position,
+Scale 112.5, Horizontal Scale, Anchor Point at the text origin; the words are centre-aligned), which the API can set.
+
+**Found by hand:**
+- With the other tracks visible, every Program Monitor click landed on the full-frame Mister Horse adjustment layer
+  above the words (it even has a hidden text layer). Hiding the other video tracks (`track.setMute(true)`, "Disable
+  Track Output") makes the word the only thing that can be clicked, and the only thing drawn, on black.
+- Type tool (T) + triple-click selects the whole word (Cmd+A did not: "OYESK"); typing replaces it in the same font
+  and style. Clicking the "Effect Controls" tab label ends the edit ("Edit Parameter" in History); clicking the
+  Program tab label does not (V then typed a "v").
+
+**Built:**
+- Generator: a Type-tool layer whose words the API cannot write becomes a UI-assist step `set_text` (new and
+  original words, the layer's time and track) instead of a failure.
+- Bridge `set_text`: measures the word's box (bright pixels in the Program Monitor), focuses the Program panel,
+  T, triple-click on the word, types, clicks the Effect Controls label, V, reads the words back on screen (Vision).
+  With `text` empty it only measures. Refuses multi-line or long text.
+- Panel: hides the other video tracks (restored afterwards, also on errors), deselects, asks the Bridge to type,
+  measures the new word (a box counts only when two measurements agree), sets the Text layer's Scale (and
+  Horizontal Scale) so the word fills the reference box without overflowing it (`min(width ratio, height ratio)`),
+  up to 3 rounds, and marks the step verified when the words were read back and the size is within ±4 %.
+  Animated text scale is left to the user. `StyleCutKit.WordFit` holds the box and factor maths (tested).
+
+**Live:**
+- OK → YES (first version, one measurement): typed and read back, but the fit used a box measured before
+  Premiere had drawn the new word, so YES came out 109 % × 69 % of OK's box. Led to the stable-measurement rule.
+- **Break → HEY: verified.** Typed and read back on screen; text scale 112.5 → 144.4; HEY fills Break's height
+  exactly (100 %) and 83 % of its width (Break ran to the frame edge, so its box is the frame's width).
+- A mistake of mine: one console read-back was typed while Premiere was in front (the measurement had fronted it);
+  its letters switched tools and Return started a preview render, which I cancelled. History showed no edits.
+
+**Open:** run it from the panel's own "Run UI Assist" on a real new song; decide per style whether width or height
+is the constant (today: whichever binds first); the OCR read-back may fail on very stylised fonts (then unverified).

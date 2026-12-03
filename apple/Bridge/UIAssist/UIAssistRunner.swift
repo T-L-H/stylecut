@@ -121,6 +121,7 @@ final class UIAssistRunner: ObservableObject {
         switch req.action {
         case .objectMask: return await objectMask(req)
         case .setSpeed: return await setSpeed(req)
+        case .setText: return await setText(req)
         }
     }
 
@@ -338,6 +339,80 @@ final class UIAssistRunner: ObservableObject {
         return .init(requestId: req.requestId, status: .done, detail: "speed \(value) % entered")
     }
 
+    /// Type new words into the Type-tool graphic the panel selected (live 27.0, short2_1 copy). The panel first hides
+    /// every other video track, so the word is the only thing drawn (on black) and the only thing a click can hit:
+    /// with the adjustment layers visible, clicks in the Program Monitor picked the full-frame Mister Horse layer.
+    /// Recipe found by hand: focus the Program panel (its tab label), T = Type tool, triple-click the word (selects
+    /// it; Cmd+A did not), type, click the "Effect Controls" tab label (ends the edit; clicking the Program label did
+    /// not, and V then typed a "v"), V = Selection tool. The word's box is measured before and after, for the fit.
+    private func setText(_ req: UIAssistRequest) async -> UIAssistResult {
+        guard let view = monitorView else { return .init(requestId: req.requestId, status: .needsUser, detail: "Calibrate the Program Monitor first") }
+        guard let app = premiereApp(), await Input.bringToFront(app) else {
+            return .init(requestId: req.requestId, status: .needsUser, detail: "Could not bring Premiere to the front; nothing was done")
+        }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        guard let shot = await captureScreen() else { return .init(requestId: req.requestId, status: .needsUser, detail: "screen capture failed") }
+        guard let before = Self.brightBox(in: shot, monitor: view) else {
+            return .init(requestId: req.requestId, status: .needsUser, detail: "no word visible alone in the Program Monitor (are the other tracks hidden?)")
+        }
+        let words = (req.text ?? "").trimmingCharacters(in: .whitespaces)
+        if words.isEmpty {
+            return .init(requestId: req.requestId, status: .done, detail: "measured", boxBefore: before)
+        }
+        guard let program = Self.findText(in: shot.image, matching: { $0.hasPrefix("Program") }),
+              let effects = Self.findText(in: shot.image, matching: { $0.contains("Effect Controls") }) else {
+            return .init(requestId: req.requestId, status: .needsUser, detail: "Program Monitor or Effect Controls tab not visible; nothing was typed")
+        }
+        let programTab = shot.toScreen(CGRect(x: program.minX + program.width * 0.1, y: program.minY, width: 0, height: program.height))
+        let effectsTab = shot.toScreen(CGRect(x: effects.minX + effects.width * 0.2, y: effects.minY, width: 0, height: effects.height))
+        let centre = UIPoint(x: before.x + before.width / 2, y: before.y + before.height / 2)
+        Input.click(at: programTab)
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        guard Input.isFrontmost(app) else { return .init(requestId: req.requestId, status: .needsUser, detail: "Premiere lost focus; nothing was typed") }
+        Input.pressShortcut("t")
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        Input.multiClick(at: centre, count: 3)
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        guard Input.isFrontmost(app) else { return .init(requestId: req.requestId, status: .needsUser, detail: "Premiere lost focus; nothing was typed") }
+        Input.typeText(words)
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        Input.click(at: effectsTab)            // ends the text edit
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        if Input.isFrontmost(app) { Input.pressShortcut("v") }
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        guard let after = await captureScreen() else {
+            return .init(requestId: req.requestId, status: .needsUser, detail: "typed \"\(words)\" but the screen could not be read back", clickedAt: centre, boxBefore: before)
+        }
+        let box = Self.brightBox(in: after, monitor: view)
+        // Read the new words back inside the monitor (stylised fonts may not be readable: then the user checks).
+        let want = words.lowercased().filter { !$0.isWhitespace }
+        let seen = Self.crop(after, to: view).flatMap { img in
+            Self.findText(in: img, matching: { $0.lowercased().filter { !$0.isWhitespace }.contains(want) })
+        } != nil
+        return .init(requestId: req.requestId, status: .done,
+                     detail: "typed \"\(words)\"" + (seen ? " (read back on screen)" : " (not readable on screen; check it)"),
+                     clickedAt: centre, boxBefore: before, boxAfter: box, textSeen: seen)
+    }
+
+    /// The calibrated Program Monitor area of a screenshot as its own image.
+    static func crop(_ shot: Shot, to view: UIRect) -> CGImage? {
+        let scale = CGFloat(shot.image.width) / shot.frame.width
+        return shot.image.cropping(to: CGRect(x: (view.x - shot.frame.minX) * scale, y: (view.y - shot.frame.minY) * scale,
+                                              width: view.width * scale, height: view.height * scale).integral)
+    }
+
+    /// The box (screen points) of what is drawn in the Program Monitor when only one word is visible on black.
+    static func brightBox(in shot: Shot, monitor view: UIRect) -> UIRect? {
+        guard let img = crop(shot, to: view) else { return nil }
+        let w = img.width, h = img.height
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let n = WordFit.brightBox(rgba: px, width: w, height: h) else { return nil }
+        return UIRect(x: view.x + n.x * view.width, y: view.y + n.y * view.height, width: n.width * view.width, height: n.height * view.height)
+    }
+
     // MARK: screen reading (ScreenCaptureKit + on-device Vision text recognition)
 
     struct Shot {
@@ -455,6 +530,27 @@ enum Input {
         post(.leftMouseUp, pt)
         usleep(80_000)
         post(.mouseMoved, CGPoint(x: pt.x + 1, y: pt.y))
+    }
+
+    /// A double or triple click: down/up pairs with rising click counts, as a real multi-click sends them.
+    static func multiClick(at p: UIPoint, count: Int) {
+        let pt = CGPoint(x: p.x, y: p.y)
+        let src = CGEventSource(stateID: .combinedSessionState)
+        let move = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)
+        move?.flags = []
+        move?.post(tap: .cghidEventTap)
+        usleep(120_000)
+        for n in 1...max(1, count) {
+            for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+                let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: pt, mouseButton: .left)
+                e?.flags = []
+                e?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
+                if type == .leftMouseDown { e?.setDoubleValueField(.mouseEventPressure, value: 1.0) }
+                e?.post(tap: .cghidEventTap)
+                usleep(40_000)
+            }
+            usleep(60_000)
+        }
     }
 
     /// Approach the point with small moves and rest there (the Object Mask tool previews the object under a hovering
