@@ -49,7 +49,7 @@ public enum ProgramMonitorGeometry {
 
 /// Panel → Bridge request, written to <root>/.backend/uiassist/inbox/<requestId>.json.
 public struct UIAssistRequest: Codable, Equatable, Sendable {
-    public enum Action: String, Codable, Sendable { case objectMask = "object_mask", setSpeed = "set_speed", setText = "set_text" }
+    public enum Action: String, Codable, Sendable { case objectMask = "object_mask", setSpeed = "set_speed", setText = "set_text", replay }
     public var requestId: String
     public var action: Action
     public var sequenceId: String           // the generated sequence; must never be the reference
@@ -67,16 +67,21 @@ public struct UIAssistRequest: Codable, Equatable, Sendable {
     public var speed: Double?               // set_speed
     /// set_text: the new words for the Type-tool graphic the panel selected; nil or "" = only measure the word's box.
     public var text: String?
+    /// replay: the recipe's steps, recorded in the master edit (phase 19).
+    public var steps: [ReplayStep]?
+    /// The generated sequence's name: the Bridge focuses its Timeline through Window › Timelines › <name> (Shift+3
+    /// cycles through open sequences: live 27.0 it switched to another project's sequence).
+    public var sequenceName: String?
 
     public init(requestId: String, action: Action, sequenceId: String, referenceSequenceId: String, slotId: String,
                 atSec: Double, trackIndex: Int, subject: UIPoint? = nil, sourceWidth: Double? = nil, sourceHeight: Double? = nil,
                 scalePercent: Double? = nil, positionPx: UIPoint? = nil, frameWidth: Double, frameHeight: Double, speed: Double? = nil,
-                text: String? = nil) {
+                text: String? = nil, steps: [ReplayStep]? = nil) {
         self.requestId = requestId; self.action = action; self.sequenceId = sequenceId
         self.referenceSequenceId = referenceSequenceId; self.slotId = slotId; self.atSec = atSec; self.trackIndex = trackIndex
         self.subject = subject; self.sourceWidth = sourceWidth; self.sourceHeight = sourceHeight; self.scalePercent = scalePercent
         self.positionPx = positionPx; self.frameWidth = frameWidth; self.frameHeight = frameHeight; self.speed = speed
-        self.text = text
+        self.text = text; self.steps = steps
     }
 
     /// Safety checks before any click. Returns a reason to refuse, or nil.
@@ -86,6 +91,11 @@ public struct UIAssistRequest: Codable, Equatable, Sendable {
         if action == .setSpeed && (speed ?? 0) <= 0 { return "invalid speed" }
         // set_text types into Premiere: one line of plain words only (a Return would end the edit elsewhere).
         if action == .setText, let t = text, t.contains(where: { $0.isNewline }) || t.count > 80 { return "text must be one short line" }
+        if action == .replay {
+            guard let steps, !steps.isEmpty else { return "no steps to replay" }
+            if steps.count > 40 { return "too many steps" }
+            if let why = steps.lazy.compactMap({ $0.refusalReason() }).first { return why }
+        }
         return nil
     }
 }
@@ -106,10 +116,15 @@ public struct UIAssistResult: Codable, Equatable, Sendable {
     public var boxBefore: UIRect?
     public var boxAfter: UIRect?
     public var textSeen: Bool?
+    /// replay: how many steps were performed, and whether Premiere's window looked different afterwards.
+    public var stepsDone: Int?
+    public var screenChanged: Bool?
     public init(requestId: String, status: Status, detail: String, clickedAt: UIPoint? = nil, maskSeen: Bool? = nil,
-                boxBefore: UIRect? = nil, boxAfter: UIRect? = nil, textSeen: Bool? = nil) {
+                boxBefore: UIRect? = nil, boxAfter: UIRect? = nil, textSeen: Bool? = nil,
+                stepsDone: Int? = nil, screenChanged: Bool? = nil) {
         self.requestId = requestId; self.status = status; self.detail = detail; self.clickedAt = clickedAt; self.maskSeen = maskSeen
         self.boxBefore = boxBefore; self.boxAfter = boxAfter; self.textSeen = textSeen
+        self.stepsDone = stepsDone; self.screenChanged = screenChanged
     }
 }
 
@@ -136,5 +151,52 @@ public enum WordFit {
         guard maxX >= 0, Double(count) / Double(width * height) < 0.9 else { return nil }
         return UIRect(x: Double(minX) / Double(width), y: Double(minY) / Double(height),
                       width: Double(maxX - minX + 1) / Double(width), height: Double(maxY - minY + 1) / Double(height))
+    }
+}
+
+/// One step of a recipe recorded in the master edit (backend `recipes.py`). Semantic, not a screen position:
+/// a menu path, a shortcut, typed text, a click on a label found again on screen (in the named panel, nearest to
+/// where it was), or a click at a point of the Program Monitor's picture (fractions of it).
+public struct ReplayStep: Codable, Equatable, Sendable {
+    public var `do`: String              // "menu" | "key" | "type" | "click"
+    public var path: [String]?
+    public var keys: String?
+    public var text: String?
+    public var panel: String?
+    public var clicks: Int?
+    public var mods: [String]?
+    public var at: [Double?]?            // where it was clicked in the recording (a hint when the label appears twice)
+    public var monitorNorm: [Double]?
+    public var replayable: Bool?
+    public var why: String?
+
+    public init(do d: String, path: [String]? = nil, keys: String? = nil, text: String? = nil, panel: String? = nil,
+                clicks: Int? = nil, mods: [String]? = nil, at: [Double?]? = nil, monitorNorm: [Double]? = nil) {
+        self.do = d; self.path = path; self.keys = keys; self.text = text; self.panel = panel; self.clicks = clicks
+        self.mods = mods; self.at = at; self.monitorNorm = monitorNorm
+    }
+
+    /// Keys a replay never sends: Esc switches the Bridge's UI assist off; the others close, quit, save or export.
+    public static let unsafeKeys: Set<String> = ["escape", "cmd+q", "cmd+w", "cmd+m", "cmd+opt+escape", "cmd+shift+w", "cmd+s", "cmd+shift+s"]
+    static let unsafeMenus = ["close", "quit", "export", "save", "revert", "exit", "workspaces"]
+
+    public func refusalReason() -> String? {
+        if replayable == false { return "step not replayable: \(why ?? self.do)" }
+        switch self.do {
+        case "menu":
+            guard let p = path, p.count >= 2 else { return "menu step without a path" }
+            if p.contains(where: { item in Self.unsafeMenus.contains { item.lowercased().hasPrefix($0) } }) { return "menu \(p.joined(separator: " › ")) is never replayed" }
+        case "key":
+            guard let k = keys?.lowercased(), !k.isEmpty else { return "key step without keys" }
+            if Self.unsafeKeys.contains(k) { return "key \(k) is never replayed" }
+        case "type":
+            guard let t = text, !t.isEmpty, t.count <= 200, !t.contains(where: { $0.isNewline }) else { return "typed text must be one line" }
+        case "click":
+            if monitorNorm == nil && (text ?? "").isEmpty { return "click with no label or picture point" }
+            if let m = monitorNorm, m.count != 2 || m.contains(where: { $0 < 0 || $0 > 1 }) { return "picture point outside the picture" }
+        default:
+            return "step \(self.do) is not replayed"
+        }
+        return nil
     }
 }

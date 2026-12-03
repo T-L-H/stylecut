@@ -15,6 +15,7 @@ import json
 from datetime import timedelta
 from pathlib import Path
 
+from . import recipes
 from .util import new_id, parse_iso
 
 # Premiere Pro (macOS) default keyboard shortcuts that change what the editor is doing. A user may have custom
@@ -111,8 +112,9 @@ def actions(rows: list[dict], typing_gap: float = 1.5) -> list[dict]:
             where = ctx.get("panel")
             near = ctx.get("near")
             if menu:
-                # opening a menu bar item and then choosing an item under it is one action: the item
-                if out and out[-1]["kind"] == "menu" and " › " not in out[-1]["label"] and menu.startswith(out[-1]["label"] + " › "):
+                # opening a menu (or submenu) and then choosing an item under it is one action: the item
+                # (live: "Edit › Label" was clicked to open its submenu before "Edit › Label › Forest")
+                while out and out[-1]["kind"] == "menu" and menu.startswith(out[-1]["label"] + " › "):
                     out.pop()
                 emit("menu", menu, down, r)
             else:
@@ -123,7 +125,8 @@ def actions(rows: list[dict], typing_gap: float = 1.5) -> list[dict]:
                 label = verb + (f" in {where}" if where else "") + (f" on “{near}”" if near else "")
                 emit("drag" if down["moved"] else "click", label, down, r,
                      x=down.get("x"), y=down.get("y"), xEnd=r.get("x"), yEnd=r.get("y"), mods=down.get("mods") or [],
-                     panel=where, near=near, element=el.get("title") or el.get("desc"))
+                     panel=where, near=near, element=el.get("title") or el.get("desc"),
+                     **({"monitorNorm": down["monitorNorm"]} if down.get("monitorNorm") else {}))
             down = None
         elif typ == "key":
             k = _key(r)
@@ -173,7 +176,8 @@ def align(history: list[dict], acts: list[dict], snapshots: list[dict], events: 
     snaps = sorted(snapshots, key=lambda s: parse_iso(s["timestamp"]))
     times = [parse_iso(s["timestamp"]) for s in snaps]
     edit_acts = [a for a in acts if a["kind"] != "navigation"]
-    ev_times = sorted(parse_iso(e["timestamp"]) for e in events if e.get("timestamp"))
+    # selection records are not edits: they must not anchor a change's cause (a click that selects comes first)
+    ev_times = sorted(parse_iso(e["timestamp"]) for e in events if e.get("timestamp") and not recipes.is_selection_event(e))
     by_snap: dict[str, list[dict]] = {}
     for h in history:
         if h.get("observationSource") == "snapshot_diff" and h.get("snapshotId"):
@@ -205,7 +209,8 @@ def align(history: list[dict], acts: list[dict], snapshots: list[dict], events: 
     return {"steps": steps, "unexplained": unexplained}
 
 
-def analyze(capture_dir: Path, history: list[dict], snapshots: list[dict], events: list[dict] | None = None) -> dict | None:
+def analyze(capture_dir: Path, history: list[dict], snapshots: list[dict], events: list[dict] | None = None,
+            reference_sequence_id: str | None = None) -> dict | None:
     """Everything the session analysis keeps from a capture: the actions timeline, the per-change links, and the
     recordings' files. None when the session has no capture."""
     rows = load(capture_dir)
@@ -217,6 +222,12 @@ def analyze(capture_dir: Path, history: list[dict], snapshots: list[dict], event
     counts: dict[str, int] = {}
     for a in acts:
         counts[a["kind"]] = counts.get(a["kind"], 0) + 1
-    return {"actions": acts, "steps": al["steps"], "unexplained": al["unexplained"], "videos": videos,
-            "summary": {"inputs": len(rows), "actions": len(acts), "byKind": counts, "linkedSteps": len(al["steps"]),
-                        "unexplained": len(al["unexplained"])}}
+    out = {"actions": acts, "steps": al["steps"], "unexplained": al["unexplained"], "videos": videos}
+    rs = recipes.build(out, history, snapshots, events, reference_sequence_id)
+    out["recipes"] = rs
+    live = [r for r in rs if not r["abandoned"]]
+    out["summary"] = {"inputs": len(rows), "actions": len(acts), "byKind": counts, "linkedSteps": len(al["steps"]),
+                      "unexplained": len(al["unexplained"]), "recipes": len(live),
+                      "recipesByKind": {k: sum(1 for r in live if r["kind"] == k) for k in ("api", "builtin", "replay")},
+                      "abandoned": sum(1 for r in rs if r["abandoned"] and r["kind"] != "undo")}
+    return out

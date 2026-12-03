@@ -748,3 +748,35 @@ runs; the panel's session starts/pauses/resumes/stops it.
     the real OCR row for the Effect Controls tab, now a unit test (`testPanelLocator`). No edits were made in either.
   - Limit: in a tab group the rule names the tab nearest left of the click, not necessarily the active one (Source
     vs Effect Controls share a group); `near` text and the video settle it.
+
+### Recipes from the recording + replay (phase 19 step 3, 2026-12-02 night) — works live (UI-only label recipe)
+
+- **Recorded** (test copy › "Nest Live Test", session 848c66d9): select YES on V2 → Edit › Label › Forest → Clip ›
+  Enable → Cmd+Z. Analysis gave: one `replay` recipe "Edit › Label › Forest" (the clip label is invisible to the
+  API), the Enable as an `api` recipe marked **abandoned** by the Undo, and the Undo itself.
+- Fixed on the way (all from this run):
+  - "Edit › Label" (opening the submenu) was its own action: menu openers of any depth now fold into the item.
+  - A `keyframes_changed` on another clip "explained" the label: one snapshot had failed to read a keyframe
+    ("Illegal Parameter type"), so it looked deleted and re-added. The panel now retries the read and flags the
+    param (`keyframesIncomplete`); the backend skips such params (also from older snapshots' read errors).
+  - The recipe had no target: Premiere 27.0 sends **no SELECTION_CHANGED** event, and Type-tool clips are all named
+    "Graphic" (the Timeline shows their words). The panel now checks the selection every second while recording
+    (`panel.selection_changed`; kept out of the click↔change timing). Live re-check (session 4220609e): clicking YES
+    logged V2 @ 271188294464 ticks — the YES clip in the snapshot.
+- **Replayed** on HEY (another clip of the generated sequence) with `premiere/dev/replay_recipe.js`:
+  1. Bridge replayed the menu path, History showed "Change Clip(s) Label Color", but **HEY kept its colour**: the
+     panel's API selection does not give the Timeline keyboard focus, so the label went elsewhere. The Bridge's
+     screen check correctly said "the screen did not change".
+  2. With Shift+3 to focus the Timeline first: **Shift+3 moved the Timeline to another open sequence** ("Song A
+     Master" of my own dev "Test Project", not the user's) and the replay stopped before doing anything (0 steps;
+     History unchanged). Shift+3 is now never used (also removed from the Speed/Duration fallback).
+  3. Focus through **Window › Timelines › <exact sequence name>** (the panel sends the name; the panel also checks
+     the same sequence is still in front after a replay): **HEY turned Forest green**, result "replayed Edit › Label
+     › Forest; the screen changed — confirm on the phone" (status unverified + review, as designed for UI-only work).
+  - Screen check now counts changed cells of a 320×200 colour grid (the 96×60 grey average missed a label colour).
+    Limit: any change counts (e.g. a new History row), so it is a hint; the phone review is the check.
+- Cleanup: the three label changes undone in the copy (History back to "Enable Track Output"); the Enable had been
+  undone during the recording. Nothing was changed in Test Project or the user's original.
+- Tests: backend `test_capture.py` (recipe kinds, undo, targets from selection, unsafe/drag steps, the live session's
+  shape incl. the unread keyframe), StyleCutKit `testReplaySafety` (Esc, close/save/export menus, label-less clicks,
+  reference target refused).

@@ -12,6 +12,7 @@ been deleted or undone, and the diff cannot tell which.
 from __future__ import annotations
 
 import copy
+import re
 import itertools
 import math
 from typing import Any, Iterable
@@ -165,7 +166,7 @@ def _placement(c: dict) -> dict:
                                   "speed", "disabled", "name", "projectItemId", "mediaPath")}
 
 
-def diff_sequence(prev: dict, cur: dict) -> list[dict]:
+def diff_sequence(prev: dict, cur: dict, unread: set | frozenset = frozenset()) -> list[dict]:
     """Diff two states of the same sequence. Mutates cur by assigning refs."""
     sid = cur.get("sequenceId")
     matches = match(prev, cur)
@@ -200,7 +201,7 @@ def diff_sequence(prev: dict, cur: dict) -> list[dict]:
                             ("reversed", "clip_reverse_changed")):
             if not values_equal(p.get(field), c.get(field)):
                 changes.append(_change(kind, c, p.get(field), c.get(field), conf, sequence_id=sid))
-        changes.extend(diff_components(p, c, conf, sid))
+        changes.extend(diff_components(p, c, conf, sid, unread))
 
     for p in _clips(prev):
         if p["ref"] not in matched_prev:
@@ -246,7 +247,7 @@ def _mkey(m: dict) -> tuple:
                          "comments": m.get("comments", "")}.items()))
 
 
-def diff_components(p: dict, c: dict, conf: str, sid) -> list[dict]:
+def diff_components(p: dict, c: dict, conf: str, sid, unread: set | frozenset = frozenset()) -> list[dict]:
     out = []
     pk, ck = components_by_key(p.get("components")), components_by_key(c.get("components"))
     for key in ck.keys() - pk.keys():
@@ -266,6 +267,11 @@ def diff_components(p: dict, c: dict, conf: str, sid) -> list[dict]:
                 continue
             if prm.get("readable") is False or before.get("readable") is False:
                 continue
+            # a keyframe could not be read in one of the two snapshots (live 27.0: "Illegal Parameter type" now and
+            # then): its keyframe list is incomplete, not changed
+            if prm.get("keyframesIncomplete") or before.get("keyframesIncomplete") or \
+                    (c.get("trackKind"), c.get("trackIndex"), ck[key].get("index"), prm["index"]) in unread:
+                continue
             # Live finding (27.0): effects carry unnamed internal params (displayName "") whose values change
             # with every edit (e.g. 107058 -> 261302); they are not user edits. (" " is a real checkbox.)
             if prm.get("displayName") == "" and before.get("displayName") == "":
@@ -278,13 +284,27 @@ def diff_components(p: dict, c: dict, conf: str, sid) -> list[dict]:
     return out
 
 
+def _unread_keyframes(*snaps: dict) -> set:
+    """(trackKind, trackIndex, component key, param index) whose keyframes a snapshot failed to read, from its read
+    errors ("<sequence>: video4.c6.p0.keyframe: …"; snapshots taken before the panel flagged the param itself).
+    The error names the track, not the clip: the param is skipped on every clip of that track for this pair."""
+    out = set()
+    for sn in snaps:
+        for e in (sn.get("completeness") or {}).get("errors") or []:
+            m = re.search(r"(video|audio)(\d+)\.c(\d+)\.p(\d+)\.keyframe\b", str(e))
+            if m:
+                out.add((m.group(1), int(m.group(2)), int(m.group(3)), int(m.group(4))))
+    return out
+
+
 def diff_snapshots(prev: dict, cur: dict) -> list[dict]:
     """Diff two ProjectSnapshots. Sequences are matched by Premiere sequence guid."""
     prev_seqs = {s["sequenceId"]: s for s in prev.get("sequences", [])}
     out = []
+    unread = _unread_keyframes(prev, cur)
     for s in cur.get("sequences", []):
         if s["sequenceId"] in prev_seqs:
-            out.extend(diff_sequence(prev_seqs[s["sequenceId"]], s))
+            out.extend(diff_sequence(prev_seqs[s["sequenceId"]], s, unread))
         else:
             assign_refs(s)
             out.append(_change("sequence_added", None, None, {"name": s.get("name")}, "high", sequence_id=s["sequenceId"]))

@@ -248,4 +248,27 @@ final class UIAssistTests: XCTestCase {
         XCTAssertEqual(PanelLocator.labels(text: "Effects", rect: .zero, sequenceNames: []).map(\.0), ["Effects"])
         XCTAssertEqual(PanelLocator.labels(text: "Effect", rect: .zero, sequenceNames: []).count, 0)
     }
+
+    func testReplaySafety() throws {
+        func req(_ steps: [ReplayStep]) -> UIAssistRequest {
+            UIAssistRequest(requestId: "r", action: .replay, sequenceId: "gen", referenceSequenceId: "ref", slotId: "s", atSec: 1,
+                            trackIndex: 0, frameWidth: 1080, frameHeight: 1920, steps: steps)
+        }
+        XCTAssertNil(req([ReplayStep(do: "menu", path: ["Clip", "Enable"]), ReplayStep(do: "key", keys: "cmd+z"),
+                          ReplayStep(do: "click", text: "Opacity", panel: "Effect Controls"),
+                          ReplayStep(do: "click", panel: "Program", monitorNorm: [0.4, 0.3])]).refusalReason())
+        XCTAssertNotNil(req([]).refusalReason())
+        XCTAssertNotNil(req([ReplayStep(do: "key", keys: "escape")]).refusalReason())
+        XCTAssertNotNil(req([ReplayStep(do: "menu", path: ["File", "Close Project"])]).refusalReason())
+        XCTAssertNotNil(req([ReplayStep(do: "menu", path: ["File", "Export", "Media..."])]).refusalReason())
+        XCTAssertNotNil(req([ReplayStep(do: "click", panel: "Timeline")]).refusalReason())
+        XCTAssertNotNil(req([ReplayStep(do: "type", text: "a\nb")]).refusalReason())
+        var bad = ReplayStep(do: "click", text: "x", panel: "Timeline"); bad.replayable = false
+        XCTAssertNotNil(req([bad]).refusalReason())
+        var r = req([ReplayStep(do: "menu", path: ["Clip", "Enable"])]); r.referenceSequenceId = "gen"
+        XCTAssertEqual(r.refusalReason(), "target is the reference sequence")
+        // the backend's JSON decodes (null `at` entries, extra fields ignored)
+        let json = #"{"do":"click","panel":"Program","clicks":1,"mods":[],"at":[520,null],"monitorNorm":[0.4,0.3]}"#
+        XCTAssertEqual(try JSONDecoder().decode(ReplayStep.self, from: Data(json.utf8)).monitorNorm, [0.4, 0.3])
+    }
 }

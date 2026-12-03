@@ -1141,7 +1141,9 @@ async function buildSequence(live, plan, mine, ctx) {
     for (const a of pl.uiAssist || []) {
       report.uiAssist.push({ slotId: pl.slotId, name: pl.name, action: a.action, atSec: pl.startSec, endSec: pl.endSec,
                              trackIndex: pl.trackIndex, subject: a.subject || null, sourceSize: a.sourceSize || null,
-                             sequenceId: live.seqId, status: "pending" });
+                             sequenceId: live.seqId, status: "pending",
+                             ...(a.action === "replay" ? { recipeId: a.recipeId, label: a.label, steps: a.steps, expect: a.expect,
+                                                           trackKind: pl.trackKind } : {}) });
     }
     report.placed += 1;
   }

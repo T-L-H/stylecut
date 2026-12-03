@@ -108,6 +108,8 @@ def analyze_session(session: dict, snapshots: list[dict], events: list[dict] | N
         "finalSequence": final_seq,
         "objectMaskEvents": mask_events,
         "objectMaskedClips": masked_refs,
+        # in-memory only (not written): the snapshots with clip refs, for linking recordings to clips
+        "snapshotsWithRefs": snaps,
         "summary": {"snapshots": len(snaps), "observedEvents": len(events), "inferredChanges": len(inferred),
                     "bookmarks": len(bookmarks), "experiments": dict(counts)},
         "warnings": warnings,

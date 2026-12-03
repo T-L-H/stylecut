@@ -237,6 +237,11 @@ final class SessionCapture: ObservableObject {
         var clickId: String? = nil
         if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(e.type) {
             row["element"] = Self.element(at: pt)
+            // a click in the Program Monitor's view (calibrated in UI Assist): where in the picture, as fractions of
+            // the view, so a recipe can click the same spot of the picture again whatever the screen layout
+            if let v = UIAssistRunner.loadMonitorRect(), v.contains(UIPoint(x: pt.x, y: pt.y)) {
+                row["monitorNorm"] = [(pt.x - v.x) / v.width, (pt.y - v.y) / v.height]
+            }
             row["window"] = Self.focusedWindowTitle() ?? NSNull()
             clickId = UUID().uuidString
             row["cid"] = clickId

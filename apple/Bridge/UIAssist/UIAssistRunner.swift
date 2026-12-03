@@ -126,6 +126,7 @@ final class UIAssistRunner: ObservableObject {
         case .objectMask: return await objectMask(req)
         case .setSpeed: return await setSpeed(req)
         case .setText: return await setText(req)
+        case .replay: return await replay(req)
         }
     }
 
@@ -294,7 +295,7 @@ final class UIAssistRunner: ObservableObject {
         for attempt in 0..<4 where !opened {
             // Live: right after the panel opens a sequence, keyboard focus is not in the Timeline and Premiere greys
             // out Clip items. Focus the Timeline (Shift+3, "Timelines") — only while Premiere is in front.
-            if attempt == 0, Input.isFrontmost(app) { Input.pressShortcut("shift+3") }
+            if attempt == 0, Input.isFrontmost(app) { _ = Self.focusTimeline(app, req.sequenceName) }
             try? await Task.sleep(nanoseconds: 400_000_000)
             opened = Input.pressMenu(of: app, path: ["Clip", "Speed/Duration"])
         }
@@ -397,6 +398,140 @@ final class UIAssistRunner: ObservableObject {
     }
 
     /// The calibrated Program Monitor area of a screenshot as its own image.
+    /// Replay a recipe recorded in the master edit (phase 19 step 3) on the clip the panel selected. Every step is a
+    /// semantic one (menu path, shortcut, typed text, a label found again on screen, a point of the Program Monitor's
+    /// view); nothing is clicked at a remembered screen position. Premiere must be in front before each step; the
+    /// replay stops at the first step it cannot do and says which. The panel checks the result through the API.
+    private func replay(_ req: UIAssistRequest) async -> UIAssistResult {
+        guard let app = premiereApp(), let steps = req.steps else {
+            return .init(requestId: req.requestId, status: .needsUser, detail: "Premiere Pro is not running")
+        }
+        guard await Input.bringToFront(app) else {
+            return .init(requestId: req.requestId, status: .needsUser, detail: "Could not bring Premiere to the front; nothing was done")
+        }
+        // The panel selected the clip through the API, but keyboard focus stays where it was: live 27.0, a replayed
+        // Edit › Label › Forest then labelled something else (History showed the change, the clip kept its colour).
+        // Focus the generated sequence's Timeline first, as the user had the clip selected there.
+        guard Self.focusTimeline(app, req.sequenceName) else {
+            return .init(requestId: req.requestId, status: .needsUser,
+                         detail: "Could not focus the Timeline of \(req.sequenceName ?? "the generated sequence") (Window › Timelines); nothing was done")
+        }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        let before = await captureScreen()
+        var done: [String] = []
+        func stop(_ why: String) -> UIAssistResult {
+            .init(requestId: req.requestId, status: .needsUser,
+                  detail: "stopped at step \(done.count + 1) of \(steps.count): \(why)" + (done.isEmpty ? "" : " (done: \(done.joined(separator: ", ")))"),
+                  stepsDone: done.count)
+        }
+        for st in steps {
+            // Premiere (or a dialog of its own) must have the keyboard and mouse before anything is sent
+            if !Input.isFrontmost(app) {
+                guard await Input.bringToFront(app) else { return stop("Premiere was no longer in front") }
+            }
+            switch st.do {
+            case "menu":
+                let path = st.path ?? []
+                var ok = Input.pressMenu(of: app, path: path)
+                for attempt in 0..<4 where !ok {
+                    // Clip items are greyed out until the Timeline has keyboard focus (same as Speed/Duration)
+                    if attempt == 0, Input.isFrontmost(app) { _ = Self.focusTimeline(app, req.sequenceName) }
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                    ok = Input.pressMenu(of: app, path: path)
+                }
+                guard ok else { return stop("menu \(path.joined(separator: " › ")) is not available") }
+                done.append(path.joined(separator: " › "))
+            case "key":
+                let k = (st.keys ?? "").lowercased()
+                guard let last = k.split(separator: "+").last, Input.keyCodes[String(last)] != nil else { return stop("key \(k) is not supported") }
+                Input.pressShortcut(k)
+                done.append(k)
+            case "type":
+                Input.typeText(st.text ?? "")
+                done.append("typed “\(st.text ?? "")”")
+            case "click":
+                guard let shot = await captureScreen(), let p = locate(st, in: shot) else {
+                    return stop(st.monitorNorm != nil ? "the Program Monitor's position is not calibrated"
+                                                      : "“\(st.text ?? "")” was not found in \(st.panel ?? "Premiere")")
+                }
+                if (st.clicks ?? 1) > 1 { Input.multiClick(at: p, count: st.clicks ?? 1) } else { Input.click(at: p, hoverSec: 0.3) }
+                done.append("click \(st.text.map { "“\($0)”" } ?? "in the picture")" + (st.panel.map { " in \($0)" } ?? ""))
+            default:
+                return stop("step \(st.do) is not replayed")
+            }
+            try? await Task.sleep(nanoseconds: 700_000_000)
+        }
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        let after = await captureScreen()
+        let changed = (before.flatMap { b in after.map { Self.changedCells(b.image, $0.image) } } ?? 0) >= 3
+        return .init(requestId: req.requestId, status: .done, detail: "replayed \(done.joined(separator: " → "))",
+                     stepsDone: done.count, screenChanged: changed)
+    }
+
+    /// Keyboard focus to the Timeline showing `name`, through Window › Timelines › <name> (exact title). Never
+    /// Shift+3: pressed while a Timeline already has focus it moves to the next open sequence (live 27.0: to another
+    /// project's reference). Without a name nothing is pressed and false is returned.
+    static func focusTimeline(_ app: NSRunningApplication, _ name: String?) -> Bool {
+        guard let name, !name.isEmpty, Input.isFrontmost(app) else { return false }
+        return Input.pressMenu(of: app, path: ["Window", "Timelines", name], exactLast: true)
+    }
+
+    /// Where to click for a recorded click step: a point of the Program Monitor's view (fractions of the calibrated
+    /// view), else the recorded label read again on screen, inside the recorded panel, nearest to where it was.
+    func locate(_ st: ReplayStep, in shot: Shot) -> UIPoint? {
+        if let m = st.monitorNorm, m.count == 2 {
+            guard let v = Self.loadMonitorRect() else { return nil }
+            return UIPoint(x: v.x + m[0] * v.width, y: v.y + m[1] * v.height)
+        }
+        guard let want = st.text.map(PanelLocator.normalized), !want.isEmpty else { return nil }
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        try? VNImageRequestHandler(cgImage: shot.image).perform([req])
+        let lines: [(String, CGRect)] = (req.results ?? []).compactMap { o in
+            guard let t = o.topCandidates(1).first?.string else { return nil }
+            let b = o.boundingBox
+            return (t, CGRect(x: shot.frame.minX + b.minX * shot.frame.width, y: shot.frame.minY + (1 - b.maxY) * shot.frame.height,
+                              width: b.width * shot.frame.width, height: b.height * shot.frame.height))
+        }
+        let labels = PanelLocator.joinRows(lines).flatMap { PanelLocator.labels(text: $0.0, rect: $0.1, sequenceNames: SessionCapture.sequenceNames) }
+        let hits = lines.filter { l in
+            let n = PanelLocator.normalized(l.0)
+            guard !n.isEmpty, n == want || (want.count >= 4 && n.contains(want)) || (n.count >= 4 && want.contains(n)) else { return false }
+            let c = CGPoint(x: l.1.midX, y: l.1.midY)
+            return st.panel == nil || PanelLocator.panel(at: c, labels: labels) == st.panel
+        }
+        let hint = st.at.flatMap { a -> CGPoint? in
+            guard a.count == 2, let x = a[0], let y = a[1] else { return nil }
+            return CGPoint(x: x, y: y)
+        }
+        let best = hits.min { a, b in
+            guard let h = hint else { return a.1.minY < b.1.minY }
+            return hypot(a.1.midX - h.x, a.1.midY - h.y) < hypot(b.1.midX - h.x, b.1.midY - h.y)
+        }
+        return best.map { UIPoint(x: $0.1.midX, y: $0.1.midY) }
+    }
+
+    /// How many cells of a 320×200 colour grid differ clearly between two screenshots (a clip's label colour is a
+    /// small change: the old 96×60 grey average missed it).
+    static func changedCells(_ a: CGImage, _ b: CGImage) -> Int {
+        let w = 320, h = 200
+        func rgba(_ img: CGImage) -> [UInt8] {
+            var px = [UInt8](repeating: 0, count: w * h * 4)
+            guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return px }
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return px
+        }
+        let x = rgba(a), y = rgba(b)
+        var n = 0
+        for i in stride(from: 0, to: x.count, by: 4) {
+            let d = abs(Int(x[i]) - Int(y[i])) + abs(Int(x[i + 1]) - Int(y[i + 1])) + abs(Int(x[i + 2]) - Int(y[i + 2]))
+            if d > 60 { n += 1 }
+        }
+        return n
+    }
+
     static func crop(_ shot: Shot, to view: UIRect) -> CGImage? {
         let scale = CGFloat(shot.image.width) / shot.frame.width
         return shot.image.cropping(to: CGRect(x: (view.x - shot.frame.minX) * scale, y: (view.y - shot.frame.minY) * scale,
@@ -593,7 +728,7 @@ enum Input {
     }
 
     /// Press a menu-bar item of `app` by title path (prefix match, ignoring "..."/"…"). Needs Accessibility.
-    static func pressMenu(of app: NSRunningApplication, path: [String]) -> Bool {
+    static func pressMenu(of app: NSRunningApplication, path: [String], exactLast: Bool = false) -> Bool {
         func attr(_ e: AXUIElement, _ name: String) -> AnyObject? {
             var v: AnyObject?
             return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
@@ -605,7 +740,8 @@ enum Input {
         var level: [AXUIElement] = children(barObj as! AXUIElement)
         var target: AXUIElement?
         for (i, name) in path.enumerated() {
-            guard let hit = level.first(where: { norm(title($0)).hasPrefix(norm(name)) }) else { return false }
+            let exact = exactLast && i == path.count - 1
+            guard let hit = level.first(where: { exact ? title($0) == name : norm(title($0)).hasPrefix(norm(name)) }) else { return false }
             if i == path.count - 1 { target = hit; break }
             level = children(hit).flatMap { children($0) }   // menu bar item -> AXMenu -> items
         }
@@ -675,6 +811,8 @@ enum Input {
         "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
         "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45,
         "m": 46, "return": 36, "tab": 48, "space": 49, "escape": 53,
+        "delete": 117, "backspace": 51, "left": 123, "right": 124, "down": 125, "up": 126, "home": 115, "end": 119,
+        "=": 24, "-": 27, ".": 47, ",": 43, "\\": 42, "/": 44, "[": 33, "]": 30, ";": 41, "'": 39,
         "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25, "0": 29,
     ]
 }

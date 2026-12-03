@@ -188,19 +188,53 @@ class LearningSession {
     }
   }
 
-  async _event(type, detail, completeness = "partial") {
+  async _event(type, detail, completeness = "partial", eventType = null) {
     if (!this.session) return;
     await storage.appendJsonLine(storage.join(this.dir, "events.jsonl"), {
-      eventId: uuid(), sessionId: this.session.sessionId, timestamp: nowIso(), eventType: `premiere.${type}`,
+      eventId: uuid(), sessionId: this.session.sessionId, timestamp: nowIso(), eventType: eventType || `premiere.${type}`,
       sequenceId: this.session.referenceSequenceId, clipId: null, trackId: detail.trackId || null,
       beforeState: null, afterState: detail.payload || null, observationSource: "premiere_event",
       confidence: "high", completeness, detail: detail.text || "",
     });
   }
 
+  // The clips selected right now, as locators (the recipes built from the recording need the clip that UI-only work
+  // such as a menu command was done to; it changes nothing the snapshots would show).
+  async _selectionEvent(label, extra, e) {
+    const selection = await this._readSelection();
+    this.lastSelection = JSON.stringify(selection);
+    await this._event(label, { ...extra, payload: { ...(summarize(e) || {}), selection } }, "partial");
+  }
+
+  async _readSelection() {
+    const proj = await P.project();
+    const seq = await P.sequenceById(proj, this.session.referenceSequenceId);
+    const selection = [];
+    const sel = seq ? await safe(() => seq.getSelection(), null) : null;
+    const items = sel ? await safe(() => sel.getTrackItems(), []) : [];
+    for (const it of items || []) {
+      const trackIndex = await safe(() => it.getTrackIndex(), null);
+      const start = await safe(() => it.getStartTime(), null);
+      if (trackIndex == null || !start) continue;
+      // video or audio: is there a clip starting here on that video track?
+      const vt = await safe(() => seq.getVideoTrack(trackIndex), null);
+      let inVideo = false;
+      for (const v of vt ? P.clipItems(vt) : []) {
+        if (String((await safe(() => v.getStartTime(), { ticks: "" })).ticks) === String(start.ticks)) { inVideo = true; break; }
+      }
+      selection.push({ trackKind: inVideo ? "video" : "audio", trackIndex, startTicks: String(start.ticks) });
+    }
+    return selection;
+  }
+
   _on(target, name, label, extra = {}) {
     const h = (e) => {
       if (!this.active) return;
+      if (/SELECTION_CHANGED/.test(label)) {
+        this._selectionEvent(label, extra, e)
+          .catch((err) => { this.writeErrors = (this.writeErrors || 0) + 1; console.error("StyleCut: event not recorded", err); });
+        return;
+      }
       this._event(label, { ...extra, payload: summarize(e) }, "presence_only")
         .catch((err) => { this.writeErrors = (this.writeErrors || 0) + 1; console.error("StyleCut: event not recorded", err); });
       this.scheduleEventSnapshot();
@@ -250,11 +284,32 @@ class LearningSession {
   _startTimer() {
     this._stopTimer();
     this.timer = setInterval(() => this.snapshot("interval"), this.intervalSec * 1000);
+    // Premiere 27.0 sends no SELECTION_CHANGED event (live 2026-12-02), so the selection is checked every second;
+    // a change is logged as a "panel.selection_changed" event. Recipes need it: a menu command such as a clip label
+    // changes nothing the snapshots show, and the selected clip is what it was done to.
+    this.lastSelection = null;
+    this.selTimer = setInterval(() => {
+      if (this.selBusy || !this.active) return;
+      this.selBusy = true;
+      this._pollSelection().catch(() => {}).finally(() => { this.selBusy = false; });
+    }, 1000);
   }
 
   _stopTimer() {
     if (this.timer) clearInterval(this.timer);
+    if (this.selTimer) clearInterval(this.selTimer);
     this.timer = null;
+    this.selTimer = null;
+  }
+
+  async _pollSelection() {
+    const selection = await this._readSelection();
+    const key = JSON.stringify(selection);
+    if (key === this.lastSelection) return;
+    const first = this.lastSelection === null;
+    this.lastSelection = key;
+    if (first && !selection.length) return;
+    await this._event("SelectionPoll.selection_changed", { payload: { selection } }, "partial", "panel.selection_changed");
   }
 
   // Ask StyleCut Bridge to start/pause/resume/stop its screen + input capture for this session. Never blocks the

@@ -308,7 +308,8 @@ def analyze_session(params, progress=None, cancel=None):
     _check(cancel)
     result = learning.analyze_session(session, snaps, events, bookmarks)
     # HOW each change was made, from StyleCut Bridge's screen + input capture (phase 19), when the session has one
-    cap = capture.analyze(sdir / "capture", result["history"], snaps, events)
+    ref_snaps = result.pop("snapshotsWithRefs", None) or snaps
+    cap = capture.analyze(sdir / "capture", result["history"], ref_snaps, events, session.get("referenceSequenceId"))
     if cap:
         result["capture"] = cap
         result["summary"]["capture"] = cap["summary"]
@@ -365,6 +366,7 @@ def analyze_reference(params, progress=None, cancel=None):
     blue = bp.build_blueprint(final_seq, prod, song_id, music_a, previous=prev_bp,
                               explicit_intrinsic=params.get("intrinsicMatchNames"),
                               masked_clips=(analysis or {}).get("objectMaskedClips"),
+                              recipes=((analysis or {}).get("capture") or {}).get("recipes"),
                               ref_lyrics=load_lyrics(prod_dir, song_id),
                               reused_items=params.get("reusedItems"),
                               nested={s["sequenceId"]: s for s in (snap or {}).get("sequences", [])
@@ -444,6 +446,8 @@ def plan_generation(params, progress=None, cancel=None):
         _add_reframing(p, blue, prod, prod_dir)
         for pl in p["placements"]:
             for act in pl.get("uiAssist") or []:
+                if act.get("action") != "object_mask":
+                    continue
                 va = load_video_analysis(prod_dir, pl.get("assetId"))
                 act["subject"] = (va or {}).get("subject") or {"center": [0.5, 0.45], "source": "default",
                                                               "confidence": "manual_review"}

@@ -11,8 +11,12 @@ async function readParam(param, index, errors, label) {
   if (p.timeVarying) {
     const times = await safe(() => param.getKeyframeListAsTickTimes(), [], errors, `${label}.keyframes`);
     for (const t of times || []) {
-      const kf = await safe(() => param.getKeyframePtr(t), null, errors, `${label}.keyframe`);
-      if (!kf) continue;
+      // Live 27.0: one keyframe read failed now and then ("Illegal Parameter type") and worked on the next
+      // snapshot, so the keyframe seemed deleted and re-added. Try once more; if it still fails, say so, and the
+      // backend does not compare this parameter's keyframes for that snapshot.
+      let kf = await safe(() => param.getKeyframePtr(t), null);
+      if (!kf) kf = await safe(() => param.getKeyframePtr(t), null, errors, `${label}.keyframe`);
+      if (!kf) { p.keyframesIncomplete = true; continue; }
       p.keyframes.push({
         ticks: ticksOf(t),
         value: normalizeValue(await safe(() => kf.value, null)),

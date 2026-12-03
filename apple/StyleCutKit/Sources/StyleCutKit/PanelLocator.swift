@@ -94,7 +94,7 @@ public enum PanelLocator {
         return tabs.min { score($0.1) < score($1.1) }?.0
     }
 
-    static func normalized(_ s: String) -> String { String(s.lowercased().filter { $0.isLetter || $0.isNumber }) }
+    public static func normalized(_ s: String) -> String { String(s.lowercased().filter { $0.isLetter || $0.isNumber }) }
 
     static func editDistance(_ a: String, _ b: String) -> Int {
         let a = Array(a), b = Array(b)

@@ -158,6 +158,48 @@ async function setTextStep(root, proj, seq, u, base, signal) {
   }
 }
 
+// ---- replay: UI-only work recorded in the master edit's Learning Session (phase 19 step 3) ----
+// The Bridge performs the recipe's semantic steps (menu paths, shortcuts, typed text, clicks found by their label or
+// as a point of the Program Monitor's picture) on the clip the panel selected. Checked like this:
+//  * the recipe changed something the API sees (expect.changes): this clip's track must change;
+//  * UI-only (expect.screen): the Bridge must have done every step and seen the screen change; the user confirms the
+//    result on the phone, so the status stays "unverified" with review = true.
+async function replayStep(root, seq, u, req, signal) {
+  const kind = u.trackKind || "video";
+  const trackState = async () => {
+    const st = (await readSequence(seq)).state;
+    return JSON.stringify((kind === "audio" ? st.audioTracks : st.videoTracks)[u.trackIndex]);
+  };
+  const before = await trackState();
+  const requestId = uuid();
+  await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${requestId}.json`),
+    { ...req, requestId, action: "replay", steps: u.steps || [] });
+  const res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), 180000, signal);
+  u.bridgeStatus = res.status;
+  u.stepsDone = res.stepsDone;
+  u.detail = res.detail;
+  // The replay must have stayed on this sequence (a recorded step could switch the Timeline elsewhere).
+  const front = await safe(async () => (await P.project()).getActiveSequence(), null);
+  if (!front || front.guid.toString() !== seq.guid.toString()) {
+    u.status = "failed";
+    u.detail = `${res.detail}; the Timeline is no longer on ${seq.name}: check what the replay changed`;
+    return;
+  }
+  if (res.status !== "done") { u.status = res.status === "needs_user" ? "unverified" : res.status; return; }
+  await new Promise((r) => setTimeout(r, 1500));
+  const changed = (await trackState()) !== before;
+  const expect = u.expect || {};
+  if (expect.changes && expect.changes.length) {
+    u.status = changed ? "verified" : "unverified";
+    u.detail = `${res.detail}; ${changed ? "the clip changed as in the master edit" : "nothing changed on the clip"}`;
+  } else {
+    u.status = "unverified";
+    u.review = true;
+    u.detail = `${res.detail}; ${res.screenChanged ? "the screen changed" : "the screen did not change"}` +
+      (changed ? ", and the clip changed" : "") + " — confirm on the phone";
+  }
+}
+
 async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress, signal } = {}) {
   const proj = await P.project();
   // Never the reference or any of its nested sequences (nests: each entry names the copied sequence it lives in).
@@ -204,7 +246,14 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
       scalePercent: typeof m.scale === "number" ? m.scale : 100, positionPx,
       frameWidth: frame.width, frameHeight: frame.height,
       speed: u.action === "set_speed" ? u.speed : undefined,
+      sequenceName: seq.name,
     };
+    if (u.action === "replay") {
+      await replayStep(root, seq, u, req, signal);
+      if (onProgress) onProgress((i + 1) / items.length);
+      if (signal && signal.aborted) break;
+      continue;
+    }
     if (u.action === "set_text") {
       await setTextStep(root, proj, seq, u, { ...req, atSec: u.atSec }, signal);
       if (onProgress) onProgress((i + 1) / items.length);

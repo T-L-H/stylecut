@@ -65,6 +65,7 @@ def song_time_mapping(final_seq: dict, production: Production, song_id: str) -> 
 def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, music: dict | None, *,
                     previous: dict | None = None, explicit_intrinsic: list[str] | None = None,
                     masked_clips: list[dict] | None = None, ref_lyrics: dict | None = None,
+                    recipes: list[dict] | None = None,
                     reused_items: list[dict] | None = None, nested: dict[str, dict] | None = None,
                     project_file: dict | None = None) -> dict:
     """reused_items: clips the user marked in the reference timeline as the same in every song (intro, overlay,
@@ -79,6 +80,13 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
     the API's unreadable ones, and its Object-Masked clips get the object_mask UI-assist step (live 27.0: the API
     only says *that* a sequence has a mask)."""
     masked = {m["clipRef"]: m for m in masked_clips or []}
+    # UI-only work recorded in the Learning Session (phase 19): replayable recipes, by the clip they were done to
+    replays: dict[str, list[dict]] = {}
+    for r in recipes or []:
+        if r.get("kind") == "replay" and r.get("replayable") and not r.get("abandoned"):
+            for t in r.get("targets") or []:
+                replays.setdefault(t["clipRef"], []).append(
+                    {"recipeId": r["recipeId"], "label": r["label"], "steps": r["steps"], "expect": r["expect"]})
     warnings: list[str] = []
     unsupported: list[dict] = []
     song_start, song_in, w = song_time_mapping(final_seq, production, ref_song_id)
@@ -176,6 +184,7 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
                          else {"kind": "unreadable", "original": None, "readable": False, "uniformStyling": True} if graphic
                          else None),
                 "reuse": ({"timing": reuse.get("timing") or "follow"} if reuse is not None else None),
+                "recipes": replays.get(c.get("ref")) or [],
                 "objectMask": ({"confidence": masked[c.get("ref")]["confidence"], "evidence": masked[c.get("ref")]["evidence"]}
                                if c.get("ref") in masked else
                                {"confidence": "high", "evidence": "Object Mask found on this clip in the saved project file"}

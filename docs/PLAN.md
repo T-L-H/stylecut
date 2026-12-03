@@ -71,9 +71,21 @@ Then, per change seen in the snapshots, StyleCut finds the input/video around it
 else (diagnostics, techniques, mapping…) moves behind "Advanced".
 
 **Build order:** (1) Bridge session capture (video + input log + AX element), started/stopped with the Learning
-Session — **in progress**; (2) backend alignment: each snapshot diff ↔ the input and frames around it, an
-"actions" timeline per session; (3) recipes from recordings for UI-only steps + replay with verification; (4) simple
-panel flow + reuse marking; (5) phone approvals/notifications (PLAN #11) and review → export (#10).
+Session — **done**; (2) backend alignment: each snapshot diff ↔ the input and frames around it, an
+"actions" timeline per session — **done**; (3) recipes from recordings for UI-only steps + replay with verification —
+**done** (menu/shortcut/typing/label-click/picture-click steps; verified live with a clip label; see below);
+(4) simple panel flow + reuse marking; (5) phone approvals/notifications (PLAN #11) and review → export (#10).
+
+**Recipes (step 3, `backend/stylecut/recipes.py`):** each linked or UI-only group of actions becomes a recipe —
+`api` (the generator rebuilds it from the snapshot values), `builtin` (Object Mask, Speed/Duration, Type-tool words:
+StyleCut's own verified Bridge actions) or `replay` (anything else done only through Premiere's UI). Undone work is
+marked abandoned (Undo pops the last recipe). The clip a UI-only recipe was done to comes from the panel's 1 s
+selection check (27.0 sends no SELECTION_CHANGED) or a Timeline click on a uniquely named clip. Replay recipes ride
+blueprint slot → plan placement → generator `uiAssist` (`action: "replay"`) → panel `replayStep` → Bridge `replay`.
+Checks: an API-visible recipe must change the clip's track again; a UI-only one must have run every step and changed
+the screen, then the user confirms it on the phone (`review: true`). Never replayed: Esc, quit/close/save/export,
+drags (rebuilt from the values they set), clicks on no label outside the picture.
+Next for step 3: learn the Object Mask tracking click and its result check from a recording (the nested-clip masks).
 
 ## Phase 16 — UI assist: reproduce what the API cannot (Object Mask, speed)
 

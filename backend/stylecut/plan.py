@@ -131,7 +131,9 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             "timeScale": round((seq_e - seq_s) / ref_len, 6) if ref_len > 0 else 1.0,
             "text": text,
             "uiAssist": ([{"action": "object_mask", "clipConfidence": slot["objectMask"]["confidence"],
-                           "evidence": slot["objectMask"]["evidence"]}] if slot.get("objectMask") else []),
+                           "evidence": slot["objectMask"]["evidence"]}] if slot.get("objectMask") else [])
+                        + [{"action": "replay", "recipeId": r["recipeId"], "label": r["label"], "steps": r["steps"],
+                            "expect": r["expect"]} for r in slot.get("recipes") or []],
             "mappingMethod": m1 if m1 == m2 else f"{m1}/{m2}",
             "confidence": conf, "warnings": w,
         }
