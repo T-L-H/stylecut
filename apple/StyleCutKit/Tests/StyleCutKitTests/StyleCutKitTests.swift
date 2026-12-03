@@ -334,6 +334,21 @@ final class UIAssistTests: XCTestCase {
         XCTAssertTrue(try store.record(ReviewAnswer(itemId: "r1", choice: "save", answeredAt: now, verdicts: ["c": true, "w": false])).ok)
     }
 
+    func testCompareItem() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("cmp-\(UUID().uuidString)")
+        let store = ReviewStore(root: root)
+        try store.prepare()
+        try Data(#"{"itemId":"m1","kind":"compare","title":"Strict or Adaptive?","createdAt":"2026-12-03T05:00:00Z","entries":[{"id":"adaptive","kind":"Adaptive","title":"Follows this song","video":"mode-a.mp4"},{"id":"strict","kind":"Strict","title":"Same cut times","video":"mode-s.mp4"}]}"#.utf8)
+            .write(to: store.items.appendingPathComponent("m1.json"))
+        let it = try XCTUnwrap(store.item("m1"))
+        XCTAssertEqual(it.kind, .compare)
+        XCTAssertEqual(it.choices, ["option:adaptive", "option:strict", "skip"])
+        XCTAssertEqual(it.mediaNames, ["mode-a.mp4", "mode-s.mp4"])
+        let now = "2026-12-03T06:00:00Z"
+        XCTAssertFalse(try store.record(ReviewAnswer(itemId: "m1", choice: "option:fast", answeredAt: now)).ok)
+        XCTAssertTrue(try store.record(ReviewAnswer(itemId: "m1", choice: "option:strict", answeredAt: now)).ok)
+    }
+
     func testReviewStore() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("rv-\(UUID().uuidString)")
         let store = ReviewStore(root: root)

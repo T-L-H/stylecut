@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from helpers import clip, effect, sequence, MOTION, OPACITY
@@ -415,3 +417,38 @@ def test_not_my_style_is_left_out_of_generated_songs(world):
     assert o[shot["slotId"]]["confidence"] == "manual_review"
     assert set(o) == set(b)                                                    # nothing else dropped
     assert schema.errors("GenerationPlan", out) == []
+
+
+def test_mode_previews_render_both_modes_without_saving_plans(world, tmp_path):
+    """Strict vs Adaptive rough cuts of the same part of a target song, for the phone. Nothing is saved as a plan."""
+    import subprocess
+    from stylecut import media as md, workflows
+    p, songs, angles, takes, intro = world
+    s1, s2, _ = songs
+    prod_dir = tmp_path / "Productions" / "Promo"
+    p.save(prod_dir)
+    ff = md._bin("ffmpeg")
+    for ang in angles:
+        f = prod_dir / f"Songs/{s2['folderName']}/{ang['folderName']}/take.mov"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([ff, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=180x320:rate=30", "-t", "30",
+                        "-pix_fmt", "yuv420p", str(f)], check=True)
+    a = prod_dir / f"Songs/{s2['folderName']}/Audio/{s2['name']}.wav"
+    a.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run([ff, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=25", str(a)], check=True)
+    seq = reference_sequence(p, songs, angles, intro)
+    ref_music = music_analysis(120, [("verse", 4), ("chorus", 4), ("verse", 4)])
+    tgt_music = music_analysis(150, [("verse", 6), ("chorus", 4), ("verse", 2)])
+    (prod_dir / "Metadata" / "MusicAnalysis").mkdir(parents=True, exist_ok=True)
+    (prod_dir / "Metadata" / "MusicAnalysis" / f"{s1['songId']}.json").write_text(json.dumps(ref_music))
+    (prod_dir / "Metadata" / "MusicAnalysis" / f"{s2['songId']}.json").write_text(json.dumps(tgt_music))
+    blue = bp.build_blueprint(seq, p, s1["songId"], ref_music)
+    (tmp_path / "bp.json").write_text(json.dumps(blue))
+    r = workflows.mode_previews({"productionDir": str(prod_dir), "blueprintPath": str(tmp_path / "bp.json"),
+                                 "songId": s2["songId"], "mediaDir": str(tmp_path / "media")})
+    assert [e["id"] for e in r["entries"]] == ["adaptive", "strict"]
+    assert r["where"].startswith("the chorus") and r["same"] is False      # the chorus moved in this song
+    for e in r["entries"]:
+        f = tmp_path / "media" / e["video"]
+        assert f.exists() and abs(md.probe(f)["durationSec"] - r["durationSec"]) < 0.3
+    assert not (prod_dir / "Metadata" / "Plans").exists()

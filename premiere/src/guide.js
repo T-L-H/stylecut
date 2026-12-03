@@ -68,7 +68,8 @@ function steps(S) {
     modePicker: Boolean(S.blueprint),
     primary: S.blueprint && targets.length && made.length < targets.length
       ? { action: "replicate-all", label: `Make ${targets.length - made.length} song${targets.length - made.length === 1 ? "" : "s"}` } : null,
-    secondary: S.blueprint && made.length ? [{ action: "replicate-all", label: "Make again" }] : [] });
+    secondary: !S.blueprint || !targets.length ? []
+      : [...(made.length ? [{ action: "replicate-all", label: "Make again" }] : []), { action: "mode-compare", label: "Compare on phone" }] });
 
   // 4 ─ approve
   out.push({ id: "approve", title: "Approve on your phone",

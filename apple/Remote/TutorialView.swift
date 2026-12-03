@@ -18,7 +18,7 @@ struct TutorialView: View {
         Page(icon: "lightbulb", title: "Check what it learned",
              body: "After the Mac learns from your master edit, “What I learned” shows up under Questions. Tap a choice to watch that moment, and the same moment in a new song, then mark it “My style” or “Not my style”. Only your style is reused."),
         Page(icon: "checkmark.bubble", title: "Watch and approve",
-             body: "When the Mac has made the other songs, each edit shows up under Questions. Watch it, then tap “Approve export” or “Needs changes” with a note."),
+             body: "When the Mac has made the other songs, each edit shows up under Questions. Watch it, then tap “Approve export” or “Needs changes” with a note. Before that, the Mac can send two rough cuts so you can pick Strict or Adaptive."),
     ]
 
     @Environment(\.dismiss) private var dismiss

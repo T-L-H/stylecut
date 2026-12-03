@@ -6,12 +6,22 @@
 > **Resolved (09:18):** the Keychain prompt was answered by hand; the rebuilt Bridge started the backend with the
 > tempo fix. Section D followed.
 
+## Strict or Adaptive on the phone (2026-12-03)
+
+| What | Where it ran | Result |
+|---|---|---|
+| Rough cut from a plan (top visible clip, gaps black, song audio, unreadable files drawn black) | `tests/test_draft.py` with real ffmpeg | works |
+| `mode_previews`: one song planned both ways, same window (just before the first chorus), no plan saved | `test_generation.py` | works |
+| Panel "Compare modes on my phone" → `compare` item → answer sets the mode; master and sequences untouched | `test/panel.test.js` (fake Premiere) | works |
+| Phone: Adaptive / Strict switch, clip plays, "Use Strict" → `{"choice":"option:strict"}` on the Mac | simulator + rebuilt Bridge (stand-in clips; test item removed) | works |
+| On real footage | — | **not yet run** |
+
 ## Your style across productions; "not my style" left out (2026-12-03)
 
 | What | Where it ran | Result |
 |---|---|---|
 | Profile from ✓/✕ verdicts only, confidence + "why", per production until "Use everywhere", Forget, history versions, phone notes kept as notes | `tests/test_preferences.py` (3) | works |
-| Hints in another production (panel row + phone entry); a hint never approves | unit + browser preview; Kit test keeps `hint` through the Bridge | works; **the running Bridge must be restarted** to pass `hint` to the phone |
+| Hints in another production (panel row + phone entry); a hint never approves | unit + browser preview; Kit test keeps `hint` through the Bridge | works (the Bridge was rebuilt and restarted 2026-12-03 07:47, so it passes `hint` now) |
 | Plan leaves out rejected look/text/mask/transition, keeps and flags rejected cuts/camera setups | `test_generation.py` | works; **not yet run live** |
 | Transition decisions now carry their time and section (they had none before, so they had no preview clip) | unit | fixed |
 

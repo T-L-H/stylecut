@@ -81,7 +81,7 @@ struct ReviewRow: View {
         }
     }
     var icon: String {
-        switch item.kind { case .confirm: "checkmark.seal"; case .tapSubject: "hand.tap"; case .choose: "list.bullet"; case .watchEdit: "play.rectangle"; case .reviewDecisions: "sparkles.rectangle.stack" }
+        switch item.kind { case .confirm: "checkmark.seal"; case .tapSubject: "hand.tap"; case .choose: "list.bullet"; case .watchEdit: "play.rectangle"; case .reviewDecisions: "sparkles.rectangle.stack"; case .compare: "rectangle.split.2x1" }
     }
 }
 
@@ -94,6 +94,7 @@ struct ReviewItemView: View {
     @State private var sending = false
     @State private var error: String?
     @State private var done = false
+    @State private var showing = 0     // compare: which preview
 
     var item: ReviewItem? { client.reviewItems.first { $0.itemId == itemId } }
 
@@ -126,12 +127,25 @@ struct ReviewItemView: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
+        .onAppear { if let it = item, it.kind == .compare { for e in it.entries ?? [] { client.requestMedia(it, e.video) } } }
         .navigationTitle(item.map { $0.sequenceName ?? "Question" } ?? "Question")
         .navigationBarTitleDisplayMode(.inline)
     }
 
     @ViewBuilder func media(_ it: ReviewItem) -> some View {
-        if let v = client.media(it, it.video) {
+        if it.kind == .compare, let es = it.entries, !es.isEmpty {
+            let e = es[min(showing, es.count - 1)]
+            Picker("Show", selection: $showing) {
+                ForEach(Array(es.enumerated()), id: \.offset) { i, x in Text(x.kind).tag(i) }
+            }.pickerStyle(.segmented)
+            if let u = client.media(it, e.video) {
+                PreviewPlayer(url: u).id(u)
+            } else {
+                ProgressView("Loading from the Mac…").frame(maxWidth: .infinity, minHeight: 200)
+            }
+            Text(e.title).font(.headline)
+            if let c = e.context { Text(c).font(.caption).foregroundStyle(.secondary) }
+        } else if let v = client.media(it, it.video) {
             PreviewPlayer(url: v)
         } else if let u = client.media(it, it.image), let img = UIImage(contentsOfFile: u.path) {
             if it.kind == .tapSubject {
@@ -163,6 +177,11 @@ struct ReviewItemView: View {
                 answerButton("Needs changes", "changes", enabled: !note.trimmingCharacters(in: .whitespaces).isEmpty)
             case .reviewDecisions:
                 EmptyView()
+            case .compare:
+                ForEach(Array((it.entries ?? []).enumerated()), id: \.offset) { i, e in
+                    answerButton("Use \(e.kind)", "option:" + e.id, prominent: i == showing)
+                }
+                answerButton("Decide later", "skip", subtle: true)
             }
         }.disabled(sending)
     }

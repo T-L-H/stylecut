@@ -679,6 +679,18 @@ const actions = {
     S.interpretation = await storage.readJson(r.path);
     toast(r.status, !r.aiUsed);
   }),
+  "mode-compare": () => task("Compare modes", async (prog) => {
+    const { askModeCompare } = require("./src/modeCompare");
+    const targets = guide.targetSongs(S);
+    if (!targets.length) throw new Error("Add another song first.");
+    const song = targets.find((s) => !S.plans.some((p) => p.songId === s.songId && p.result)) || targets[0];
+    prog(0.1, `Making two rough cuts of ${song.name} (Premiere is not used)`);
+    const r = await askModeCompare(S.settings.root || deriveRoot(S.dir), {
+      productionDir: S.dir, blueprintPath: S.reference.blueprintPath, songId: song.songId,
+      runJob: async (name, params) => (await backend()).run(name, params),
+    });
+    toast(`Sent to your phone: compare Strict and Adaptive on ${r.songName}.`);
+  }),
   "pref-scope": (el) => task("Save", async () => {
     await (await backend()).run("set_preference", { productionDir: S.dir, key: el.dataset.key, scope: el.dataset.v });
     await refreshProfile();
@@ -977,6 +989,11 @@ function watchPhoneAnswers() {
         const dp = meta("DecisionRecord.json");
         if (await storage.exists(dp)) S.decisionRecord = await storage.readJson(dp);
         await refreshProfile();
+      }
+      const modeLine = lines.find((l) => /^Mode: (Strict|Adaptive) chosen/.test(l));
+      if (modeLine) {
+        S.settings.replicationMode = modeLine.includes("Strict") ? "strict" : "adaptive";
+        await storage.saveSettings({ replicationMode: S.settings.replicationMode });
       }
       for (const line of lines) {
         const p = S.plans.find((x) => x.result && line.startsWith(`${x.result.sequenceName}`));

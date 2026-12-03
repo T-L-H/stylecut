@@ -61,5 +61,5 @@ manual editing, recording, transfer). Local-first; cloud models optional and rep
 2. Creative Decision Record + replication modes (Strict/Adaptive) on top of the existing blueprint/plan — no AI needed. **Built 2026-12-03** (approval UI and live run still open).
 3. Model abstraction + AI session interpretation (observed vs inferred, confidence) — optional layer. **Built 2026-12-03** (text facts only; no live model run yet).
 4. Persistent profile with evidence; corrections from generated sequences and phone notes. **Built 2026-12-03** (profile + rejections; reading hand fixes to generated sequences still open).
-5. Mode previews (export short sections, compare on the phone/panel).
+5. Mode previews (export short sections, compare on the phone/panel). **Built 2026-12-03**: rough cuts of one song in both modes rendered from the source files (no Premiere), compared on the phone; the answer sets the mode.
 6. Large end-to-end test (8 × 4) and real-iPhone pass.

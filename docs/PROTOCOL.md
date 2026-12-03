@@ -114,7 +114,7 @@ Plain files under `<Bridge root>/.backend/review/` so the UXP panel and the Brid
 
 - `items/<itemId>.json` — written by the panel (`premiere/src/review.js` `ask`): `{itemId, kind, title, detail,
   sequenceName, image?, video?, options?, context, state:"open", createdAt}`. `kind` is `confirm` (approve / reject /
-  skip), `tap_subject` (point / skip), `choose` (`option:<x>` / skip) or `watch_edit` (approve / changes + note).
+  skip), `tap_subject` (point / skip), `choose` (`option:<x>` / skip), `watch_edit` (approve / changes + note), `review_decisions` or `compare` (below).
   The panel later sets `state` to `handled` (+ `outcome`) or `withdrawn`.
 - `media/<name>` — frames and previews the item names. The Bridge saves Program Monitor frames here itself when an
   Object Mask fails or needs a look (`frame-<requestId>.jpg`, `mask-<requestId>.jpg`).
@@ -146,6 +146,13 @@ song). The item carries `entries: [{id, kind, title, context?, video?, targetVid
 false = not my style), closes the item, and asks a new item with the entries still open. `hint` is set when the same
 pattern was marked in another production and the user chose "Use everywhere" for it (backend `preferences.py`); it
 is information only, never an answer.
+
+**Strict or Adaptive?** (`compare`, panel `src/modeCompare.js`): the item's `entries` are the previews to compare
+(`{id, kind (label), title, context?, video}`); the phone shows one at a time with a switch and answers
+`option:<entry id>` or `skip`. For the replication mode the backend job `mode_previews` plans one song both ways (no
+plan is saved) and renders a rough cut of the same part of the song for each straight from the source files
+(`backend/stylecut/draft.py`: top visible clip per moment over the song audio; effects, text, masks and transitions are
+not drawn, and the item says so). Premiere is not used. The answer only sets which mode "Make N songs" uses.
 
 ## 5. Take audio tracks
 

@@ -11,6 +11,7 @@ public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
         case choose             // pick one of `options`
         case watchEdit = "watch_edit"     // watch a finished edit — approve export / ask for changes (+ note)
         case reviewDecisions = "review_decisions"   // "what I learned": my style / not my style per decision, with clips
+        case compare            // watch two or more previews (`entries`), pick one: option:<entry id>
     }
     public var id: String { itemId }
     public var itemId: String
@@ -52,6 +53,7 @@ public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
         case .choose: return (options ?? []).map { "option:" + $0 } + ["skip"]
         case .watchEdit: return ["approve", "changes"]
         case .reviewDecisions: return ["save", "skip"]
+        case .compare: return (entries ?? []).map { "option:" + $0.id } + ["skip"]
         }
     }
 }

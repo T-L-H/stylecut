@@ -418,6 +418,10 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
       catch (e) { await review.close(root, item.itemId, "handled", `failed: ${e.message}`); lines.push(`${what}: ${e.message}`); }
       continue;
     }
+    if (ctx.for === "compare_modes") {
+      lines.push((await require("./modeCompare").handleModeAnswer(root, item, answer)).line);
+      continue;
+    }
     if (ctx.for === "watch_edit") {
       try { lines.push(await require("./approval").handleWatchAnswer(root, item, answer)); }
       catch (e) { await review.close(root, item.itemId, "handled", `failed: ${e.message}`); lines.push(`${what}: ${e.message}`); }

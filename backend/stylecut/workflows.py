@@ -448,13 +448,7 @@ def plan_generation(params, progress=None, cancel=None):
             results.append({"songId": song_id, "skipped": "reference song"})
             continue
         tgt_music = load_music(prod_dir, song_id)
-        m = mapping.auto_map(blue, prod, song_id, (params.get("overrides") or {}).get(song_id))
-        p = plan.build_plan(blue, m, prod, song_id, ref_music, tgt_music,
-                            aspect_ratio=params.get("aspectRatio"),
-                            fill_unmatched_sections=bool(params.get("fillUnmatchedSections")),
-                            tgt_lyrics=load_lyrics(prod_dir, song_id),
-                            mode=params.get("mode"), decision_modes=params.get("decisionModes"),
-                            rejected=rejected)
+        p, m = _song_plan(prod_dir, prod, blue, song_id, ref_music, tgt_music, params, rejected)
         if any(s.get("text") and s["text"]["kind"].startswith("lyric") for s in blue["slots"]) and load_lyrics(prod_dir, song_id) is None:
             p["warnings"].insert(0, "Target song has no lyrics: lyric text layers keep the reference words (replace by hand).")
         if tgt_music is None:
@@ -479,6 +473,58 @@ def plan_generation(params, progress=None, cancel=None):
         if progress:
             progress((n + 1) / len(targets))
     return {"plans": results, "decisionRecordPath": str(record_path)}
+
+
+def _song_plan(prod_dir: Path, prod: Production, blue: dict, song_id: str, ref_music, tgt_music, params: dict,
+               rejected: dict | None, mode: str | None = None) -> tuple[dict, dict]:
+    m = mapping.auto_map(blue, prod, song_id, (params.get("overrides") or {}).get(song_id))
+    p = plan.build_plan(blue, m, prod, song_id, ref_music, tgt_music,
+                        aspect_ratio=params.get("aspectRatio"),
+                        fill_unmatched_sections=bool(params.get("fillUnmatchedSections")),
+                        tgt_lyrics=load_lyrics(prod_dir, song_id),
+                        mode=mode or params.get("mode"), decision_modes=None if mode else params.get("decisionModes"),
+                        rejected=rejected)
+    return p, m
+
+
+def mode_previews(params, progress=None, cancel=None):
+    """params: productionDir, blueprintPath, songId, mediaDir [, startSec, durationSec, overrides].
+    Plans one song in both modes (nothing is saved, nothing in Premiere changes) and renders a rough cut of the same
+    part of the song for each, so the user can compare Strict and Adaptive on the phone. Returns review entries."""
+    from . import draft
+    from .decisions import rejections
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    blue = read_json(params["blueprintPath"])
+    song_id = params["songId"]
+    ref_music, tgt_music = load_music(prod_dir, blue["referenceSongId"]), load_music(prod_dir, song_id)
+    rec_path = prod_dir / "Metadata" / "DecisionRecord.json"
+    rejected = rejections(read_json(rec_path)) if rec_path.exists() else None
+    if params.get("startSec") is not None:
+        start, dur, where = float(params["startSec"]), float(params.get("durationSec") or 20.0), "the part you picked"
+    else:
+        start, dur, where = draft.pick_window(tgt_music)
+    media_dir = Path(params["mediaDir"])
+    song = prod.song(song_id)
+    labels = {"adaptive": ("Adaptive", "Follows this song's own sections and beats"),
+              "strict": ("Strict", "Keeps your master's exact cut times")}
+    entries, results = [], {}
+    for n, mode in enumerate(("adaptive", "strict")):
+        _check(cancel)
+        p, _ = _song_plan(prod_dir, prod, blue, song_id, ref_music, tgt_music, params, rejected, mode=mode)
+        name = f"mode-{song_id[:8]}-{mode}-{int(start * 10)}.mp4"
+        r = draft.render(p, prod_dir, media_dir / name, start, dur)
+        results[mode] = r
+        entries.append({"id": mode, "kind": labels[mode][0], "title": labels[mode][1], "video": name,
+                        "context": f"{song['name']} · {where} · {len(r['cuts'])} cut{'s' if len(r['cuts']) != 1 else ''}"})
+        if progress:
+            progress((n + 1) / 2)
+    same = results["adaptive"]["cuts"] == results["strict"]["cuts"]
+    missing = set(results["adaptive"]["missing"] + results["strict"]["missing"])
+    warnings = ([f"{len(missing)} clip(s) could not be read; shown black."] if missing else []) + \
+        ([] if results["adaptive"]["songAudio"] else ["The song's audio could not be read; the previews are silent."])
+    return {"entries": entries, "songId": song_id, "songName": song["name"], "startSec": start, "durationSec": dur,
+            "where": where, "same": same, "note": draft.NOTE, "warnings": warnings}
 
 
 def write_decision_record(prod_dir: Path, prod: Production, blue: dict, ref_music: dict | None) -> Path:
@@ -657,6 +703,7 @@ REGISTRY = {
     "update_technique": update_technique,
     "plan_generation": plan_generation,
     "approve_decision": approve_decision,
+    "mode_previews": mode_previews,
     "editor_profile": editor_profile,
     "set_preference": set_preference,
     "decision_previews": decision_previews,

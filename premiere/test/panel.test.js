@@ -332,6 +332,26 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
     assert.ok(again && again.entries.length === record.decisions.length - 2 && !again.entries.some((e) => e.id === first.id));
   }
 
+  // ---- Strict or Adaptive on the phone: two rough cuts from the source files (Premiere not used), the answer sets the mode
+  {
+    const { askModeCompare } = require("../src/modeCompare");
+    const runJob = async (name, params) => job(name, params);
+    const refBefore = JSON.stringify((await takeSnapshot([ref])).sequences);
+    const seqCount = project.sequences.length;
+    const r = await askModeCompare(root, { productionDir: dir, blueprintPath: ar.blueprintPath, songId: song2.songId, runJob });
+    assert.strictEqual(JSON.stringify((await takeSnapshot([ref])).sequences), refBefore);
+    assert.strictEqual(project.sequences.length, seqCount, "no sequence is made for a preview");
+    const q = fs.readdirSync(path.join(reviewDir, "items")).map((f) => item(f.slice(0, -5)))
+      .find((x) => x.kind === "compare" && x.state === "open");
+    assert.deepStrictEqual(q.entries.map((e) => e.id), ["adaptive", "strict"]);
+    for (const e of q.entries) assert.ok(fs.existsSync(path.join(reviewDir, "media", e.video)), e.video);
+    assert.match(q.detail, /Rough cut/);
+    assert.ok(r.songName);
+    answer(q.itemId, { choice: "option:strict" });
+    assert.deepStrictEqual(await handleAnswers(root), ["Mode: Strict chosen on the phone"]);
+    assert.strictEqual(item(q.itemId).state, "handled");
+  }
+
   // ---- a 16:9 version of the same song: frame changes, clips get subject-aware Motion values
   const pr2 = job("plan_generation", { productionDir: dir, blueprintPath: ar.blueprintPath, targetSongIds: [song2.songId],
                                        aspectRatio: { width: 16, height: 9 } });
