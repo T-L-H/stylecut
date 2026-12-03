@@ -68,7 +68,8 @@ async function exportSequence(seq, outPath, kind = "final", { presetPath = null,
     if (s !== last) { last = s; since = Date.now(); }
     else if (s > 0) {
       const ready = isReady ? await isReady(outPath).catch(() => null) : null;   // null: no backend to ask
-      if (ready === true || (ready === null && Date.now() - since >= stableSec * 1000)) return done(s);
+      // re-read the size: the file may have grown while the backend was checking it
+      if (ready === true || (ready === null && Date.now() - since >= stableSec * 1000)) return done(await size(outPath));
     }
     await new Promise((r) => setTimeout(r, pollMs));
   }

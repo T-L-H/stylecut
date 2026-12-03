@@ -45,6 +45,7 @@ struct RootView: View {
     @State private var newName = ""
     @State private var creating = false
     @State private var tutorial = false
+    @State private var deleting: ProductionStore?
     @AppStorage("tutorialSeen") private var tutorialSeen = false
 
     var body: some View {
@@ -71,9 +72,19 @@ struct RootView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
+                    .swipeActions { Button("Delete", role: .destructive) { deleting = p } }
+                    .contextMenu { Button("Delete production", systemImage: "trash", role: .destructive) { deleting = p } }
                 }
             }
             .navigationTitle("Productions")
+            .confirmationDialog("Delete “\(deleting?.manifest.production.name ?? "")”?",
+                                isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                                titleVisibility: .visible) {
+                Button("Delete from this iPhone", role: .destructive) { if let p = deleting { model.deleteProduction(p) }; deleting = nil }
+                Button("Cancel", role: .cancel) { deleting = nil }
+            } message: {
+                Text("Its songs, setups and takes are removed from this iPhone. Copies already in Photos and on your Mac stay.")
+            }
             .navigationDestination(for: ReviewRoute.self) { r in
                 if let c = model.client {
                     switch r {
@@ -234,9 +245,14 @@ struct CameraSettingsSection: View {
     @AppStorage("useFrontCamera") private var front = false
     @AppStorage("resolution") private var resolution = "1920x1080"
     @AppStorage("fps") private var fps = 30.0
+    @AppStorage("countdownSec") private var countdownSec = 3
     var body: some View {
         Section("Camera") {
             Toggle("Front camera", isOn: $front)
+            Picker("Countdown before the song", selection: $countdownSec) {
+                Text("Off").tag(0)
+                ForEach([3, 5, 10], id: \.self) { Text("\($0) s").tag($0) }
+            }
             Picker("Resolution", selection: $resolution) {
                 ForEach(["1280x720", "1920x1080", "3840x2160"], id: \.self) { Text($0) }
             }
@@ -294,12 +310,28 @@ struct RecordView: View {
     @AppStorage("useFrontCamera") private var front = false
     @AppStorage("resolution") private var resolution = "1920x1080"
     @AppStorage("fps") private var fps = 30.0
+    @AppStorage("countdownSec") private var countdownSec = 3
+    /// Seconds left before the song starts (nil = no countdown running).
+    @State private var countdown: Int?
+    @State private var countdownTask: Task<Void, Never>?
+    /// The take just recorded, held until the user keeps it or retakes it.
+    @State private var review: PendingTake?
+
+    struct PendingTake: Identifiable {
+        let id = UUID()
+        let file: URL
+        let sync: SyncMetadata
+        let calibration: Bool
+        let song: String
+        let angle: String
+    }
 
     var progress: ProductionStore.ShootProgress {
         model.current?.progress(angle: angleId) ?? .empty
     }
 
     var isRecording: Bool { if case .recording = rec.phase { return true }; return false }
+    var busy: Bool { isRecording || countdown != nil || rec.phase == .saving || rec.phase == .preparing }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -320,6 +352,11 @@ struct RecordView: View {
                             }
                         }
                         Spacer()
+                        Button { front.toggle(); prepareCamera() } label: {
+                            Image(systemName: "arrow.triangle.2.circlepath.camera").font(.title3)
+                                .frame(width: 44, height: 44)
+                        }
+                        .disabled(busy).accessibilityLabel(front ? "Use back camera" : "Use selfie camera")
                     }
                     .padding(10).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     ForEach(model.audio.warnings, id: \.self) {
@@ -328,6 +365,13 @@ struct RecordView: View {
                             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
                     }
                     Spacer()
+                    if let n = countdown {
+                        Text("\(n)").font(.system(size: 120, weight: .bold, design: .rounded)).monospacedDigit()
+                            .foregroundStyle(.white).shadow(radius: 8)
+                            .contentTransition(.numericText(countsDown: true))
+                            .accessibilityLabel("Song starts in \(n)")
+                        Spacer()
+                    }
                     if isRecording {
                         Text(String(format: "● REC  %.1fs", rec.songPositionSec)).font(.callout.weight(.semibold)).monospacedDigit()
                             .foregroundStyle(.white).padding(.horizontal, 12).padding(.vertical, 6).background(Theme.rec, in: Capsule())
@@ -367,16 +411,16 @@ struct RecordView: View {
                             ForEach(model.current?.manifest.angles ?? []) { Text($0.name).tag(Optional($0.angleId)) }
                         }
                     } label: { chip(icon: "camera", text: angle?.name ?? "Setup") }
-                }.tint(.primary).disabled(isRecording).frame(maxWidth: .infinity, alignment: .leading)
+                }.tint(.primary).disabled(busy).frame(maxWidth: .infinity, alignment: .leading)
                 recordButton
                 Menu {
                     Button { if let n = model.current?.nextMissing(angle: angleId) ?? model.current?.nextMissing() { angleId = n.angle; songId = n.song } }
                         label: { Label("Next missing song", systemImage: "forward") }
-                    Button { rec.start(songURL: nil, fromSec: 0, audio: model.audio, calibration: true) }
+                    Button { startAfterCountdown(calibration: true) }
                         label: { Label("Calibration take (clap along)", systemImage: "metronome") }
                 } label: {
                     Image(systemName: "ellipsis.circle").font(.title2).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
-                }.disabled(isRecording).accessibilityLabel("More")
+                }.disabled(busy).accessibilityLabel("More")
             }.padding(.horizontal)
 
             HStack(spacing: 6) {
@@ -389,10 +433,44 @@ struct RecordView: View {
         .onAppear {
             angleId = angleId ?? model.current?.nextMissing()?.angle ?? model.current?.manifest.angles.first?.angleId
             songId = songId ?? model.current?.nextMissing(angle: angleId)?.song ?? model.current?.manifest.songs.first?.songId
-            let dims = resolution.split(separator: "x").compactMap { Int($0) }
-            rec.prepare(audio: model.audio, position: front ? .front : .back, width: dims.first ?? 1920, height: dims.last ?? 1080, fps: fps)
+            prepareCamera()
+        }
+        .onDisappear { cancelCountdown() }
+        .fullScreenCover(item: $review) { t in
+            TakeReviewView(take: t) { keep in
+                review = nil
+                Task { await finish(t, keep: keep) }
+            }
         }
     }
+
+    func prepareCamera() {
+        let dims = resolution.split(separator: "x").compactMap { Int($0) }
+        rec.prepare(audio: model.audio, position: front ? .front : .back, width: dims.first ?? 1920, height: dims.last ?? 1080, fps: fps)
+    }
+
+    /// Counts down (with a tap on the phone each second) so the performer can get into place, then starts the take.
+    func startAfterCountdown(calibration: Bool = false) {
+        var url: URL?
+        if !calibration {
+            guard let s = songId, let u = model.songAudioURL(s) else { model.lastError = "This song has no audio file yet. Add it in Songs & setups."; return }
+            url = u
+        }
+        countdownTask?.cancel()
+        countdownTask = Task { @MainActor in
+            let tick = UIImpactFeedbackGenerator(style: .medium)
+            for n in stride(from: countdownSec, to: 0, by: -1) {
+                withAnimation { countdown = n }
+                tick.impactOccurred()
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { return }
+            }
+            countdown = nil
+            rec.start(songURL: url, fromSec: 0, audio: model.audio, calibration: calibration)
+        }
+    }
+
+    func cancelCountdown() { countdownTask?.cancel(); countdownTask = nil; countdown = nil }
 
     var angle: CameraAngle? { model.current?.manifest.angles.first { $0.angleId == angleId } }
     var song: Song? { model.current?.manifest.songs.first { $0.songId == songId } }
@@ -414,27 +492,60 @@ struct RecordView: View {
         case .saving, .preparing:
             ProgressView().frame(width: 74, height: 74)
         default:
-            RecordButton(recording: false) {
-                guard let s = songId, let url = model.songAudioURL(s) else { model.lastError = "This song has no audio file yet. Add it in Songs & setups."; return }
-                rec.start(songURL: url, fromSec: 0, audio: model.audio)
+            if countdown != nil {
+                RecordButton(recording: true) { cancelCountdown() }.accessibilityLabel("Cancel countdown")
+            } else {
+                RecordButton(recording: false) { startAfterCountdown() }
+                    .disabled(songId == nil || angleId == nil)
             }
-            .disabled(songId == nil || angleId == nil)
         }
     }
 
+    /// Stops the take and shows it for review; nothing is saved or sent until the user keeps it.
     func stop() async {
         let calibration = rec.isCalibration
         guard let result = await rec.stop(audio: model.audio), let s = songId, let a = angleId else { return }
-        let (file, sync) = result
-        await model.addRecordedTake(song: s, angle: a, file: file, sync: sync, note: calibration ? "calibration: clap along to 1 s clicks" : "")
-        if calibration { return }
+        review = PendingTake(file: result.0, sync: result.1, calibration: calibration, song: s, angle: a)
+    }
+
+    func finish(_ t: PendingTake, keep: Bool) async {
+        guard keep else {
+            try? FileManager.default.removeItem(at: t.file)   // retake: same song and setup, countdown again
+            songId = t.song; angleId = t.angle
+            startAfterCountdown(calibration: t.calibration)
+            return
+        }
+        await model.addRecordedTake(song: t.song, angle: t.angle, file: t.file, sync: t.sync,
+                                    note: t.calibration ? "calibration: clap along to 1 s clicks" : "")
+        if t.calibration { return }
         // Angle-first: next song from the same setup; when the setup is finished, ask the user to move the camera.
-        switch model.current?.nextStep(currentAngle: a) {
+        switch model.current?.nextStep(currentAngle: t.angle) {
         case .record(let song, let angle)?: songId = song; angleId = angle
         case .moveCamera(let to, let song)?: pendingMove = (to, song)
         case .done?: allDone = true
         case nil: break
         }
+    }
+}
+
+/// The take just recorded: watch it, then keep it (saved and sent to the Mac) or retake it (deleted, counted down again).
+struct TakeReviewView: View {
+    let take: RecordView.PendingTake
+    let done: (_ keep: Bool) -> Void
+    var body: some View {
+        VStack(spacing: 16) {
+            Text(take.calibration ? "Calibration take" : "Watch your take").font(.headline).padding(.top)
+            PreviewPlayer(url: take.file)
+            Spacer()
+            HStack(spacing: 12) {
+                Button { done(false) } label: { Label("Retake", systemImage: "arrow.counterclockwise").frame(maxWidth: .infinity) }
+                    .buttonStyle(.bordered).controlSize(.large)
+                Button { done(true) } label: { Label("Keep", systemImage: "checkmark").frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent).tint(Theme.accent).controlSize(.large)
+            }
+        }
+        .padding()
+        .background(Theme.surface.ignoresSafeArea())
     }
 }
 

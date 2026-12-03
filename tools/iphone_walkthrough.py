@@ -48,7 +48,8 @@ def ffprobe(path: Path) -> dict:
 # ------------------------------------------------------------------ Mac-side checks
 
 def production() -> tuple[Path, dict] | tuple[None, None]:
-    for pj in sorted((ROOT / "Productions").glob("*/Production.json")):
+    # newest first: after deleting it on the phone and starting over, the Mac still has the old copy
+    for pj in sorted((ROOT / "Productions").glob("*/Production.json"), key=lambda q: q.stat().st_mtime, reverse=True):
         try:
             doc = json.loads(pj.read_text())
         except (OSError, json.JSONDecodeError):
@@ -150,11 +151,12 @@ STEPS = [
          detail=f"Tap + on Productions and name it exactly “{PROD_NAME}”. In Songs & setups add 2 songs with their audio "
                 "and 2 camera setups, each with a reference photo. Then come back here. The Mac checks that it all arrived."),
     dict(id="take1", kind="confirm", title="4 · Record a take with AirPods", check=check_newest_take,
-         detail="Put in your AirPods. Record tab → setup 1 → song 1 → record about 30 s while the song plays in your "
-                "AirPods, then stop. Wait until it says sent. Looks right = you heard the song, the button and progress "
-                "made sense. The Mac checks the file, its length and that the song track is there."),
+         detail="Put in your AirPods. Record tab → setup 1 → song 1. Try the flip button (top right) for the selfie "
+                "camera. Tap record: a 3-2-1 countdown, then the song starts; record about 30 s, then stop. Watch the "
+                "take, tap Retake once, then Keep the second one. Wait until it says sent. Looks right = the countdown, "
+                "flip, watching and retake worked and you heard the song. The Mac checks the file, its length and that the song track is there."),
     dict(id="take_locked", kind="confirm", title="5 · Send while locked", check=check_newest_take,
-         detail="Record song 2 on setup 1 (about 30 s). Right after you stop, lock the phone for 1 minute, then "
+         detail="Record song 2 on setup 1 (about 30 s). Right after you tap Keep, lock the phone for 1 minute, then "
                 "unlock and open StyleCut. It keeps sending for about 30 s after you lock; anything left continues "
                 "when you open it. Looks right = the take arrived without you tapping anything (Mac checks)."),
     dict(id="move_camera", kind="confirm", title="6 · Move the camera",

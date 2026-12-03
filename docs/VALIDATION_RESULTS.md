@@ -933,3 +933,16 @@ runs; the panel's session starts/pauses/resumes/stops it.
    land on the track below that slot — check live and decide (mute it, or place only the mic channel).
 3. UXP Developer Tools: the console window showed "(no item selected)" and ignored input at 00:13; its main window was
    minimised and could not be restored from the background. Reopen UDT and press Debug on StyleCut before live runs.
+
+## Phone recording: selfie camera, countdown, keep or retake; delete a production (2026-12-03)
+
+From the real iPhone test, step 3 ("Not right"): the Record screen has a flip button (top right) for the selfie camera,
+a countdown before the song starts (Settings → Camera: Off, 3, 5 or 10 s; default 3, with a tap each second; tapping
+record again cancels it), and after each take a full-screen player with **Retake** (deletes it, same song and setup,
+counts down again) or **Keep** (saved, sent to the Mac, next song). Nothing is sent until Keep. Productions can be
+deleted on the phone (swipe or long-press, with a confirmation); copies in Photos and on the Mac stay. The walkthrough
+reads the newest "iPhone Test" production so starting over works. Built, installed and launched on the iPhone 15 Pro
+Max; the walkthrough's steps 4–5 and both tutorials mention the new controls.
+
+Also fixed: the exporter reported the size from before the backend's readiness check (a flaky panel test, 1 in 3 runs);
+it now re-reads the size once the movie is ready.

@@ -61,6 +61,16 @@ final class RemoteModel: ObservableObject {
         do { try change(&p); save(p) } catch { lastError = "\(error)" }
     }
 
+    /// Removes a production from this iPhone (its takes in the Camera Roll stay). The Mac keeps the copy it already has.
+    func deleteProduction(_ p: ProductionStore) {
+        let id = p.manifest.production.productionId
+        do {
+            try FileManager.default.removeItem(at: dir(p))
+            productions.removeAll { $0.manifest.production.productionId == id }
+            if current?.manifest.production.productionId == id { current = nil }
+        } catch { lastError = "Could not delete: \(error.localizedDescription)" }
+    }
+
     func createProduction(name: String) {
         do { let p = try ProductionStore.create(name: name); save(p); current = p } catch { lastError = "\(error)" }
     }
