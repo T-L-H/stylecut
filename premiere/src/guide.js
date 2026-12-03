@@ -1,0 +1,83 @@
+// The panel's home screen: four steps, each with one main button. Pure (state in, steps out) so it is tested in
+// node; main.js renders it. Everything the steps do is also reachable under "Advanced tools".
+//   1 Bring in footage   2 Teach your style   3 Make the other songs   4 Approve on your phone
+
+function targetSongs(S) {
+  if (!S.prod) return [];
+  const ref = (S.blueprint && S.blueprint.referenceSongId) || (S.reference && S.reference.songId);
+  return S.prod.songs.filter((s) => s.songId !== ref);
+}
+
+function steps(S) {
+  const prod = S.prod;
+  const imported = Boolean(prod && S.settings && (S.settings.imported || {})[prod.production.productionId]);
+  const sess = S.session && S.session.session;
+  const recording = Boolean(sess && ["recording", "paused", "interrupted"].includes(sess.sessionStatus));
+  const targets = targetSongs(S);
+  const results = (S.plans || []).filter((p) => p.result);
+  const made = targets.filter((s) => results.some((p) => p.songId === s.songId));
+  const approvals = results.map((p) => p.approval || "");
+  const sent = approvals.filter((a) => a && !a.startsWith("Not sent")).length;
+  const approved = approvals.filter((a) => a.startsWith("Approved · exported")).length;
+
+  const out = [];
+
+  // 1 ─ footage
+  out.push(!prod
+    ? { id: "footage", title: "Bring in your footage", state: "current",
+        detail: "Open the production folder StyleCut Bridge made on this Mac.",
+        primary: { action: "open", label: "Open production" } }
+    : { id: "footage", title: "Bring in your footage", state: imported ? "done" : "current",
+        detail: `${prod.songs.length} songs · ${prod.angles.length} camera setups · ${prod.takes.length} takes`,
+        primary: imported ? null : { action: "import", label: "Import into Premiere" },
+        secondary: imported ? [{ action: "import", label: "Import new takes" }] : [] });
+
+  // 2 ─ teach
+  const teach = { id: "teach", title: "Teach your style" };
+  if (!prod) Object.assign(teach, { state: "todo", detail: "Edit one song by hand. That edit becomes your master." });
+  else if (S.blueprint) Object.assign(teach, { state: "done",
+    detail: `Learned from "${S.blueprint.referenceSequenceName}"`,
+    secondary: [{ action: "analyze", label: "Learn again" }] });
+  else if (!S.reference) Object.assign(teach, { state: imported ? "current" : "todo",
+    detail: "Edit one song by hand, open it in the timeline, pick its song, then:",
+    songPicker: true, primary: { action: "set-reference", label: "Use open sequence as master" } });
+  else if (recording) Object.assign(teach, { state: "current", recording: true,
+    detail: "Recording how you edit. Work as usual in Premiere, then stop.",
+    primary: { action: "ls-stop", label: "Stop recording" } });
+  else if (!S.reference.reusedConfirmed) Object.assign(teach, { state: "current",
+    detail: "Select any clips that appear unchanged in every song (intro, logo, overlay), then mark them.",
+    primary: { action: "reuse-mark", label: "Mark selected as reused" },
+    secondary: [{ action: "reuse-none", label: "Nothing is reused" }] });
+  else Object.assign(teach, { state: "current",
+    detail: `Master: "${S.reference.sequenceName}".` + (S.reference.sessionId ? " Your edit session was recorded." : ""),
+    primary: { action: "analyze", label: "Learn my style" },
+    secondary: S.reference.sessionId ? [] : [{ action: "ls-start", label: "Record how I edit first" }] });
+  out.push(teach);
+
+  // 3 ─ replicate
+  out.push({ id: "replicate", title: "Make the other songs",
+    state: !S.blueprint ? "todo" : made.length === targets.length && targets.length ? "done" : "current",
+    detail: !S.blueprint ? "One new, editable sequence per song. Your master is never changed."
+      : made.length ? `${made.length} of ${targets.length} songs made` : `${targets.length} songs to make`,
+    primary: S.blueprint && targets.length && made.length < targets.length
+      ? { action: "replicate-all", label: `Make ${targets.length - made.length} song${targets.length - made.length === 1 ? "" : "s"}` } : null,
+    secondary: S.blueprint && made.length ? [{ action: "replicate-all", label: "Make again" }] : [] });
+
+  // 4 ─ approve
+  out.push({ id: "approve", title: "Approve on your phone",
+    state: !results.length ? "todo" : approved === results.length ? "done" : "current",
+    detail: !results.length ? "Watch each new edit on your phone. Approve exports it; “Needs changes” sends a note back."
+      : sent ? `${sent} sent · ${approved} approved` : `${results.length} ready to send`,
+    primary: results.length && sent < results.length ? { action: "send-approval-all", label: `Send ${results.length - sent} to phone` } : null,
+    list: results.map((p) => ({ name: p.result.sequenceName, status: p.approval || "Not sent yet" })) });
+
+  // only the first unfinished step is "current"
+  let seen = false;
+  for (const s of out) {
+    if (s.state === "done") continue;
+    if (seen) { s.state = "todo"; } else { s.state = "current"; seen = true; }
+  }
+  return out;
+}
+
+module.exports = { steps, targetSongs };

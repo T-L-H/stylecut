@@ -11,15 +11,17 @@ const { runUIAssist, handleAnswers } = require("./src/uiassist");
 const lyricsMod = require("./src/lyrics");
 const reuse = require("./src/reuse");
 const { uuid } = require("./src/util");
+const guide = require("./src/guide");
+const { PAGES: TOUR } = require("./src/tutorial");
 
 const S = {
-  view: "production", settings: {}, prod: null, dir: null, backend: null, session: null,
+  view: "guide", tour: null, settings: {}, prod: null, dir: null, backend: null, session: null,
   analysis: null, reference: null, blueprint: null, profile: null, techniques: [], plans: [],
   music: {}, busy: null, progress: 0, historyFilter: "all", mappingSong: null, caps: null, log: [],
 };
 
 const SECTIONS = [
-  ["production", "Production"], ["import", "Import"], ["media", "Media"], ["reference", "Reference"],
+  ["guide", "Home"], ["production", "Production"], ["import", "Import"], ["media", "Media"], ["reference", "Reference"],
   ["learning", "Learning"], ["history", "History"], ["analyze", "Analyze"], ["profile", "Style"],
   ["techniques", "Techniques"], ["mapping", "Mapping"], ["sync", "Sync"], ["music", "Music"],
   ["generate", "Replicate"], ["generated", "Generated"], ["diagnostics", "Diagnostics"],
@@ -135,6 +137,30 @@ async function saveReference(patch) {
 
 // ---------------------------------------------------------------- views
 const views = {};
+
+// Home: four steps, one main button each (src/guide.js). Tools for fine-tuning are under "Advanced tools".
+views.guide = () => {
+  const steps = guide.steps(S);
+  const mark = (st, i) => st.state === "done" ? "✓" : String(i + 1);
+  const btn = (b, cls = "") => `<button class="${cls}" data-action="${esc(b.action)}">${esc(b.label)}</button>`;
+  const doneCount = steps.filter((x) => x.state === "done").length;
+  return `<div class="stepbar">${steps.map((st) => `<span class="${st.state}"></span>`).join("")}</div>
+    <div class="muted small">${doneCount} of ${steps.length} steps done</div>
+    ${steps.map((st, i) => `<div class="step ${st.state}">
+      <div class="step-head"><span class="badge">${mark(st, i)}</span><span class="step-title grow">${esc(st.title)}</span>
+        ${st.recording ? '<span class="rec small">● Rec</span>' : ""}</div>
+      ${st.state === "done" ? `<div class="step-done"><span class="muted small grow">${esc(st.detail || "")}</span>${(st.secondary || []).map((b) => `<a data-action="${esc(b.action)}">${esc(b.label)}</a>`).join("")}</div>` : ""}
+      ${st.state !== "current" ? "" : `<div class="step-body">
+        <div class="muted">${esc(st.detail || "")}</div>
+        ${st.songPicker && S.prod ? `<select id="ref-song" class="wide">${S.prod.songs.map((s) => `<option value="${s.songId}">${esc(s.name)}</option>`).join("")}</select>` : ""}
+        ${st.list && st.list.length ? `<div class="list">${st.list.map((x) => `<div class="list-row"><span class="grow">${esc(x.name)}</span><span class="muted small">${esc(x.status)}</span></div>`).join("")}</div>` : ""}
+        ${S.busy && st.state === "current" ? `<div class="progress"><div style="width:${S.progress * 100}%"></div></div><div class="muted small progress-label">${esc(S.progressLabel || "")}</div>` : ""}
+        ${st.primary || (st.secondary || []).length ? `<div class="actions">${st.primary ? btn(st.primary, "primary") : ""}${(st.secondary || []).map((b) => btn(b, "ghost")).join("")}</div>` : ""}
+      </div>`}
+    </div>`).join("")}
+    ${S.prod && S.lastWarnings && S.lastWarnings.length ? `<div class="note warn-note"><b>Check these</b>${S.lastWarnings.slice(0, 6).map((w) => `<div>${esc(w)}</div>`).join("")}
+      <a data-advanced="generate">Open details</a></div>` : ""}`;
+};
 
 views.production = () => {
   if (!S.prod) return `<div class="empty">Open a production folder created by StyleCut Bridge.<br><br>
@@ -409,7 +435,11 @@ const actions = {
     await task("Open", () => loadProduction(dir));
   },
   reload: () => task("Reload", () => loadProduction(S.dir)),
-  import: () => task("Import", async (prog) => { S.lastImport = await importer.importProduction(S.dir, { onProgress: prog }); }),
+  import: () => task("Import", async (prog) => {
+    S.lastImport = await importer.importProduction(S.dir, { onProgress: prog });
+    S.settings = await storage.saveSettings({ imported: { ...(S.settings.imported || {}), [S.prod.production.productionId]: new Date().toISOString() } });
+    toast(`Imported ${S.lastImport.imported.length} clip(s)${S.lastImport.missing.length ? `, ${S.lastImport.missing.length} missing` : ""}`, S.lastImport.missing.length > 0);
+  }),
   relink: () => task("Relink", async () => {
     const r = await importer.relinkMissing(S.dir);
     toast(`Relinked ${r.relinked.length}, failed ${r.failed.length}`);
@@ -503,7 +533,31 @@ const actions = {
   "plan-one": () => planSongs([fieldValue($("#map-song"))]),
   "plan-all": () => planSongs(Array.from(document.querySelectorAll("[data-target]")).filter((c) => c.checked).map((c) => c.dataset.target)),
   exclude: (el) => { setOverride(S.mappingSong, el.dataset.slot, { exclude: true }); return planSongs([S.mappingSong]); },
-  generate: () => task("Generate", async (prog) => {
+  generate: () => task("Generate", (prog) => generateAll(prog)),
+  "replicate-all": () => task("Make songs", async (prog) => {
+    const ids = guide.targetSongs(S).map((s) => s.songId);
+    if (!ids.length) throw new Error("This production has only one song.");
+    prog(0, "Planning each song from your master");
+    await doPlan(ids, (p) => prog(p * 0.15));
+    await generateAll((p, step) => prog(0.15 + p * 0.85, step));
+    const res = S.plans.filter((p) => p.result);
+    S.lastWarnings = S.plans.flatMap((p) => [
+      ...(p.skipped ? [`${songName(p.songId)}: ${p.skipped}`] : []),
+      ...(p.plan ? p.plan.warnings.map((w) => `${songName(p.songId)}: ${w}`) : []),
+      ...(p.result ? p.result.failed.map((f) => `${songName(p.songId)}: ${f.name || f.slotId} — ${f.error}`) : []),
+    ]);
+    toast(`${res.length} song(s) made${S.lastWarnings.length ? ` · ${S.lastWarnings.length} thing(s) to check` : ""}`);
+  }),
+  "tour-next": () => { S.tour = S.tour + 1 >= TOUR.length ? null : S.tour + 1; if (S.tour === null) tourDone(); render(); },
+  "tour-back": () => { S.tour = Math.max(0, S.tour - 1); render(); },
+  "tour-close": () => { S.tour = null; tourDone(); render(); },
+  tour: () => { S.tour = 0; render(); },
+  "toggle-advanced": () => { S.advanced = !S.advanced; if (!S.advanced) S.view = "guide"; storage.saveSettings({ advanced: S.advanced }); render(); },
+};
+
+async function tourDone() { S.settings = await storage.saveSettings({ tutorialSeen: true }); }
+
+async function generateAll(prog) {
     const ready = S.plans.filter((p) => p.plan);
     let i = 0;
     for (const p of ready) {
@@ -514,9 +568,11 @@ const actions = {
       await b.run("record_generation", { productionDir: S.dir, planId: p.plan.planId, result: { ...res, generatedId: uuid() } });
       i += 1;
     }
-  }),
+}
+
+Object.assign(actions, {
   "send-approval": (el) => sendForApproval(S.plans.filter((x) => x.songId === el.dataset.song)),
-  "send-approval-all": () => sendForApproval(S.plans.filter((x) => x.result)),
+  "send-approval-all": () => sendForApproval(S.plans.filter((x) => x.result && (!x.approval || x.approval.startsWith("Not sent") || x.approval.startsWith("Needs changes")))),
   "ui-assist": (el) => task("UI Assist", async (prog) => {
     const p = S.plans.find((x) => x.songId === el.dataset.song);
     await runUIAssist(S.settings.root || deriveRoot(S.dir), p.result, p.plan, S.reference.sequenceId, { onProgress: prog });
@@ -583,7 +639,7 @@ const actions = {
   "save-root": async () => { S.settings = await storage.saveSettings({ root: $("#root").value }); S.backend = null; render(); },
   probe: () => task("Probe", async () => { S.caps = await probe(); }),
   ping: () => task("Backend", async () => { S.backend = null; toast(`Backend reachable via ${await (await backend()).connect()}`); }),
-};
+});
 
 const overrides = {};
 function setOverride(songId, slotId, ov) {
@@ -591,7 +647,10 @@ function setOverride(songId, slotId, ov) {
 }
 
 function planSongs(songIds) {
-  return task("Plan", async (prog) => {
+  return task("Plan", (prog) => doPlan(songIds, prog));
+}
+async function doPlan(songIds, prog) {
+  {
     const aspectSel = $("#aspect") ? fieldValue($("#aspect")) : "";
     const aspect = aspectSel ? { width: Number(aspectSel.split(":")[0]), height: Number(aspectSel.split(":")[1]) } : null;
     const r = await (await backend()).run("plan_generation", {
@@ -602,7 +661,7 @@ function planSongs(songIds) {
       const entry = { songId: res.songId, skipped: res.skipped, plan: res.planPath ? await storage.readJson(res.planPath) : null };
       S.plans = S.plans.filter((p) => p.songId !== res.songId).concat(entry);
     }
-  });
+  }
 }
 
 async function updateTechnique(id, changes) {
@@ -651,8 +710,11 @@ function setFieldValue(el, v) {
   } else el.value = v;
 }
 function render() {
-  $("#nav").innerHTML = SECTIONS.map(([id, label]) => `<a data-view="${id}" class="${id === S.view ? "active" : ""}">${label}</a>`).join("");
-  $("#status-line").textContent = S.busy ? `${S.busy}…` : S.prod ? S.prod.production.name : "No production loaded";
+  $("#nav").innerHTML = S.advanced ? SECTIONS.map(([id, label]) => `<a data-view="${id}" class="${id === S.view ? "active" : ""}">${label}</a>`).join("") : "";
+  $("#nav").classList.toggle("hidden", !S.advanced);
+  $("#status-line").textContent = S.busy ? `${S.busy}…` : S.prod ? S.prod.production.name : "No production open";
+  $("#adv-toggle").textContent = S.advanced ? "‹ Back to the simple view" : "Advanced tools ›";
+  renderTour();
   const kept = new Map();
   if (S.renderedView === S.view) {
     for (const el of document.querySelectorAll("#view select, #view input, #view textarea")) {
@@ -673,7 +735,23 @@ function render() {
   renderIndicator();
 }
 
+function renderTour() {
+  const el = $("#tour");
+  if (S.tour === null || S.tour === undefined) { el.classList.add("hidden"); el.innerHTML = ""; return; }
+  const pg = TOUR[S.tour];
+  el.classList.remove("hidden");
+  el.innerHTML = `<div class="tour-card">
+    <div class="tour-icon">${esc(pg.icon)}</div>
+    <div class="tour-title">${esc(pg.title)}</div>
+    <div class="tour-body">${esc(pg.body)}</div>
+    <div class="tour-dots">${TOUR.map((_, i) => `<span class="${i === S.tour ? "on" : ""}"></span>`).join("")}</div>
+    <div class="actions">${S.tour > 0 ? '<button class="ghost" data-action="tour-back">Back</button>' : '<button class="ghost" data-action="tour-close">Skip</button>'}
+      <span class="grow"></span><button class="primary" data-action="tour-next">${S.tour === TOUR.length - 1 ? "Got it" : "Next"}</button></div></div>`;
+}
+
 document.addEventListener("click", (ev) => {
+  const adv = ev.target.closest("[data-advanced]");
+  if (adv) { S.advanced = true; S.view = adv.dataset.advanced; return render(); }
   const nav = ev.target.closest("[data-view]");
   if (nav) { S.view = nav.dataset.view; return render(); }
   const btn = ev.target.closest("[data-action]");
@@ -714,6 +792,8 @@ document.addEventListener("change", (ev) => {
       toast("Recovered an interrupted Learning Session. Resume it from the Learning tab.");
     } catch (e) { S.session = null; }
   }
+  S.advanced = Boolean(S.settings.advanced);
+  if (!S.settings.tutorialSeen) S.tour = 0;
   render();
   watchManifest();
   watchPhoneAnswers();
@@ -731,7 +811,7 @@ function sendForApproval(plans) {
       try {
         await askForApproval(root, { sequenceId: p.result.sequenceId, productionDir: S.dir, songName: songName(p.songId),
                                      referenceSequenceIds: [S.reference && S.reference.sequenceId].filter(Boolean) });
-        p.approval = "Sent to the phone — waiting for approval";
+        p.approval = "Waiting on your phone";
       } catch (e) { p.approval = `Not sent: ${e.message}`; }
       i += 1;
     }
@@ -748,6 +828,13 @@ function watchPhoneAnswers() {
     if (!pending.length) return;
     task("Phone answers", async () => {
       const lines = await handleAnswers(root);
+      for (const line of lines) {
+        const p = S.plans.find((x) => x.result && line.startsWith(`${x.result.sequenceName}`));
+        if (!p) continue;
+        p.approval = line.includes("exported to") ? "Approved · exported"
+          : line.includes("export failed") ? "Approved · export failed"
+          : line.includes("changes requested") ? `Needs changes: ${(line.split("—")[1] || "").trim()}` : p.approval;
+      }
       if (lines.length) toast(lines.join(" · "));
     });
   }, 5000);

@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<!-- Dev only: the real panel (index.html + main.js + src/guide.js + src/tutorial.js) in a normal browser with
+     stubbed Premiere/storage, for looking at the layout. Serve the premiere/ folder and open
+     /dev/preview.html?s=empty|footage|teach|reused|replicate|approve&tour=1 -->
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="../styles.css">
+  <style>html,body{width:360px;height:720px;margin:0 auto;border-left:1px solid #333;border-right:1px solid #333}</style>
+</head>
+<body>
+  <header id="top">
+    <div class="brand">StyleCut</div>
+    <div id="status-line" class="muted">No production open</div>
+    <div id="session-indicator" class="rec hidden">● Learning</div>
+    <button class="ghost small-btn" data-action="tour" title="How StyleCut works">? Tutorial</button>
+  </header>
+  <nav id="nav" class="hidden"></nav>
+  <main id="view"></main>
+  <div id="bottom"><a id="adv-toggle" data-action="toggle-advanced">Advanced tools ›</a></div>
+  <div id="tour" class="hidden"></div>
+  <footer id="toast" class="hidden"></footer>
+<script>
+const q = new URLSearchParams(location.search);
+const scen = q.get("s") || "teach";
+const order = ["empty", "footage", "teach", "reused", "replicate", "approve"];
+const at = (s) => order.indexOf(scen) >= order.indexOf(s);
+const songs = ["Midnight Drive", "Paper Hearts", "Neon Rain", "Static", "Gold Lines", "Northbound", "Echo Park", "Last Call"]
+  .map((name, i) => ({ songId: `s${i}`, name }));
+const prod = { production: { productionId: "p1", name: "Ep.2 Live Session" }, songs,
+  angles: ["Wide", "Side close-up", "Overhead", "Handheld"].map((name, i) => ({ angleId: `a${i}`, name })),
+  takes: Array.from({ length: 32 }, (_, i) => ({ takeId: `t${i}`, songId: `s${i % 8}`, angleId: `a${i >> 3}`, takeNumber: 1, status: "ok" })),
+  assets: [] };
+const settings = { tutorialSeen: !q.get("tour"), productionDir: at("footage") ? "/demo/Productions/Ep2" : null,
+  imported: at("teach") ? { p1: "x" } : {} };
+const files = {
+  "/demo/Productions/Ep2/Metadata/Reference.json": at("reused") ? { sequenceId: "r", sequenceName: "Midnight Drive — master", songId: "s0", reusedConfirmed: true, sessionId: "x",
+    blueprintPath: at("replicate") ? "/bp.json" : undefined } : null,
+  "/bp.json": { referenceSongId: "s0", referenceSequenceName: "Midnight Drive — master", version: 1 },
+};
+const stubs = {
+  "./src/storage": { join: (...p) => p.join("/"), exists: async (p) => !!files[p], readJson: async (p) => files[p],
+    loadSettings: async () => settings, saveSettings: async (x) => Object.assign(settings, x), writeJson: async () => {} },
+  "./src/importer": { loadProduction: async () => prod },
+  "./src/ppro": {}, "./src/backend": { Backend: class {} }, "./src/learning": { LearningSession: class {} },
+  "./src/snapshot": {}, "./src/generator": {}, "./src/capabilities": {}, "./src/uiassist": {}, "./src/lyrics": {},
+  "./src/reuse": {}, "./src/util": { uuid: () => "u" }, "./src/review": { answered: async () => [] }, uxp: {},
+  fs: { lstat: async () => ({ mtimeMs: 1 }) },
+};
+function load(path) {
+  const x = new XMLHttpRequest(); x.open("GET", `../${path.replace("./", "")}.js`, false); x.send();
+  const module = { exports: {} }; new Function("module", "exports", "require", x.responseText)(module, module.exports, require); return module.exports;
+}
+const real = {};
+function require(n) { if (n in stubs) return stubs[n]; return real[n] || (real[n] = load(n)); }
+window.require = require;
+window.__previewPlans = at("approve") ? songs.slice(1).map((s, i) => ({ songId: s.songId, plan: { warnings: [] },
+  result: { sequenceName: `${s.name} · StyleCut`, failed: [] }, approval: i < 2 ? "Approved · exported" : i < 4 ? "Waiting on your phone" : "" })) : [];
+</script>
+<script>
+  const x = new XMLHttpRequest(); x.open("GET", "../main.js", false); x.send();
+  new Function("require", x.responseText.replace('const S = {', 'const S = window.__S = {') + "\nwindow.__render = render;")(window.require);
+  setTimeout(() => { window.__S.plans = window.__previewPlans; window.__render(); }, 80);
+</script>
+</body>
+</html>

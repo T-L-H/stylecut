@@ -1,0 +1,46 @@
+// The panel's home screen steps (src/guide.js): one current step at a time, the right main button for each state.
+const test = require("node:test");
+const assert = require("node:assert");
+const { steps } = require("../src/guide");
+const { PAGES } = require("../src/tutorial");
+
+const songs = [1, 2, 3].map((i) => ({ songId: `s${i}`, name: `Song ${i}` }));
+const prod = { production: { productionId: "p" }, songs, angles: [{ angleId: "a" }], takes: [] };
+const base = () => ({ prod, settings: { imported: { p: "x" } }, plans: [] });
+const cur = (S) => steps(S).filter((s) => s.state === "current").map((s) => [s.id, s.primary && s.primary.action]);
+
+test("no production: only 'open' is offered", () => {
+  assert.deepStrictEqual(cur({ prod: null, settings: {}, plans: [] }), [["footage", "open"]]);
+});
+test("production not imported: import first", () => {
+  assert.deepStrictEqual(cur({ prod, settings: {}, plans: [] }), [["footage", "import"]]);
+});
+test("teach: master → reused → learn, and a running session offers stop", () => {
+  const S = base();
+  assert.deepStrictEqual(cur(S), [["teach", "set-reference"]]);
+  S.reference = { sequenceName: "M", songId: "s1" };
+  assert.deepStrictEqual(cur(S), [["teach", "reuse-mark"]]);
+  S.reference.reusedConfirmed = true;
+  assert.deepStrictEqual(cur(S), [["teach", "analyze"]]);
+  assert.strictEqual(steps(S)[1].secondary[0].action, "ls-start");
+  S.session = { session: { sessionStatus: "recording" } };
+  assert.deepStrictEqual(cur(S), [["teach", "ls-stop"]]);
+});
+test("replicate and approve count the other songs only", () => {
+  const S = base();
+  S.reference = { songId: "s1", reusedConfirmed: true };
+  S.blueprint = { referenceSongId: "s1", referenceSequenceName: "M" };
+  assert.deepStrictEqual(cur(S), [["replicate", "replicate-all"]]);
+  assert.strictEqual(steps(S)[2].primary.label, "Make 2 songs");
+  S.plans = [{ songId: "s2", result: { sequenceName: "A" } }, { songId: "s3", result: { sequenceName: "B" } }];
+  assert.deepStrictEqual(cur(S), [["approve", "send-approval-all"]]);
+  S.plans[0].approval = "Waiting on your phone";
+  assert.strictEqual(steps(S)[3].primary.label, "Send 1 to phone");
+  S.plans.forEach((p) => { p.approval = "Approved · exported"; });
+  assert.deepStrictEqual(cur(S), []);
+  assert.ok(steps(S).every((s) => s.state === "done"));
+});
+test("tutorial pages are short and complete", () => {
+  assert.ok(PAGES.length >= 5);
+  for (const p of PAGES) assert.ok(p.title && p.body && p.body.length < 400, p.title);
+});

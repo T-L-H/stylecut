@@ -7,11 +7,14 @@
 <body>
   <header id="top">
     <div class="brand">StyleCut</div>
-    <div id="status-line" class="muted">No production loaded</div>
+    <div id="status-line" class="muted">No production open</div>
     <div id="session-indicator" class="rec hidden">● Learning</div>
+    <button class="ghost small-btn" data-action="tour" title="How StyleCut works">? Tutorial</button>
   </header>
-  <nav id="nav"></nav>
+  <nav id="nav" class="hidden"></nav>
   <main id="view"></main>
+  <div id="bottom"><a id="adv-toggle" data-action="toggle-advanced">Advanced tools ›</a></div>
+  <div id="tour" class="hidden"></div>
   <footer id="toast" class="hidden"></footer>
   <script src="main.js"></script>
 </body>
