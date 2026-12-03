@@ -98,8 +98,11 @@ confirm a result, tap the performer, pick an option, watch an edit. Masks the Br
 tap_subject question with the Program Monitor frame (or a confirm with the mask picture); a tapped point re-makes the
 mask at that point and tracks it. Remote app: "Questions from Premiere" list with badge, item screen (picture/video,
 tap marker, note, buttons), local notifications, `stylecut://pair` link.
-Next: watch_edit (a preview export from Premiere sent as video) → "Approve export" exports to a Mac folder; real push
-notifications (APNs, needs the user's key); then the minimal-button panel (step 4).
+Done 2026-12-03 (night): song track in takes (PROTOCOL §5); watch and approve → export to `<production>/Exports`
+(PROTOCOL §4); guided angle-first shoot (setup N of M, progress, "move the camera" step).
+Next: live checks of the export API and of 2-track takes in the generator (see VALIDATION_RESULTS, 2026-12-03);
+real-iPhone pass; push notifications (APNs key from the user); then docs/REQUIREMENTS_2026-12.md in its order —
+replication modes (Strict / Adaptive / variations) and the Creative Decision Record first.
 
 ## Phase 16 — UI assist: reproduce what the API cannot (Object Mask, speed)
 

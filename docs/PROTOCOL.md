@@ -127,3 +127,19 @@ phone fetches media it lacks and shows a local notification for new items. The p
 (when idle) and acts: a tapped point re-runs the Object Mask with `clickNorm` (the point in the calibrated monitor
 view) and asks a new `confirm` with the mask picture; approve / reject / skip are recorded as the item's outcome.
 Reference sequences are never touched by an answer.
+
+**Watch and approve** (`watch_edit`, panel `src/approval.js`): the panel exports a small H.264 preview of a generated
+sequence with Premiere's own encoder (`EncoderManager.exportSequence`, "immediately", preset
+`IngestPresets/Proxy/02_H.264 MP4.epr` of Premiere 27.0) to `media/preview-<itemId>.mp4`, then writes the item
+(`video` = that file, `context.for = "watch_edit"`). The phone plays it. `approve` → the panel exports the sequence
+with `IngestPresets/Transcode/Match Source - H.264 High Bitrate.epr` to `<production>/Exports/<sequence name>.mp4`
+(never overwrites: " (2)"…; never a reference sequence); `changes` (note required) → the note is appended to
+`review/feedback.jsonl` and nothing in Premiere changes.
+
+## 5. Take audio tracks
+
+StyleCut Remote takes (`.mov`) carry two audio tracks: **0 = "iPhone mic"** (the built-in microphone; the AirPods
+mic is never used) and **1 = "Song"** — the app's own playback (song or calibration clicks) copied digitally from
+its audio engine, placed at the reported output latency (`sync.songTrackShiftSec`). The Mac's `sync_take`
+correlates track 1 with the song file and applies that offset minus the calibration part (`appliedSource:
+"song_track"`); the mic correlation and the device clocks stay as checks.

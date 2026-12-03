@@ -826,3 +826,20 @@ runs; the panel's session starts/pauses/resumes/stops it.
 - Not yet run live: tap-the-performer through Premiere on NS05 V1 (the dark nested clip), and a real iPhone.
 - Bridge window clicks from the computer-use tools did not register (both modes); the debug pair button also has a
   file trigger (`.backend/dev/pair-simulator`, DEBUG builds only).
+
+### Phone app night (2026-12-03, 00:00–01:00) — what ran where
+
+| Piece | Unit / fake Premiere | Simulator | Live Premiere | Real iPhone |
+|---|---|---|---|---|
+| Song track in takes (phone writes its own playback as track 2) | backend: sync from the song track with a silent mic, calibration applied (−3.25 s ± 30 ms) | builds; no camera in the simulator, so no take recorded | — | **not yet** (needs a take with AirPods) |
+| Watch and approve (preview → phone → export) | panel test: reference refused, preview made, "changes" note kept, approve → `Exports/…mp4`, second approval → " (2)" | preview MP4 played on the phone; "Needs changes" with a note → `answers/simtest2.json` | **not yet** — the UXP console had lost its connection (see below) | — |
+| Guided angle-first shoot | StyleCutKit: 8 songs × 4 angles walk, never switches setup by itself; skipped cell offered last | Record tab showed "Setup 2 of 2 · Side Close-up · 1/3 songs on this setup · 4/6 overall" (test production written into the simulator) | — | not yet |
+
+**Open live checks (for the next session with Premiere):**
+1. `EncoderManager.exportSequence` in Premiere 27.0: run `__dev('export_probe').api()` then
+   `__dev('export_probe').run("<generated sequence>", "preview")` in the UXP console (project copy only). The export
+   code assumes `getManager()` / `exportSequence(seq, ExportType.IMMEDIATELY, out, preset, true)`.
+2. A Remote take with two audio tracks placed by the generator: check that only the mic track (or no take audio)
+   lands in the generated sequence — the song track must not double the music.
+3. UXP Developer Tools: the console window showed "(no item selected)" and ignored input at 00:13; its main window was
+   minimised and could not be restored from the background. Reopen UDT and press Debug on StyleCut before live runs.
