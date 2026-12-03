@@ -51,6 +51,8 @@ def probe(path: str | Path) -> dict:
         elif s.get("codec_type") == "audio" and result["audio"] is None:
             result["audio"] = {"sampleRate": int(s.get("sample_rate", 0)), "channelCount": int(s.get("channels", 0)),
                                "codec": s.get("codec_name", "")}
+    # StyleCut Remote takes: stream 0 = iPhone mic, stream 1 = "Song" (the app's own playback, copied digitally)
+    result["audioStreams"] = sum(1 for s in info.get("streams", []) if s.get("codec_type") == "audio")
     return result
 
 
@@ -71,9 +73,10 @@ def _rotation(stream: dict) -> int:
     return int(tag) % 360 if tag else 0
 
 
-def decode_audio(path: str | Path, sr: int = 22050, mono: bool = True, max_seconds: float | None = None) -> np.ndarray:
-    """Decode any audio/video file's first audio stream to float32 PCM via FFmpeg."""
-    cmd = [_bin("ffmpeg"), "-v", "error", "-nostdin", "-i", str(path), "-map", "0:a:0", "-vn"]
+def decode_audio(path: str | Path, sr: int = 22050, mono: bool = True, max_seconds: float | None = None,
+                 stream: int = 0) -> np.ndarray:
+    """Decode an audio/video file's audio stream `stream` (0 = first) to float32 PCM via FFmpeg."""
+    cmd = [_bin("ffmpeg"), "-v", "error", "-nostdin", "-i", str(path), "-map", f"0:a:{int(stream)}", "-vn"]
     if max_seconds:
         cmd += ["-t", str(max_seconds)]
     cmd += ["-ac", "1" if mono else "2", "-ar", str(sr), "-f", "f32le", "-"]
@@ -86,6 +89,13 @@ def decode_audio(path: str | Path, sr: int = 22050, mono: bool = True, max_secon
     if data.size == 0:
         raise MediaError(f"{path} has no decodable audio")
     return data.copy()
+
+
+def audio_stream_count(path: str | Path) -> int:
+    try:
+        return int(probe(path).get("audioStreams") or 0)
+    except (MediaError, ValueError):
+        return 0
 
 
 def black_frame_check(path: str | Path, seconds: float = 10.0) -> dict:

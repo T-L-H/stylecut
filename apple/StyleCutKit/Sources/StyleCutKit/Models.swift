@@ -88,6 +88,11 @@ public struct SyncMetadata: Codable, Hashable, Sendable {
     public var recordingStartHostTime: Double?
     public var recordingStopHostTime: Double?
     public var playbackStopHostTime: Double?
+    /// The take's second audio track ("Song"): the app's own playback, copied digitally and placed `songTrackShiftSec`
+    /// (the reported output latency) after it left the engine. nil = no song track.
+    public var songTrackShiftSec: Double?
+    public var songTrackFirstHostTime: Double?
+    public var songTrackBuffers: Int?
     public var audioRoute: AudioRouteInfo?
     public var frameRate: Double?
     public var interruptions: [SyncInterruption]?

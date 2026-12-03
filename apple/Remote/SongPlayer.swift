@@ -9,9 +9,24 @@ final class SongPlayer {
     private var file: AVAudioFile?
     private(set) var scheduledHostTime: Double?
     private(set) var startPositionSec: Double = 0
+    /// What the app sends to the output (the song or calibration clicks), with the host time each buffer leaves the
+    /// engine. Captured digitally — never through a microphone. Set before `play`; called on the render thread.
+    var onOutput: ((AVAudioPCMBuffer, UInt64) -> Void)?
+    private var tapped = false
 
     init() {
         engine.attach(node)
+    }
+
+    /// Taps the main mixer once the engine is configured, so every played buffer reaches `onOutput`.
+    private func ensureTap() {
+        guard !tapped else { return }
+        let mixer = engine.mainMixerNode
+        mixer.installTap(onBus: 0, bufferSize: 4096, format: mixer.outputFormat(forBus: 0)) { [weak self] buf, when in
+            guard let self, let cb = self.onOutput, when.isHostTimeValid else { return }
+            cb(buf, when.hostTime)
+        }
+        tapped = true
     }
 
     func load(_ url: URL) throws {
@@ -22,6 +37,9 @@ final class SongPlayer {
         engine.prepare()
     }
 
+    /// The format the engine sends to the output (what the song track is written in).
+    var outputFormat: AVAudioFormat { engine.mainMixerNode.outputFormat(forBus: 0) }
+
     var durationSec: Double {
         guard let f = file else { return 0 }
         return Double(f.length) / f.processingFormat.sampleRate
@@ -31,6 +49,7 @@ final class SongPlayer {
     @discardableResult
     func play(fromSec: Double = 0, leadTime: Double = 0.4) throws -> Double {
         guard let f = file else { throw NSError(domain: "StyleCut", code: 1, userInfo: [NSLocalizedDescriptionKey: "No song loaded"]) }
+        ensureTap()
         if !engine.isRunning { try engine.start() }
         node.stop()
         let sr = f.processingFormat.sampleRate
@@ -68,6 +87,7 @@ final class SongPlayer {
         engine.disconnectNodeOutput(node)
         engine.connect(node, to: engine.mainMixerNode, format: format)
         engine.prepare()
+        ensureTap()
         if !engine.isRunning { try engine.start() }
         node.stop()
         node.scheduleBuffer(buf, at: nil)

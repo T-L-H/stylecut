@@ -170,9 +170,13 @@
         "calibrationLatencySec": { "type": ["number", "null"], "description": "Optional measured extra Bluetooth delay from the calibration routine." },
         "metadataOffsetSec": { "type": ["number", "null"], "description": "Derived: song position at video time 0 according to clocks only." },
         "measured": { "anyOf": [{ "$ref": "#/$defs/SyncEstimate" }, { "type": "null" }] },
+        "songTrack": { "anyOf": [{ "$ref": "#/$defs/SyncEstimate" }, { "type": "null" }], "description": "Correlation of the take's second audio track (the Remote's own playback, copied digitally) with the song." },
+        "songTrackShiftSec": { "type": ["number", "null"], "description": "Seconds the Remote placed its song track after the buffers left the engine (reported output latency)." },
+        "songTrackFirstHostTime": { "type": ["number", "null"] },
+        "songTrackBuffers": { "type": ["integer", "null"] },
         "manualOffsetSec": { "type": ["number", "null"], "description": "User override; when present it wins and is labelled manual." },
         "appliedOffsetSec": { "type": ["number", "null"] },
-        "appliedSource": { "enum": ["none", "metadata", "signal_analysis", "manual"] }
+        "appliedSource": { "enum": ["none", "metadata", "signal_analysis", "song_track", "manual"] }
       }
     },
     "SyncEstimate": {

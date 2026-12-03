@@ -128,3 +128,31 @@ def test_file_queue(running):
                 return
         time.sleep(0.1)
     pytest.fail("file queue did not complete")
+
+
+def test_sync_prefers_the_takes_song_track(production_dir):
+    """A Remote take with a second audio track (the app's own playback) syncs from that track, even when the mic
+    hears no music at all (AirPods); the calibration part of the headphone delay is still applied."""
+    from stylecut import workflows
+    root, prod_dir, song_id, take_id = production_dir
+    prod = Production.load(prod_dir)
+    song_path = prod_dir / prod.asset(prod.song(song_id)["audioAssetId"])["relativePath"]
+    song, _ = sf.read(song_path)
+    rng = np.random.default_rng(3)
+    mic = (rng.standard_normal(len(song) + 3 * SR) * 0.01).astype(np.float32)     # room tone only
+    track = np.concatenate([np.zeros(int(3.2 * SR)), song]).astype(np.float32)     # song heard 3.2 s in
+    mic_wav, track_wav = prod_dir / "mic.wav", prod_dir / "track.wav"
+    sf.write(mic_wav, mic, SR)
+    sf.write(track_wav, track, SR)
+    take_path = prod_dir / prod.asset(prod.take(take_id)["assetId"])["relativePath"]
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x568:rate=30",
+                    "-i", str(mic_wav), "-i", str(track_wav), "-map", "0:v", "-map", "1:a", "-map", "2:a", "-shortest",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", str(take_path)], check=True)
+    t = prod.take(take_id)
+    t["sync"]["calibrationLatencySec"] = 0.05
+    prod.save(prod_dir)
+    r = workflows.sync_take({"productionDir": str(prod_dir), "takeId": take_id})
+    d = r["decision"]
+    assert d["appliedSource"] == "song_track", r
+    assert abs(d["appliedOffsetSec"] - (-3.25)) < 0.03, d
+    assert Production.load(prod_dir).take(take_id)["sync"]["songTrack"]["confidence"] in ("high", "medium")

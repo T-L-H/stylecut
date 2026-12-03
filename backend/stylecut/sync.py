@@ -10,6 +10,10 @@ Two independent estimates are combined, never silently:
      digital song and the take's microphone audio. With AirPods the mic usually
      hears the performer, not the music, so this may be weak; confidence says so.
 
+  3. song_track_offset(): StyleCut Remote takes carry a second audio track with the app's own playback (copied
+     digitally, placed at the reported output latency). Correlating it with the song is near-exact; the only
+     correction left is the measured (calibration) part of the headphone delay.
+
 decide() picks what to apply and flags anything that needs human review.
 """
 from __future__ import annotations
@@ -206,9 +210,28 @@ def metadata_offset(sync: dict) -> float | None:
     return float(sync.get("playbackStartSongPositionSec") or 0.0) + (rec - (sched + latency))
 
 
-def decide(sync: dict, estimate: dict | None, *, agree_tolerance: float = 0.06) -> dict:
-    """Choose the applied offset. Manual always wins; disagreement is flagged, not hidden."""
+def song_track_offset(estimate: dict, sync: dict) -> float:
+    """Offset from the take's song track: the track already includes the reported output latency, so only the
+    calibration part is still missing (heard later → song position at video time 0 is smaller)."""
+    return float(estimate["offsetSec"]) - float(sync.get("calibrationLatencySec") or 0.0)
+
+
+def decide(sync: dict, estimate: dict | None, *, agree_tolerance: float = 0.06, song_track: dict | None = None) -> dict:
+    """Choose the applied offset. Manual always wins; disagreement is flagged, not hidden.
+    `song_track`: estimate from the take's own song track (preferred when it correlates)."""
     meta = metadata_offset(sync)
+    if sync.get("manualOffsetSec") is None and song_track is not None and song_track["confidence"] in ("high", "medium"):
+        off = song_track_offset(song_track, sync)
+        interrupted = any(i.get("kind") in ("interruption_began", "route_change", "media_services_reset")
+                          for i in sync.get("interruptions") or [])
+        reasons = ["matched the take's own song track"]
+        if meta is not None:
+            reasons.append(f"device clocks differ by {abs(off - meta) * 1000:.0f} ms")
+        if interrupted:
+            reasons.append("recording had an interruption or route change")
+        return {"appliedOffsetSec": round(off, 4), "appliedSource": "song_track",
+                "confidence": "high" if not interrupted else "medium", "needsReview": interrupted,
+                "metadataOffsetSec": meta, "reasons": reasons}
     route = sync.get("audioRoute") or {}
     bluetooth_uncalibrated = bool(route.get("isBluetooth")) and sync.get("calibrationLatencySec") is None
     interrupted = any(i.get("kind") in ("interruption_began", "route_change", "media_services_reset")

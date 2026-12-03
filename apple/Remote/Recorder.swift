@@ -12,6 +12,13 @@ final class Recorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AV
     private var writer: AVAssetWriter?
     private var vIn: AVAssetWriterInput?
     private var aIn: AVAssetWriterInput?
+    /// Second audio track: the song exactly as the app played it (digital copy of its own output, not the mic).
+    private var songIn: AVAssetWriterInput?
+    private var songFormat: CMAudioFormatDescription?
+    /// Seconds added to each song buffer's host time so the track sits where the performer heard it (output latency).
+    private var songShiftSec: Double = 0
+    private(set) var songFirstHostTime: Double?
+    private(set) var songBuffersWritten = 0
     private var startPTS: CMTime?
     private var recording = false
     private var stopping = false
@@ -68,7 +75,8 @@ final class Recorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AV
         }
     }
 
-    func start(to url: URL) throws {
+    /// `songFormat`: the format the app plays in (adds the "Song" track); nil = performance only.
+    func start(to url: URL, songFormat fmt: AVAudioFormat? = nil, songShiftSec shift: Double = 0) throws {
         try? FileManager.default.removeItem(at: url)
         let w = try AVAssetWriter(outputURL: url, fileType: .mov)
         let vs = videoOut.recommendedVideoSettingsForAssetWriter(writingTo: .mov)
@@ -76,12 +84,76 @@ final class Recorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AV
         v.expectsMediaDataInRealTime = true
         let a = AVAssetWriterInput(mediaType: .audio, outputSettings: audioOut.recommendedAudioSettingsForAssetWriter(writingTo: .mov))
         a.expectsMediaDataInRealTime = true
+        a.metadata = [Self.trackName("iPhone mic")]
         guard w.canAdd(v), w.canAdd(a) else { throw RecorderError.cannotWrite("inputs rejected") }
         w.add(v); w.add(a)
+        var s: AVAssetWriterInput?
+        if let fmt {
+            let ch = min(2, Int(fmt.channelCount))
+            let si = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: fmt.sampleRate,
+                AVNumberOfChannelsKey: ch, AVEncoderBitRateKey: ch == 1 ? 128_000 : 256_000])
+            si.expectsMediaDataInRealTime = true
+            si.metadata = [Self.trackName("Song")]
+            if w.canAdd(si) { w.add(si); s = si }
+        }
         queue.sync {
-            writer = w; vIn = v; aIn = a; startPTS = nil; firstFrameHostTime = nil; outputURL = url
+            writer = w; vIn = v; aIn = a; songIn = s; startPTS = nil; firstFrameHostTime = nil; outputURL = url
+            songFormat = nil; songShiftSec = shift; songFirstHostTime = nil; songBuffersWritten = 0
             stopping = false; recording = true
         }
+    }
+
+    private static func trackName(_ name: String) -> AVMetadataItem {
+        let m = AVMutableMetadataItem()
+        m.identifier = .quickTimeUserDataTrackName
+        m.value = name as NSString
+        return m
+    }
+
+    /// Called from the song player's output tap (render thread): copies the buffer and appends it on the capture queue,
+    /// timed on the capture clock so it lines up with the video.
+    func appendSong(_ buf: AVAudioPCMBuffer, hostTime: UInt64) {
+        guard let sb = makeSampleBuffer(buf, hostTime: hostTime) else { return }
+        let hostSec = AVAudioTime.seconds(forHostTime: hostTime) + songShiftSec
+        queue.async {
+            guard self.recording, let si = self.songIn, let s = self.startPTS, self.writer?.status == .writing else { return }
+            guard CMSampleBufferGetPresentationTimeStamp(sb) >= s else { return }
+            if si.isReadyForMoreMediaData, si.append(sb) {
+                if self.songFirstHostTime == nil { self.songFirstHostTime = hostSec }
+                self.songBuffersWritten += 1
+            }
+        }
+    }
+
+    private func makeSampleBuffer(_ buf: AVAudioPCMBuffer, hostTime: UInt64) -> CMSampleBuffer? {
+        let fmt = buf.format
+        let n = CMItemCount(buf.frameLength)
+        guard n > 0 else { return nil }
+        if songFormat == nil {
+            var d: CMAudioFormatDescription?
+            CMAudioFormatDescriptionCreate(allocator: kCFAllocatorDefault, asbd: fmt.streamDescription, layoutSize: 0, layout: nil,
+                                           magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &d)
+            songFormat = d
+        }
+        guard let desc = songFormat else { return nil }
+        // host time → capture clock (the clock the video and mic timestamps use)
+        let shiftTicks = Int64(AVAudioTime.hostTime(forSeconds: abs(songShiftSec))) * (songShiftSec < 0 ? -1 : 1)
+        var pts = CMClockMakeHostTimeFromSystemUnits(UInt64(max(0, Int64(hostTime) + shiftTicks)))
+        if let clock = session.synchronizationClock {
+            pts = CMSyncConvertTime(pts, from: CMClockGetHostTimeClock(), to: clock)
+        }
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: CMTimeScale(fmt.sampleRate)),
+                                        presentationTimeStamp: pts, decodeTimeStamp: .invalid)
+        var sb: CMSampleBuffer?
+        guard CMSampleBufferCreate(allocator: kCFAllocatorDefault, dataBuffer: nil, dataReady: false, makeDataReadyCallback: nil,
+                                   refcon: nil, formatDescription: desc, sampleCount: n, sampleTimingEntryCount: 1,
+                                   sampleTimingArray: &timing, sampleSizeEntryCount: 0, sampleSizeArray: nil,
+                                   sampleBufferOut: &sb) == noErr, let out = sb else { return nil }
+        guard CMSampleBufferSetDataBufferFromAudioBufferList(out, blockBufferAllocator: kCFAllocatorDefault,
+                                                             blockBufferMemoryAllocator: kCFAllocatorDefault, flags: 0,
+                                                             bufferList: buf.audioBufferList) == noErr else { return nil }
+        return out
     }
 
     func stop(_ done: @escaping (Result<URL, Error>) -> Void) {
@@ -90,7 +162,7 @@ final class Recorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AV
             self.recording = false
             self.stopping = true
             guard w.status == .writing else { return done(.failure(RecorderError.cannotWrite(w.error?.localizedDescription ?? "no frames"))) }
-            self.vIn?.markAsFinished(); self.aIn?.markAsFinished()
+            self.vIn?.markAsFinished(); self.aIn?.markAsFinished(); self.songIn?.markAsFinished()
             w.finishWriting { done(w.status == .completed ? .success(self.outputURL!) : .failure(w.error ?? RecorderError.cannotWrite("finish failed"))) }
         }
     }

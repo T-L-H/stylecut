@@ -10,7 +10,7 @@ public enum ManifestMerge {
         "takes": [],
     ]
     /// Sub-fields of take.sync owned by the Mac (backend analysis + user corrections in Premiere).
-    public static let macOwnedSync: Set<String> = ["measured", "metadataOffsetSec", "appliedOffsetSec", "appliedSource", "decision", "decidedAt", "manualOffsetSec"]
+    public static let macOwnedSync: Set<String> = ["measured", "songTrack", "metadataOffsetSec", "appliedOffsetSec", "appliedSource", "decision", "decidedAt", "manualOffsetSec"]
 
     static let idKey = ["songs": "songId", "angles": "angleId", "takes": "takeId", "assets": "assetId", "recordingSessions": "recordingSessionId"]
 

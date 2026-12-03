@@ -36,14 +36,21 @@ final class RecordingController: ObservableObject {
             _ = audio.drainEvents()
             if let songURL, !calibration { try player.load(songURL) }
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("take-\(UUID().uuidString).mov")
-            try recorder.start(to: url)
+            // Second audio track = what the app plays (song or clicks), copied digitally, never via a microphone;
+            // shifted by the reported output latency so it sits where the performer heard it.
+            let route = audio.routeInfo()
+            let shift = route.outputLatencySec ?? 0
+            let rec = recorder
+            player.onOutput = { buf, host in rec.appendSong(buf, hostTime: host) }
+            try recorder.start(to: url, songFormat: player.outputFormat, songShiftSec: shift)
             // Give the writer ~0.4 s to receive its first frame, then start the music on a scheduled host time.
             let scheduled = try (calibration ? player.playClicks(leadTime: 0.6) : player.play(fromSec: fromSec, leadTime: 0.6))
             sync = SyncMetadata()
             sync.wallClockAtRecordingStart = ISO8601.now()
             sync.playbackScheduledHostTime = scheduled
             sync.playbackStartSongPositionSec = player.startPositionSec
-            sync.audioRoute = audio.routeInfo()
+            sync.audioRoute = route
+            sync.songTrackShiftSec = shift
             // calibrationLatencySec is filled on the Mac from a clap calibration of the same route
             phase = .recording(started: Date())
             timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -61,7 +68,11 @@ final class RecordingController: ObservableObject {
         phase = .saving
         sync.playbackStopHostTime = player.stop()
         let result: Result<URL, Error> = await withCheckedContinuation { c in recorder.stop { c.resume(returning: $0) } }
+        player.onOutput = nil
         sync.recordingStartHostTime = recorder.firstFrameHostTime
+        sync.songTrackFirstHostTime = recorder.songFirstHostTime
+        sync.songTrackBuffers = recorder.songBuffersWritten
+        if recorder.songBuffersWritten == 0 { sync.songTrackShiftSec = nil }
         sync.recordingStopHostTime = HostClock.now()
         sync.frameRate = recorder.frameRate
         sync.interruptions = audio.drainEvents()

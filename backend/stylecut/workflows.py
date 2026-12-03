@@ -210,6 +210,7 @@ def sync_take(params, progress=None, cancel=None):
     song_asset = prod.asset_or_none(song.get("audioAssetId"))
     take_asset = prod.asset_or_none(take.get("assetId"))
     estimate = None
+    song_track = None
     errors = []
     if song_asset and song_asset.get("relativePath") and take_asset and take_asset.get("relativePath"):
         try:
@@ -224,12 +225,18 @@ def sync_take(params, progress=None, cancel=None):
             prior = sync.metadata_offset(s)
             estimate = sync.estimate_offset(y_song, y_mic, sync.SR, prior_offset=prior,
                                             search_radius=1.5 if prior is not None else None)
+            take_path = prod_dir / take_asset["relativePath"]
+            if media.audio_stream_count(take_path) >= 2:
+                y_track = media.decode_audio(take_path, sr=sync.SR, stream=1)
+                _check(cancel)
+                song_track = sync.estimate_offset(y_song, y_track, sync.SR)
         except media.MediaError as e:
             errors.append(str(e))
     else:
         errors.append("song audio or take video not transferred yet")
-    decision = sync.decide(s, estimate)
+    decision = sync.decide(s, estimate, song_track=song_track)
     s["measured"] = estimate
+    s["songTrack"] = song_track
     s["metadataOffsetSec"] = decision.get("metadataOffsetSec")
     s["appliedOffsetSec"] = decision["appliedOffsetSec"]
     s["appliedSource"] = decision["appliedSource"]
