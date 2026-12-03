@@ -90,3 +90,50 @@ def resolve_modes(mode: str | None, per_decision: dict | None) -> dict:
     mode = mode if mode in MODES else "adaptive"
     per = {k: v for k, v in (per_decision or {}).items() if k in DECISION_KINDS and v in MODES}
     return {"mode": mode, "cut": per.get("cut", mode)}
+
+
+KIND_LABEL = {"cut": "Cut", "shot": "Camera setup", "look": "Effects and speed", "text": "Text", "mask": "Mask",
+              "transition": "Transition"}
+
+
+def preview_entries(record: dict, master_video: str | None, media_dir, *, target: dict | None = None,
+                    before: float = 1.5, after: float = 2.5, limit: int = 60, cutter=None) -> list[dict]:
+    """Phone review entries for the decisions still open (then the rest), each with a short clip of the master at that
+    moment and, when a generated song is given ({"video", "songName", "placements": {slotId: startSec}}), the same
+    moment in that song. One clip per moment is shared by the decisions there. Returns ReviewEntry dicts."""
+    from pathlib import Path
+    from . import media
+    cutter = cutter or media.clip
+    media_dir = Path(media_dir)
+    order = sorted(record["decisions"], key=lambda d: (d.get("approved") is not None,
+                                                       (d.get("evidence") or [{}])[0].get("atSec") or 0))
+    made: dict[str, str | None] = {}
+    entries = []
+
+    def cut(video, key, at):
+        if not video or at is None:
+            return None
+        if key not in made:
+            name = f"dec-{key}.mp4"
+            try:
+                cutter(video, media_dir / name, max(0.0, at - before), before + after)
+                made[key] = name
+            except Exception:   # a clip we could not cut leaves the decision without a preview, never blocks it
+                made[key] = None
+        return made[key]
+
+    for d in order[:limit]:
+        at = (d.get("evidence") or [{}])[0].get("atSec")
+        m_key = f"m{round(at * 10) if at is not None else 'x'}"
+        e = {"id": d["decisionId"], "kind": KIND_LABEL.get(d["kind"], d["kind"]), "title": d["observed"],
+             "context": " · ".join(x for x in [
+                 (d.get("context") or {}).get("section"),
+                 f"beat {d['context']['beatInSection']:.1f}" if (d.get("context") or {}).get("beatInSection") is not None else None,
+                 "on the beat" if (d.get("context") or {}).get("onBeat") else None] if x) or None,
+             "video": cut(master_video, m_key, at), "approved": d.get("approved")}
+        if target and d.get("slotId") in (target.get("placements") or {}):
+            t_at = target["placements"][d["slotId"]]
+            e["targetVideo"] = cut(target.get("video"), f"t{round(t_at * 10)}", t_at)
+            e["targetLabel"] = target.get("songName")
+        entries.append(e)
+    return entries

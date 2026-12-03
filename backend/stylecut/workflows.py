@@ -527,6 +527,23 @@ def interpret_master(params, progress=None, cancel=None):
     return {"path": str(meta / "Interpretation.json"), "aiUsed": out["aiUsed"], "status": out["status"]}
 
 
+def decision_previews(params, progress=None, cancel=None):
+    """params: productionDir, mediaDir, masterVideo (an export of the master), target? {video, songName, planPath}.
+    Cuts a short clip per decision moment for the phone review; returns {"entries": [...]}."""
+    from . import decisions
+    prod_dir = Path(params["productionDir"])
+    rec = read_json(prod_dir / "Metadata" / "DecisionRecord.json")
+    target = None
+    t = params.get("target")
+    if t and t.get("video") and t.get("planPath"):
+        pl = read_json(t["planPath"])
+        target = {"video": t["video"], "songName": t.get("songName"),
+                  "placements": {p["slotId"]: p["startSec"] for p in pl.get("placements", []) if p["trackKind"] == "video"}}
+    entries = decisions.preview_entries(rec, params.get("masterVideo"), params["mediaDir"], target=target,
+                                        limit=int(params.get("limit") or 60))
+    return {"entries": entries, "total": len(rec["decisions"])}
+
+
 def approve_decision(params, progress=None, cancel=None):
     """params: productionDir, decisionId, approved (true | false | null). Only the user calls this."""
     path = Path(params["productionDir"]) / "Metadata" / "DecisionRecord.json"
@@ -598,6 +615,7 @@ REGISTRY = {
     "update_technique": update_technique,
     "plan_generation": plan_generation,
     "approve_decision": approve_decision,
+    "decision_previews": decision_previews,
     "ai_status": ai_status,
     "interpret_master": interpret_master,
     "record_generation": record_generation,

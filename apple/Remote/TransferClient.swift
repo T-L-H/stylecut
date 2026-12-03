@@ -203,6 +203,16 @@ final class TransferClient: ObservableObject {
 
     func media(_ item: ReviewItem, _ name: String?) -> URL? { name.flatMap { reviewMedia["\(item.itemId)/\($0)"] } }
 
+    private var requestedMedia: Set<String> = []
+    /// Asks the Mac for one of an item's media files (decision clips are fetched when the user opens them).
+    func requestMedia(_ item: ReviewItem, _ name: String?) {
+        guard let name, reviewMedia["\(item.itemId)/\(name)"] == nil, connected else { return }
+        let key = "\(item.itemId)/\(name)"
+        if requestedMedia.contains(key) { return }
+        requestedMedia.insert(key)
+        connection?.sendJSON(.reviewMediaRequest, ReviewMediaRequest(itemId: item.itemId, name: name))
+    }
+
     /// Sends the answer and waits for the Bridge to record it.
     func answer(_ a: ReviewAnswer) async -> ReviewAnswerAck {
         guard let conn = connection, connected else { return ReviewAnswerAck(itemId: a.itemId, ok: false, reason: "not connected to the Mac") }

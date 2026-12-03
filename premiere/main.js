@@ -344,7 +344,8 @@ views.decisions = () => {
         ${n((d) => d.approved == null)} to review</div>
       <div class="muted small" style="margin-top:4px">These are facts read from your edit, not guesses. Approve the ones that are your
         style; only approved decisions are ever used as your preferences.</div>
-      <div class="actions"><button class="primary" data-action="dec-approve-all">Approve all ${n((d) => d.approved == null)} open</button></div></div>
+      <div class="actions"><button class="primary" data-action="dec-to-phone">Review on my phone</button>
+        <button class="ghost" data-action="dec-approve-all">Approve all ${n((d) => d.approved == null)} open</button></div></div>
     ${aiCard()}
     <select id="dec-filter" class="wide" style="margin:0 0 8px">${[["all", "Everything"], ["open", "To review"],
       ...Object.entries(KIND_LABEL).filter(([k]) => rec.counts[k]).map(([k, l]) => [k, `${l} (${rec.counts[k]})`])]
@@ -625,6 +626,18 @@ const actions = {
     const want = el.dataset.v === "yes";
     return setDecisions([el.dataset.id], d && d.approved === want ? null : want);   // tap again to clear
   },
+  "dec-to-phone": () => task("Send to phone", async (prog) => {
+    const { askDecisionReview } = require("./src/decisionReview");
+    const made = S.plans.find((p) => p.result && p.plan);
+    prog(0.1, "Exporting a small preview of your master (read only)");
+    await askDecisionReview(S.settings.root || deriveRoot(S.dir), {
+      productionDir: S.dir, record: S.decisionRecord, referenceSequenceId: S.reference.sequenceId,
+      target: made ? { sequenceId: made.result.sequenceId, songName: songName(made.songId),
+                       planPath: meta("Plans", `${made.plan.planId}.json`) } : null,
+      runJob: async (name, params) => (await backend()).run(name, params),
+    });
+    toast("Sent to your phone: open Questions in StyleCut Remote.");
+  }),
   "ai-read": () => task("AI reading", async () => {
     const r = await (await backend()).run("interpret_master", { productionDir: S.dir });
     S.interpretation = await storage.readJson(r.path);
@@ -915,7 +928,11 @@ function watchPhoneAnswers() {
     try { pending = await require("./src/review").answered(root); } catch (e) { return; }
     if (!pending.length) return;
     task("Phone answers", async () => {
-      const lines = await handleAnswers(root);
+      const lines = await handleAnswers(root, { runJob: async (name, params) => (await backend()).run(name, params) });
+      if (lines.some((l) => l.startsWith("What I learned")) && S.dir) {
+        const dp = meta("DecisionRecord.json");
+        if (await storage.exists(dp)) S.decisionRecord = await storage.readJson(dp);
+      }
       for (const line of lines) {
         const p = S.plans.find((x) => x.result && line.startsWith(`${x.result.sequenceName}`));
         if (!p) continue;

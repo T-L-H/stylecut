@@ -10,6 +10,7 @@ public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
         case tapSubject = "tap_subject"   // tap the performer on the frame (masks the Bridge could not place)
         case choose             // pick one of `options`
         case watchEdit = "watch_edit"     // watch a finished edit — approve export / ask for changes (+ note)
+        case reviewDecisions = "review_decisions"   // "what I learned": my style / not my style per decision, with clips
     }
     public var id: String { itemId }
     public var itemId: String
@@ -27,13 +28,20 @@ public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
     public var state: String?
     /// Opaque context for the panel (slot, sequence, clip, frame time); the phone ignores it.
     public var context: JSONValue?
+    /// review_decisions: one entry per decision from the master edit.
+    public var entries: [ReviewEntry]?
 
     public init(itemId: String, kind: Kind, title: String, detail: String? = nil, createdAt: String,
                 sequenceName: String? = nil, productionName: String? = nil, image: String? = nil, video: String? = nil,
-                options: [String]? = nil, state: String? = "open", context: JSONValue? = nil) {
+                options: [String]? = nil, state: String? = "open", context: JSONValue? = nil, entries: [ReviewEntry]? = nil) {
         self.itemId = itemId; self.kind = kind; self.title = title; self.detail = detail; self.createdAt = createdAt
         self.sequenceName = sequenceName; self.productionName = productionName; self.image = image; self.video = video
-        self.options = options; self.state = state; self.context = context
+        self.options = options; self.state = state; self.context = context; self.entries = entries
+    }
+
+    /// Every media file name this item may ask the Mac for.
+    public var mediaNames: [String] {
+        [image, video].compactMap { $0 } + (entries ?? []).flatMap { [$0.video, $0.targetVideo].compactMap { $0 } }
     }
 
     /// The answers this kind accepts.
@@ -43,7 +51,26 @@ public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
         case .tapSubject: return ["point", "skip"]
         case .choose: return (options ?? []).map { "option:" + $0 } + ["skip"]
         case .watchEdit: return ["approve", "changes"]
+        case .reviewDecisions: return ["save", "skip"]
         }
+    }
+}
+
+/// One decision StyleCut observed in the master edit, with a clip of that moment (and the same moment in a generated
+/// song when there is one), so the user can see what it would carry over before saying yes.
+public struct ReviewEntry: Codable, Equatable, Sendable, Identifiable {
+    public var id: String                   // decisionId
+    public var kind: String                 // "Cut", "Camera setup", "Effects and speed"…
+    public var title: String                // what was observed
+    public var context: String?             // "chorus · beat 0.0 · on the beat"
+    public var video: String?               // clip of the master (review/media/)
+    public var targetVideo: String?         // same moment in a generated song
+    public var targetLabel: String?         // that song's name
+    public var approved: Bool?              // current answer on the Mac
+    public init(id: String, kind: String, title: String, context: String? = nil, video: String? = nil,
+                targetVideo: String? = nil, targetLabel: String? = nil, approved: Bool? = nil) {
+        self.id = id; self.kind = kind; self.title = title; self.context = context; self.video = video
+        self.targetVideo = targetVideo; self.targetLabel = targetLabel; self.approved = approved
     }
 }
 
@@ -54,8 +81,12 @@ public struct ReviewAnswer: Codable, Equatable, Sendable {
     public var note: String?
     public var answeredAt: String
     public var deviceId: String?
-    public init(itemId: String, choice: String, point: UIPoint? = nil, note: String? = nil, answeredAt: String, deviceId: String? = nil) {
-        self.itemId = itemId; self.choice = choice; self.point = point; self.note = note; self.answeredAt = answeredAt; self.deviceId = deviceId
+    /// review_decisions: decisionId → true (my style) / false (not my style). Decisions left out keep their answer.
+    public var verdicts: [String: Bool]?
+    public init(itemId: String, choice: String, point: UIPoint? = nil, note: String? = nil, answeredAt: String,
+                deviceId: String? = nil, verdicts: [String: Bool]? = nil) {
+        self.itemId = itemId; self.choice = choice; self.point = point; self.note = note; self.answeredAt = answeredAt
+        self.deviceId = deviceId; self.verdicts = verdicts
     }
 
     /// Why this answer cannot be accepted for `item`, or nil.
@@ -67,6 +98,11 @@ public struct ReviewAnswer: Codable, Equatable, Sendable {
             guard let p = point, (0...1).contains(p.x), (0...1).contains(p.y) else { return "tap a point on the picture" }
         }
         if let n = note, n.count > 1000 { return "note too long" }
+        if choice == "save" {
+            let ids = Set((item.entries ?? []).map(\.id))
+            guard let v = verdicts, !v.isEmpty else { return "mark at least one decision" }
+            guard v.keys.allSatisfy(ids.contains) else { return "answer for a decision that is not in this question" }
+        }
         return nil
     }
 }
@@ -154,7 +190,7 @@ public struct ReviewStore: Sendable {
 
     /// A media file named by an item (never a path outside review/media/).
     public func mediaFile(itemId: String, name: String) -> URL? {
-        guard let it = item(itemId), name == it.image || name == it.video, Self.isSafeName(name) else { return nil }
+        guard let it = item(itemId), it.mediaNames.contains(name), Self.isSafeName(name) else { return nil }
         let u = media.appendingPathComponent(name)
         return FileManager.default.fileExists(atPath: u.path) ? u : nil
     }

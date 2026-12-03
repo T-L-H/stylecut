@@ -301,6 +301,37 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
     assert.strictEqual(item(a3.itemId).state, "handled");
   }
 
+  // ---- "What I learned" on the phone: master preview exported (read only), one question with every decision,
+  //      verdicts applied through the backend, the rest asked again with the same clips
+  {
+    const { askDecisionReview } = require("../src/decisionReview");
+    const preset = path.join(dir, "test.epr");
+    const recPath = path.join(dir, "Metadata", "DecisionRecord.json");
+    const record = JSON.parse(fs.readFileSync(recPath, "utf-8"));
+    assert.ok(record.decisions.length >= 3);
+    const runJob = async (name, params) => job(name, params);
+    const refBefore = JSON.stringify((await takeSnapshot([ref])).sequences);
+    const id = await askDecisionReview(root, { productionDir: dir, record, referenceSequenceId: ref.guid.toString(), runJob,
+                                               exportOpts: { pollMs: 20, presetPath: preset } });
+    assert.strictEqual(JSON.stringify((await takeSnapshot([ref])).sequences), refBefore, "the master is only read");
+    const q = item(id);
+    assert.strictEqual(q.kind, "review_decisions");
+    assert.strictEqual(q.entries.length, record.decisions.length);
+    assert.ok(fs.existsSync(path.join(reviewDir, "media", `master-${record.recordId}.mp4`)));
+    const [first, second] = q.entries;
+    answer(id, { choice: "save", verdicts: { [first.id]: true, [second.id]: false } });
+    assert.deepStrictEqual(await handleAnswers(root), [], "needs the backend: left for later");
+    const lines = await handleAnswers(root, { runJob });
+    assert.match(lines[0], /1 marked my style, 1 not my style.*still to review/);
+    const after = JSON.parse(fs.readFileSync(recPath, "utf-8")).decisions;
+    assert.strictEqual(after.find((d) => d.decisionId === first.id).approved, true);
+    assert.strictEqual(after.find((d) => d.decisionId === second.id).approved, false);
+    assert.strictEqual(item(id).state, "handled");
+    const again = fs.readdirSync(path.join(reviewDir, "items")).map((f) => item(f.slice(0, -5)))
+      .find((x) => x.kind === "review_decisions" && x.state === "open");
+    assert.ok(again && again.entries.length === record.decisions.length - 2 && !again.entries.some((e) => e.id === first.id));
+  }
+
   // ---- a 16:9 version of the same song: frame changes, clips get subject-aware Motion values
   const pr2 = job("plan_generation", { productionDir: dir, blueprintPath: ar.blueprintPath, targetSongIds: [song2.songId],
                                        aspectRatio: { width: 16, height: 9 } });

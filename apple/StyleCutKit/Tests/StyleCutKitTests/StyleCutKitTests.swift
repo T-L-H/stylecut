@@ -315,6 +315,24 @@ final class UIAssistTests: XCTestCase {
         XCTAssertEqual(bad.refusalReason(), "unknown tracking direction")
     }
 
+    func testReviewDecisionsItem() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rd-\(UUID().uuidString)")
+        let store = ReviewStore(root: root)
+        try store.prepare()
+        // as the panel writes it (plain JSON)
+        try Data(#"{"itemId":"r1","kind":"review_decisions","title":"What I learned","createdAt":"2026-12-03T05:00:00Z","entries":[{"id":"c","kind":"Cut","title":"Close starts at 10.00s","video":"dec-m100.mp4","targetVideo":"dec-t116.mp4","targetLabel":"Song Two"},{"id":"w","kind":"Cut","title":"Wide","approved":true}]}"#.utf8)
+            .write(to: store.items.appendingPathComponent("r1.json"))
+        let it = try XCTUnwrap(store.item("r1"))
+        XCTAssertEqual(it.kind, .reviewDecisions)
+        XCTAssertEqual(it.mediaNames, ["dec-m100.mp4", "dec-t116.mp4"])
+        try Data([1]).write(to: store.media.appendingPathComponent("dec-t116.mp4"))
+        XCTAssertNotNil(store.mediaFile(itemId: "r1", name: "dec-t116.mp4"))
+        let now = "2026-12-03T06:00:00Z"
+        XCTAssertEqual(try store.record(ReviewAnswer(itemId: "r1", choice: "save", answeredAt: now)).reason, "mark at least one decision")
+        XCTAssertFalse(try store.record(ReviewAnswer(itemId: "r1", choice: "save", answeredAt: now, verdicts: ["zz": true])).ok)
+        XCTAssertTrue(try store.record(ReviewAnswer(itemId: "r1", choice: "save", answeredAt: now, verdicts: ["c": true, "w": false])).ok)
+    }
+
     func testReviewStore() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("rv-\(UUID().uuidString)")
         let store = ReviewStore(root: root)

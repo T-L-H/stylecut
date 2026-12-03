@@ -65,3 +65,24 @@ def test_interpret_master_workflow_writes_interpretation(tmp_path):
     out = json.loads((prod / "Metadata" / "Interpretation.json").read_text())
     assert r["aiUsed"] is False and out["recordId"] == "r" and len(out["facts"]) == 2
     assert "allowExternal" in out["status"]
+
+
+def test_decision_previews_share_clips_and_add_the_target_song(tmp_path):
+    from stylecut import decisions
+    cuts = []
+    rec = {"decisions": [
+        {"decisionId": "c", "kind": "cut", "slotId": "s1", "observed": "Close starts at 10.00s", "approved": None,
+         "context": {"section": "chorus", "beatInSection": 0, "onBeat": True}, "evidence": [{"atSec": 10.0}]},
+        {"decisionId": "s", "kind": "shot", "slotId": "s1", "observed": "Close: camera setup Close", "approved": None,
+         "context": {"section": "chorus"}, "evidence": [{"atSec": 10.0}]},
+        {"decisionId": "w", "kind": "cut", "slotId": "s0", "observed": "Wide starts at 2.00s", "approved": True,
+         "context": {}, "evidence": [{"atSec": 2.0}]},
+    ]}
+    out = decisions.preview_entries(rec, "/m.mp4", tmp_path, cutter=lambda *a: cuts.append(a),
+                                    target={"video": "/t.mp4", "songName": "Song Two", "placements": {"s1": 11.6}})
+    assert [e["id"] for e in out] == ["c", "s", "w"]                      # open ones first
+    assert out[0]["video"] == out[1]["video"] == "dec-m100.mp4"           # same moment, one clip
+    assert out[0]["targetVideo"] == "dec-t116.mp4" and out[0]["targetLabel"] == "Song Two"
+    assert out[0]["context"] == "chorus · beat 0.0 · on the beat" and out[2]["approved"] is True
+    assert len(cuts) == 3 and cuts[0][2] == 8.5 and cuts[0][3] == 4.0   # 1.5 s before, 4 s long
+    assert "targetVideo" not in out[2]

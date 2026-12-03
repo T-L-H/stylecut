@@ -118,3 +118,16 @@ def thumbnail(path: str | Path, out_path: str | Path, at_sec: float = 1.0, width
     if r.returncode != 0:
         raise MediaError(f"Thumbnail failed: {r.stderr.strip()[:300]}")
     return out_path
+
+
+def clip(path: str | Path, out_path: str | Path, start_sec: float, duration_sec: float, height: int = 640) -> Path:
+    """A short, phone-sized H.264 excerpt (decision previews). Never touches the source."""
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    r = subprocess.run([_bin("ffmpeg"), "-v", "error", "-nostdin", "-y", "-ss", f"{max(0.0, start_sec):.3f}", "-i", str(path),
+                        "-t", f"{duration_sec:.3f}", "-vf", f"scale=-2:{height}", "-c:v", "libx264", "-preset", "veryfast",
+                        "-crf", "28", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
+                        str(out_path)], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise MediaError(f"Clip failed: {r.stderr.strip()[:300]}")
+    return out_path

@@ -136,6 +136,15 @@ with `IngestPresets/Transcode/Match Source - H.264 High Bitrate.epr` to `<produc
 (never overwrites: " (2)"…; never a reference sequence); `changes` (note required) → the note is appended to
 `review/feedback.jsonl` and nothing in Premiere changes.
 
+**What I learned** (`review_decisions`, panel `src/decisionReview.js`): the master is exported once as a preview to
+`media/master-<recordId>.mp4` (export only reads it) and, when a generated song exists, that song to
+`media/song-<sequenceId>.mp4`. The backend job `decision_previews` cuts a short clip around each decision (1.5 s
+before to 2.5 s after, 640 px high, shared per moment: `dec-m<t×10>.mp4` in the master, `dec-t<t×10>.mp4` in the
+song). The item carries `entries: [{id, kind, title, context?, video?, targetVideo?, targetLabel?, approved?}]` and
+`mediaNames` (every clip the phone may fetch). The phone answers `choice:"save"` with `verdicts: {decisionId: bool}`
+(non-empty, only ids from `entries`) or `skip`. The panel runs `approve_decision` for each verdict (true = my style,
+false = not my style), closes the item, and asks a new item with the entries still open.
+
 ## 5. Take audio tracks
 
 StyleCut Remote takes (`.mov`) carry two audio tracks: **0 = "iPhone mic"** (the built-in microphone; the AirPods

@@ -6,6 +6,15 @@
 > **Resolved (09:18):** the Keychain prompt was answered by hand; the rebuilt Bridge started the backend with the
 > tempo fix. Section D followed.
 
+## "What I learned" on the phone, with clip previews (2026-12-03)
+
+| What | Where it ran | Result |
+|---|---|---|
+| Backend `decision_previews`: one clip per decision moment from the master (and the same moment in a generated song), 640 px high, H.264 + AAC | real ffmpeg on a test video (`test_reasoning.py`) | works |
+| Panel → item → phone answer → `approve_decision` per verdict → item closed, open decisions re-asked | `test/panel.test.js` with fake Premiere | works |
+| Phone: list grouped by kind, tap → clip plays, "Your master" / "Song 2" switch, My style / Not my style, jumps to the next open decision, "Send N answers to the Mac" | iPhone 16 Pro simulator + live Bridge | works; the answer file `{"verdicts":{"sim-c1":true,"sim-s1":false}}` arrived on the Mac (test item removed afterwards) |
+| Master/song preview export from Premiere (`exporter` "preview" preset) | — | **not yet run live** (same export path as Watch and approve) |
+
 ## Simple home, tutorials and "Studio dark" style (2026-12-03)
 
 | What | Where it ran | Result |

@@ -81,7 +81,7 @@ struct ReviewRow: View {
         }
     }
     var icon: String {
-        switch item.kind { case .confirm: "checkmark.seal"; case .tapSubject: "hand.tap"; case .choose: "list.bullet"; case .watchEdit: "play.rectangle" }
+        switch item.kind { case .confirm: "checkmark.seal"; case .tapSubject: "hand.tap"; case .choose: "list.bullet"; case .watchEdit: "play.rectangle"; case .reviewDecisions: "sparkles.rectangle.stack" }
     }
 }
 
@@ -98,6 +98,14 @@ struct ReviewItemView: View {
     var item: ReviewItem? { client.reviewItems.first { $0.itemId == itemId } }
 
     var body: some View {
+        if let it = item, it.kind == .reviewDecisions {
+            DecisionsReviewView(client: client, item: it)
+        } else {
+            questionBody
+        }
+    }
+
+    var questionBody: some View {
         ScrollView {
             if let it = item {
                 VStack(alignment: .leading, spacing: 16) {
@@ -153,6 +161,8 @@ struct ReviewItemView: View {
             case .watchEdit:
                 answerButton("Approve export", "approve", prominent: true)
                 answerButton("Needs changes", "changes", enabled: !note.trimmingCharacters(in: .whitespaces).isEmpty)
+            case .reviewDecisions:
+                EmptyView()
             }
         }.disabled(sending)
     }

@@ -15,6 +15,8 @@ struct TutorialView: View {
              body: "When every song is done from one setup, StyleCut shows the next setup's photo and notes. Nothing changes until you tap “Camera is ready”."),
         Page(icon: "desktopcomputer", title: "Send to your Mac",
              body: "Pair once with StyleCut Bridge on the Mac by scanning its code. Takes then go over by themselves and are sorted by song and setup."),
+        Page(icon: "lightbulb", title: "Check what it learned",
+             body: "After the Mac learns from your master edit, “What I learned” shows up under Questions. Tap a choice to watch that moment, and the same moment in a new song, then mark it “My style” or “Not my style”. Only your style is reused."),
         Page(icon: "checkmark.bubble", title: "Watch and approve",
              body: "When the Mac has made the other songs, each edit shows up under Questions. Watch it, then tap “Approve export” or “Needs changes” with a note."),
     ]

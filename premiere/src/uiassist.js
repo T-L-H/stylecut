@@ -407,11 +407,17 @@ async function maskAtPoint(root, ctx, point, signal) {
 }
 
 // Acts on the phone's answers; returns one line per answer for the panel to show.
-async function handleAnswers(root, { signal } = {}) {
+async function handleAnswers(root, { signal, runJob = null } = {}) {
   const lines = [];
   for (const { item, answer } of await review.answered(root)) {
     const ctx = item.context || {};
     const what = ctx.name || item.title;
+    if (ctx.for === "review_decisions") {
+      if (!runJob) continue;   // needs the backend; left for the panel's next pass
+      try { lines.push((await require("./decisionReview").handleDecisionAnswer(root, item, answer, runJob)).line); }
+      catch (e) { await review.close(root, item.itemId, "handled", `failed: ${e.message}`); lines.push(`${what}: ${e.message}`); }
+      continue;
+    }
     if (ctx.for === "watch_edit") {
       try { lines.push(await require("./approval").handleWatchAnswer(root, item, answer)); }
       catch (e) { await review.close(root, item.itemId, "handled", `failed: ${e.message}`); lines.push(`${what}: ${e.message}`); }

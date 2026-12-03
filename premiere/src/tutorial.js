@@ -8,7 +8,7 @@ const PAGES = [
   { title: "1 · Bring in your footage", icon: "1",
     body: "Open the production folder and press Import. Clips land in bins by song and camera setup, already lined up with the music." },
   { title: "2 · Teach your style", icon: "2",
-    body: "Edit one song by hand. That's your master. Open it, press “Use open sequence as master”, and mark clips that repeat in every song. You can also record while you edit so StyleCut sees how you work, not only the result." },
+    body: "Edit one song by hand. That's your master. Open it, press “Use open sequence as master”, and mark clips that repeat in every song. You can also record while you edit so StyleCut sees how you work, not only the result. Then check “What I learned”: mark each choice “my style” or “not my style”, here or on your phone with a short clip of each moment." },
   { title: "3 · Make the other songs", icon: "3",
     body: "One button builds a new, editable sequence for every other song, on the beat and with the same look. Adaptive (default) follows each song's own sections and beats; Strict keeps your master's exact cut times. Your master is never touched, and anything StyleCut wasn't sure about is listed for you." },
   { title: "4 · Approve on your phone", icon: "4",

@@ -10,11 +10,11 @@ function paths(root) {
   return { items: storage.join(d, "items"), answers: storage.join(d, "answers"), media: storage.join(d, "media") };
 }
 
-// kind: "confirm" | "tap_subject" | "choose" | "watch_edit". Returns the itemId.
-async function ask(root, { itemId = null, kind, title, detail = null, sequenceName = null, image = null, video = null, options = null, context = null }) {
+// kind: "confirm" | "tap_subject" | "choose" | "watch_edit" | "review_decisions". Returns the itemId.
+async function ask(root, { itemId = null, kind, title, detail = null, sequenceName = null, image = null, video = null, options = null, context = null, entries = null }) {
   itemId = itemId || uuid();
   await storage.writeJson(storage.join(paths(root).items, `${itemId}.json`), {
-    itemId, kind, title, detail, sequenceName, image, video, options, context,
+    itemId, kind, title, detail, sequenceName, image, video, options, context, ...(entries ? { entries } : {}),
     state: "open", createdAt: new Date().toISOString(),
   });
   return itemId;
