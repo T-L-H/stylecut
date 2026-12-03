@@ -495,6 +495,38 @@ def write_decision_record(prod_dir: Path, prod: Production, blue: dict, ref_musi
     return path
 
 
+def _stylecut_root(prod_dir: Path) -> Path:
+    return prod_dir.parent.parent if prod_dir.parent.name == "Productions" else prod_dir
+
+
+def ai_status(params, progress=None, cancel=None):
+    """params: productionDir. Which AI provider is configured and whether it can run (AI is optional)."""
+    from . import reasoning
+    cfg = reasoning.load_config(_stylecut_root(Path(params["productionDir"])))
+    prov = reasoning.provider_from_config(cfg)
+    ok, why = prov.available()
+    return {"provider": prov.name, "external": prov.external, "available": ok, "detail": why}
+
+
+def interpret_master(params, progress=None, cancel=None):
+    """params: productionDir. Reads Metadata/DecisionRecord.json (and the reference's Learning Session analysis when
+    there is one) and asks the configured model for an objective and cited inferences. Writes
+    Metadata/Interpretation.json. With AI off it only lists observed facts. Never changes the record or the style."""
+    from . import reasoning
+    prod_dir = Path(params["productionDir"])
+    meta = prod_dir / "Metadata"
+    rec = read_json(meta / "DecisionRecord.json") if (meta / "DecisionRecord.json").exists() else None
+    ref = read_json(meta / "Reference.json") if (meta / "Reference.json").exists() else {}
+    sa = None
+    if ref.get("sessionId") and (session_dir(prod_dir, ref["sessionId"]) / "analysis.json").exists():
+        sa = read_json(session_dir(prod_dir, ref["sessionId"]) / "analysis.json")
+    prov = reasoning.provider_from_config(reasoning.load_config(_stylecut_root(prod_dir)))
+    out = reasoning.interpret(rec, sa, prov)
+    out["recordId"] = (rec or {}).get("recordId")
+    atomic_write_json(meta / "Interpretation.json", out)
+    return {"path": str(meta / "Interpretation.json"), "aiUsed": out["aiUsed"], "status": out["status"]}
+
+
 def approve_decision(params, progress=None, cancel=None):
     """params: productionDir, decisionId, approved (true | false | null). Only the user calls this."""
     path = Path(params["productionDir"]) / "Metadata" / "DecisionRecord.json"
@@ -566,5 +598,7 @@ REGISTRY = {
     "update_technique": update_technique,
     "plan_generation": plan_generation,
     "approve_decision": approve_decision,
+    "ai_status": ai_status,
+    "interpret_master": interpret_master,
     "record_generation": record_generation,
 }

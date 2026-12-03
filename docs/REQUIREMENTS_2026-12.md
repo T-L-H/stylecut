@@ -20,9 +20,9 @@ manual editing, recording, transfer). Local-first; cloud models optional and rep
 | Learning Session capture: screen video (ScreenCaptureKit ~10 fps), clicks/keys with UI element, OCR panel names, Program Monitor points, timeline snapshots | **done** (phase 19 step 1–2) |
 | Link actions ↔ timeline changes; undo handling; recipes api / builtin / replay | **done** (step 2–3); grouping of multi-action edits **partial** |
 | Safeguards: Premiere-only capture, own UIAssist not captured, no password fields, unsafe actions never replayed | **done** — keep them |
-| **AI reasoning layer** that reads screen video + events + snapshots + footage and states objective, observed facts vs inferred intent, confidence | **missing** |
+| **AI reasoning layer** that reads screen video + events + snapshots + footage and states objective, observed facts vs inferred intent, confidence | **partial 2026-12-03** — `backend/stylecut/reasoning.py` + job `interpret_master`: reads the Decision Record and the session's experiments, returns objective + inferences that must cite fact ids (uncited ones are dropped) + questions → `Metadata/Interpretation.json`; panel "AI reading (unconfirmed)" card. Not yet: screen video / footage frames as input; no live model run yet |
 | Structured action plan (objective, targets, operations, controls, expected result, execution method, verification, confidence, prerequisites) validated before deterministic execution; ask the user when ambiguous/destructive | **partial** (plans exist for generation; no AI-produced plans) |
-| Model abstraction layer (local models first, optional external, app works without any model) | **missing** |
+| Model abstraction layer (local models first, optional external, app works without any model) | **done 2026-12-03 (unit-tested)** — `<root>/.backend/ai.json`: `none` (default), `ollama` (127.0.0.1 only), `anthropic` (official SDK, only with `"allowExternal": true`; default model claude-opus-5-5, server-side refusal fallback on) |
 | Persistent editing profile: preferences with evidence, context, confidence, version, corrections, rejected suggestions; explain "why" | **partial** (Style Profile / techniques with approve/reject/favorite; no evidence-weighted confidence across sessions) |
 | Learning from corrections to generated sequences (context-scoped, never global by default) | **partial** — phone "Needs changes" notes are stored in `.backend/review/feedback.jsonl` (2026-12-03); not yet used |
 | Recipes carry objective, inputs, footage conditions, reusability conditions, limitations | **partial** (exact params + steps; no objective/conditions) |
@@ -52,14 +52,14 @@ manual editing, recording, transfer). Local-first; cloud models optional and rep
 | Variations only derived from the reference, history, explicit instructions or approved techniques; each labelled with its source decision; explicit approval; rejections recorded | **missing** |
 | Real previews of all three modes on the same target section, made with the real Premiere pipeline (no AI mock-ups), playable and comparable | **missing** — building blocks now exist: preview export + phone video player (2026-12-03) |
 | Mix-and-match per decision (e.g. strict colour, adaptive shot choice) | **partial** — `decisionModes` per kind (only `cut` differs between modes today; shot/look/text/mask are copied in both); per-slot overrides in Mapping |
-| Creative Decision Record (observed actions, timeline change, musical/lyric/footage context, inferred objective, confidence, examples, approved?) | **partial 2026-12-03** — `Metadata/DecisionRecord.json` from the blueprint: cut/shot/look/text/mask/transition with section, beat, on-beat, evidence; `inferredObjective` empty (no AI yet); `approve_decision` job keeps approvals across re-analysis; no panel/phone UI for approving yet |
+| Creative Decision Record (observed actions, timeline change, musical/lyric/footage context, inferred objective, confidence, examples, approved?) | **partial 2026-12-03** — `Metadata/DecisionRecord.json` from the blueprint: cut/shot/look/text/mask/transition with section, beat, on-beat, evidence; `inferredObjective` empty (no AI yet); `approve_decision` job keeps approvals across re-analysis; panel "What I learned" (✓ / ✕ / approve all) **done 2026-12-03** |
 | Corrections take priority, scoped by context; only user-made or approved decisions become preferences | **partial** |
 
 ## Suggested order (agreed priorities from brief 1 §14)
 
 1. Learning Sessions reliable (grouping, correlation, replay verification) — mostly done; finish grouping.
 2. Creative Decision Record + replication modes (Strict/Adaptive) on top of the existing blueprint/plan — no AI needed. **Built 2026-12-03** (approval UI and live run still open).
-3. Model abstraction + AI session interpretation (observed vs inferred, confidence) — optional layer.
+3. Model abstraction + AI session interpretation (observed vs inferred, confidence) — optional layer. **Built 2026-12-03** (text facts only; no live model run yet).
 4. Persistent profile with evidence; corrections from generated sequences and phone notes.
 5. Mode previews (export short sections, compare on the phone/panel).
 6. Large end-to-end test (8 × 4) and real-iPhone pass.

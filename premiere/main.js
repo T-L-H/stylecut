@@ -119,6 +119,8 @@ async function loadProduction(dir) {
   const dp = meta("DecisionRecord.json");
   S.decisionRecord = (await storage.exists(dp)) ? await storage.readJson(dp) : null;
   S.decisionCounts = S.decisionRecord ? S.decisionRecord.counts : null;
+  const ip = meta("Interpretation.json");
+  S.interpretation = (await storage.exists(ip)) ? await storage.readJson(ip) : null;
   const tp = meta("Techniques.json");
   S.techniques = (await storage.exists(tp)) ? (await storage.readJson(tp)).techniques : [];
   const rp = meta("Reference.json");
@@ -343,6 +345,7 @@ views.decisions = () => {
       <div class="muted small" style="margin-top:4px">These are facts read from your edit, not guesses. Approve the ones that are your
         style; only approved decisions are ever used as your preferences.</div>
       <div class="actions"><button class="primary" data-action="dec-approve-all">Approve all ${n((d) => d.approved == null)} open</button></div></div>
+    ${aiCard()}
     <select id="dec-filter" class="wide" style="margin:0 0 8px">${[["all", "Everything"], ["open", "To review"],
       ...Object.entries(KIND_LABEL).filter(([k]) => rec.counts[k]).map(([k, l]) => [k, `${l} (${rec.counts[k]})`])]
       .map(([v, l]) => `<option value="${v}" ${v === filter ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
@@ -353,6 +356,21 @@ views.decisions = () => {
     </div>`).join("")}
     ${shown.length > 200 ? `<div class="muted small">Showing 200 of ${shown.length}. Use the filter above.</div>` : ""}`;
 };
+
+// Optional AI reading of the master (backend reasoning.py). Always labelled unconfirmed; never used as style.
+function aiCard() {
+  const it = S.interpretation;
+  const facts = it ? Object.fromEntries((it.facts || []).map((f) => [f.id, f.text])) : {};
+  return `<div class="card"><div class="row"><b class="grow">AI reading</b><span class="muted small">optional · unconfirmed</span></div>
+    ${!it ? `<div class="muted small">StyleCut works without AI. If you've set up a model, it can describe what your edit seems
+      to aim for, citing only what StyleCut observed.</div>`
+    : `<div class="muted small">${esc(it.status)}</div>
+      ${it.objective ? `<div style="margin-top:6px">${esc(it.objective)}</div>` : ""}
+      ${(it.inferences || []).map((x) => `<div class="list-row"><div class="grow">${esc(x.statement)}
+        <div class="muted small">${Math.round(x.confidence * 100)}% · based on ${x.basedOn.map((b) => esc(facts[b] || b)).join("; ")}</div></div></div>`).join("")}
+      ${(it.questions || []).map((q) => `<div class="small warn">? ${esc(q)}</div>`).join("")}`}
+    <div class="actions"><button class="ghost" data-action="ai-read">${it && it.aiUsed ? "Ask again" : "Ask AI to explain my edit"}</button></div></div>`;
+}
 
 async function setDecisions(ids, approved) {
   await task("Save", async () => {
@@ -607,6 +625,11 @@ const actions = {
     const want = el.dataset.v === "yes";
     return setDecisions([el.dataset.id], d && d.approved === want ? null : want);   // tap again to clear
   },
+  "ai-read": () => task("AI reading", async () => {
+    const r = await (await backend()).run("interpret_master", { productionDir: S.dir });
+    S.interpretation = await storage.readJson(r.path);
+    toast(r.status, !r.aiUsed);
+  }),
   "dec-approve-all": () => setDecisions(S.decisionRecord.decisions.filter((d) => d.approved == null).map((d) => d.decisionId), true),
   "tour-back": () => { S.tour = Math.max(0, S.tour - 1); render(); },
   "tour-close": () => { S.tour = null; tourDone(); render(); },

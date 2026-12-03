@@ -36,6 +36,12 @@ const settings = { tutorialSeen: !q.get("tour"), productionDir: at("footage") ? 
 const files = {
   "/demo/Productions/Ep2/Metadata/Reference.json": at("reused") ? { sequenceId: "r", sequenceName: "Midnight Drive — master", songId: "s0", reusedConfirmed: true, sessionId: "x",
     blueprintPath: at("replicate") ? "/bp.json" : undefined } : null,
+  "/demo/Productions/Ep2/Metadata/Interpretation.json": at("replicate") ? { aiUsed: true, status: "2 unconfirmed reading(s) from local model llama3.1",
+    objective: "Build energy into each chorus with a tighter shot.",
+    facts: [{ id: "D2", text: "Close starts at 10.00s (chorus, beat 0.0) on the beat" }, { id: "D5", text: "Close: effects: Glow; speed 80 %" }],
+    inferences: [{ statement: "Choruses open on the side close-up, cut on the downbeat", basedOn: ["D2"], confidence: 0.8 },
+                 { statement: "The glow and slow-down mark the chorus only", basedOn: ["D5"], confidence: 0.55 }],
+    questions: ["Should verses ever use the glow?"] } : null,
   "/bp.json": { referenceSongId: "s0", referenceSequenceName: "Midnight Drive — master", version: 1 },
   "/demo/Productions/Ep2/Metadata/DecisionRecord.json": at("replicate") ? { referenceSequenceName: "Midnight Drive — master",
     counts: { cut: 3, shot: 3, look: 2, text: 1, mask: 1, transition: 1 },
