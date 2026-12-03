@@ -18,6 +18,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.stylecut.remote
+        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "1.0"
         # Your Apple Developer team (same as Realm Walker); automatic signing for installing on the iPhone.
         DEVELOPMENT_TEAM: 469VLNP4K9
         CODE_SIGN_STYLE: Automatic
@@ -33,6 +35,10 @@ targets:
       path: Remote/Info.plist
       properties:
         NSBonjourServices: ["_stylecut._tcp"]
+        # stylecut://pair?… — the Bridge's pairing code opens the app from the Camera app too
+        CFBundleURLTypes:
+          - CFBundleURLName: com.stylecut.remote.pair
+            CFBundleURLSchemes: [stylecut]
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
   StyleCutBridge:
@@ -44,6 +50,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.stylecut.bridge
+        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "1.0"
         # Signed with the developer team (not ad-hoc) so the Keychain approval and the Accessibility / Screen
         # Recording permissions survive rebuilds (ad-hoc builds get a new identity each time: live 2026-12-01).
         DEVELOPMENT_TEAM: 469VLNP4K9

@@ -3,6 +3,8 @@ import Foundation
 /// Message types and payloads of the iPhone ⇄ Bridge protocol (docs/PROTOCOL.md §1).
 public enum WireType: UInt32, Sendable {
     case hello = 1, manifest, manifestAck, offer, offerReply, chunk, chunkAck, complete, verified, error, ping
+    // review loop (Review.swift): Bridge → phone list and media; phone → Bridge media request and answer
+    case reviewList = 12, reviewMediaRequest, reviewMedia, reviewAnswer, reviewAnswerAck
 }
 
 public let wireProtocolVersion = 1

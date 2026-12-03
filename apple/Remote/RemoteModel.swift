@@ -12,6 +12,10 @@ final class RemoteModel: ObservableObject {
     @Published var productions: [ProductionStore] = []
     @Published var current: ProductionStore?
     @Published var lastError: String?
+    /// The paired Mac's connection, for the whole app (transfers and review questions).
+    @Published var client: TransferClient?
+    /// Set by a tapped notification: the question to open.
+    @Published var openReviewItemId: String?
     let audio = AudioSessionManager()
     let deviceId: String
 
@@ -19,6 +23,7 @@ final class RemoteModel: ObservableObject {
         if let d = UserDefaults.standard.string(forKey: "deviceId") { deviceId = d }
         else { deviceId = UUID().uuidString.lowercased(); UserDefaults.standard.set(deviceId, forKey: "deviceId") }
         loadAll()
+        client = TransferClient(model: self)
     }
 
     static var docs: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }

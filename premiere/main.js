@@ -7,7 +7,7 @@ const importer = require("./src/importer");
 const { takeSnapshot } = require("./src/snapshot");
 const { generate } = require("./src/generator");
 const { probe } = require("./src/capabilities");
-const { runUIAssist } = require("./src/uiassist");
+const { runUIAssist, handleAnswers } = require("./src/uiassist");
 const lyricsMod = require("./src/lyrics");
 const reuse = require("./src/reuse");
 const { uuid } = require("./src/util");
@@ -709,8 +709,24 @@ document.addEventListener("change", (ev) => {
   }
   render();
   watchManifest();
+  watchPhoneAnswers();
   writeDiagnostics();
 })();
+
+// Answers from the phone (StyleCut Remote › Questions, through the Bridge): act on them when the panel is idle.
+function watchPhoneAnswers() {
+  setInterval(async () => {
+    const root = S.settings && (S.settings.root || (S.dir && deriveRoot(S.dir)));
+    if (!root || S.busy) return;
+    let pending;
+    try { pending = await require("./src/review").answered(root); } catch (e) { return; }
+    if (!pending.length) return;
+    task("Phone answers", async () => {
+      const lines = await handleAnswers(root);
+      if (lines.length) toast(lines.join(" · "));
+    });
+  }, 5000);
+}
 
 // The Bridge writes Production.json when media arrives; UXP has no native watchers, so poll its mtime.
 function watchManifest() {

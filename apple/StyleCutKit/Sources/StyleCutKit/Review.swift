@@ -1,0 +1,165 @@
+import Foundation
+
+/// Phone review loop (docs/PROTOCOL.md §4): the Premiere panel asks, the iPhone answers, through StyleCut Bridge.
+/// Files under <root>/.backend/review/: the panel writes items/<itemId>.json (and media/<itemId>.jpg|.mp4 or asks the
+/// Bridge for a frame), the Bridge sends open items to paired phones and writes answers/<itemId>.json, the panel acts
+/// on answers. Nothing here edits Premiere.
+public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
+    public enum Kind: String, Codable, Sendable {
+        case confirm            // "does this look right?" — approve / reject (+ note) / skip
+        case tapSubject = "tap_subject"   // tap the performer on the frame (masks the Bridge could not place)
+        case choose             // pick one of `options`
+        case watchEdit = "watch_edit"     // watch a finished edit — approve export / ask for changes (+ note)
+    }
+    public var id: String { itemId }
+    public var itemId: String
+    public var kind: Kind
+    public var title: String
+    public var detail: String?
+    public var createdAt: String            // ISO-8601
+    public var sequenceName: String?
+    public var productionName: String?
+    /// File names inside review/media/ (no paths): a frame image and/or a preview video.
+    public var image: String?
+    public var video: String?
+    public var options: [String]?
+    /// "open" until answered; the panel sets "withdrawn" when the question no longer applies.
+    public var state: String?
+    /// Opaque context for the panel (slot, sequence, clip, frame time); the phone ignores it.
+    public var context: JSONValue?
+
+    public init(itemId: String, kind: Kind, title: String, detail: String? = nil, createdAt: String,
+                sequenceName: String? = nil, productionName: String? = nil, image: String? = nil, video: String? = nil,
+                options: [String]? = nil, state: String? = "open", context: JSONValue? = nil) {
+        self.itemId = itemId; self.kind = kind; self.title = title; self.detail = detail; self.createdAt = createdAt
+        self.sequenceName = sequenceName; self.productionName = productionName; self.image = image; self.video = video
+        self.options = options; self.state = state; self.context = context
+    }
+
+    /// The answers this kind accepts.
+    public var choices: [String] {
+        switch kind {
+        case .confirm: return ["approve", "reject", "skip"]
+        case .tapSubject: return ["point", "skip"]
+        case .choose: return (options ?? []).map { "option:" + $0 } + ["skip"]
+        case .watchEdit: return ["approve", "changes"]
+        }
+    }
+}
+
+public struct ReviewAnswer: Codable, Equatable, Sendable {
+    public var itemId: String
+    public var choice: String               // one of ReviewItem.choices
+    public var point: UIPoint?              // tap_subject: 0…1 in the item's image, top-left origin
+    public var note: String?
+    public var answeredAt: String
+    public var deviceId: String?
+    public init(itemId: String, choice: String, point: UIPoint? = nil, note: String? = nil, answeredAt: String, deviceId: String? = nil) {
+        self.itemId = itemId; self.choice = choice; self.point = point; self.note = note; self.answeredAt = answeredAt; self.deviceId = deviceId
+    }
+
+    /// Why this answer cannot be accepted for `item`, or nil.
+    public func refusalReason(for item: ReviewItem) -> String? {
+        guard item.itemId == itemId else { return "answer for another item" }
+        guard item.state == nil || item.state == "open" else { return "question is no longer open" }
+        guard item.choices.contains(choice) else { return "\(choice) is not an answer to this question" }
+        if choice == "point" {
+            guard let p = point, (0...1).contains(p.x), (0...1).contains(p.y) else { return "tap a point on the picture" }
+        }
+        if let n = note, n.count > 1000 { return "note too long" }
+        return nil
+    }
+}
+
+/// Bridge → phone: the open questions (newest first). Media is fetched separately.
+public struct ReviewList: Codable, Equatable, Sendable {
+    public var items: [ReviewItem]
+    public init(items: [ReviewItem]) { self.items = items }
+}
+
+public struct ReviewMediaRequest: Codable, Equatable, Sendable {
+    public var itemId: String
+    public var name: String                 // ReviewItem.image or .video
+    public init(itemId: String, name: String) { self.itemId = itemId; self.name = name }
+}
+
+public struct ReviewAnswerAck: Codable, Equatable, Sendable {
+    public var itemId: String
+    public var ok: Bool
+    public var reason: String?
+    public init(itemId: String, ok: Bool, reason: String? = nil) { self.itemId = itemId; self.ok = ok; self.reason = reason }
+}
+
+/// Binary media payload: UInt16 (big-endian) header length · JSON ReviewMediaRequest · file bytes.
+public enum ReviewMediaFrame {
+    public static func encode(_ header: ReviewMediaRequest, _ bytes: Data) -> Data {
+        let h = (try? JSONEncoder().encode(header)) ?? Data()
+        var d = Data([UInt8(h.count >> 8 & 0xff), UInt8(h.count & 0xff)])
+        d.append(h)
+        d.append(bytes)
+        return d
+    }
+
+    public static func decode(_ d: Data) -> (ReviewMediaRequest, Data)? {
+        guard d.count >= 2 else { return nil }
+        let b = [UInt8](d.prefix(2))
+        let n = Int(b[0]) << 8 | Int(b[1])
+        guard d.count >= 2 + n,
+              let h = try? JSONDecoder().decode(ReviewMediaRequest.self, from: d.subdata(in: d.startIndex + 2 ..< d.startIndex + 2 + n))
+        else { return nil }
+        return (h, d.subdata(in: d.startIndex + 2 + n ..< d.endIndex))
+    }
+}
+
+/// The review folder on the Mac (Bridge side; plain files, so the UXP panel can read and write it too).
+public struct ReviewStore: Sendable {
+    public let dir: URL
+    public init(root: URL) { dir = root.appendingPathComponent(".backend/review", isDirectory: true) }
+
+    public var items: URL { dir.appendingPathComponent("items", isDirectory: true) }
+    public var answers: URL { dir.appendingPathComponent("answers", isDirectory: true) }
+    public var media: URL { dir.appendingPathComponent("media", isDirectory: true) }
+
+    public func prepare() throws {
+        for d in [items, answers, media] { try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
+    }
+
+    public func item(_ id: String) -> ReviewItem? {
+        guard Self.isSafeName(id), let d = try? Data(contentsOf: items.appendingPathComponent(id + ".json")) else { return nil }
+        return try? JSONDecoder().decode(ReviewItem.self, from: d)
+    }
+
+    public func isAnswered(_ id: String) -> Bool {
+        FileManager.default.fileExists(atPath: answers.appendingPathComponent(id + ".json").path)
+    }
+
+    /// Open, unanswered items, newest first. Unreadable files are skipped (the panel may be mid-write).
+    public func openItems() -> [ReviewItem] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: items.path)) ?? []
+        return names.filter { $0.hasSuffix(".json") }
+            .compactMap { item(String($0.dropLast(5))) }
+            .filter { ($0.state == nil || $0.state == "open") && !isAnswered($0.itemId) }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    /// Records the phone's answer once; refuses answers to unknown, closed or already answered items.
+    public func record(_ a: ReviewAnswer) throws -> ReviewAnswerAck {
+        guard let it = item(a.itemId) else { return ReviewAnswerAck(itemId: a.itemId, ok: false, reason: "unknown question") }
+        if isAnswered(a.itemId) { return ReviewAnswerAck(itemId: a.itemId, ok: false, reason: "already answered") }
+        if let why = a.refusalReason(for: it) { return ReviewAnswerAck(itemId: a.itemId, ok: false, reason: why) }
+        try prepare()
+        try atomicWrite(JSONEncoder().encode(a), to: answers.appendingPathComponent(a.itemId + ".json"))
+        return ReviewAnswerAck(itemId: a.itemId, ok: true)
+    }
+
+    /// A media file named by an item (never a path outside review/media/).
+    public func mediaFile(itemId: String, name: String) -> URL? {
+        guard let it = item(itemId), name == it.image || name == it.video, Self.isSafeName(name) else { return nil }
+        let u = media.appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: u.path) ? u : nil
+    }
+
+    static func isSafeName(_ s: String) -> Bool {
+        !s.isEmpty && s.count <= 128 && !s.contains("/") && !s.contains("..") && !s.hasPrefix(".")
+    }
+}

@@ -1,13 +1,39 @@
 import SwiftUI
+import UserNotifications
 import PhotosUI
 import AVKit
 import StyleCutKit
 
 @main
 struct StyleCutRemoteApp: App {
+    @UIApplicationDelegateAdaptor(NotificationDelegate.self) private var notifications
     @StateObject private var model = RemoteModel()
+    @Environment(\.scenePhase) private var phase
     var body: some Scene {
-        WindowGroup { RootView().environmentObject(model).preferredColorScheme(.dark) }
+        WindowGroup {
+            RootView().environmentObject(model).preferredColorScheme(.dark)
+                .onAppear { notifications.model = model; model.client?.start() }
+                // the Bridge's pairing code (scanned with the Camera app, or sent to the Simulator in debug builds)
+                .onOpenURL { url in if model.client?.pair(with: url) == true { model.client?.resume() } }
+        }
+        .onChange(of: phase) { _, p in if p == .active { model.client?.resume() } }
+    }
+}
+
+/// Shows question banners while the app is open and opens the question when its notification is tapped.
+final class NotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    weak var model: RemoteModel?
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .sound, .list]
+    }
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        if let id = response.notification.request.content.userInfo["reviewItemId"] as? String {
+            await MainActor.run { model?.openReviewItemId = id }
+        }
     }
 }
 
@@ -19,6 +45,7 @@ struct RootView: View {
     var body: some View {
         NavigationStack {
             List {
+                if let c = model.client { ReviewEntrySection(client: c) }
                 ForEach(model.productions, id: \.manifest.production.productionId) { p in
                     NavigationLink(value: p.manifest.production.productionId) {
                         VStack(alignment: .leading) {
@@ -30,6 +57,17 @@ struct RootView: View {
                 }
             }
             .navigationTitle("Productions")
+            .navigationDestination(for: ReviewRoute.self) { r in
+                if let c = model.client {
+                    switch r {
+                    case .list: ReviewListView(client: c)
+                    case .item(let id): ReviewItemView(client: c, itemId: id)
+                    }
+                }
+            }
+            .sheet(item: Binding(get: { model.openReviewItemId.map(ReviewSheetID.init) }, set: { model.openReviewItemId = $0?.id })) { r in
+                if let c = model.client { NavigationStack { ReviewItemView(client: c, itemId: r.id) } }
+            }
             .navigationDestination(for: String.self) { id in
                 ProductionView().onAppear { model.current = model.productions.first { $0.manifest.production.productionId == id } }
             }
@@ -357,15 +395,22 @@ struct SharedSheet: View {
 
 struct TransfersView: View {
     @EnvironmentObject var model: RemoteModel
-    @StateObject private var holder = ClientHolder()
+    var body: some View {
+        if let c = model.client { TransfersList(client: c) } else { Text("Starting…") }
+    }
+}
+
+struct TransfersList: View {
+    @EnvironmentObject var model: RemoteModel
+    @ObservedObject var client: TransferClient
     @State private var scanning = false
     @State private var exportURL: URL?
     var body: some View {
         List {
             Section("Mac") {
-                Text(holder.client?.status ?? "")
+                Text(client.status)
                 Button("Pair with Mac (scan QR)") { scanning = true }
-                Button("Send to Mac now") { holder.client?.start(); Task { await holder.client?.sync() } }
+                Button("Send to Mac now") { client.start(); Task { await client.sync() } }
                 Button("Export package for AirDrop…") {
                     do { if let p = model.current { exportURL = try PackageExporter.export(p, model: model) } }
                     catch { model.lastError = "Export failed: \(error.localizedDescription)" }
@@ -377,20 +422,21 @@ struct TransfersView: View {
                     HStack {
                         Text(a.originalFilename).lineLimit(1)
                         Spacer()
-                        if let p = holder.client?.progress[a.assetId], p < 1 { ProgressView(value: p).frame(width: 80) }
+                        if let p = client.progress[a.assetId], p < 1 { ProgressView(value: p).frame(width: 80) }
                         Text(a.transferState ?? "").font(.caption)
                     }
                 }
             }
         }
-        .onAppear { if holder.client == nil { holder.client = TransferClient(model: model) }; holder.client?.start() }
+        .onAppear { client.start() }
         .sheet(isPresented: $scanning) {
             QRScannerView { code in
-                if let u = URL(string: code), holder.client?.pair(with: u) == true { holder.client?.start() }
+                if let u = URL(string: code), client.pair(with: u) { client.start() }
                 scanning = false
             }
         }
     }
 }
 
-@MainActor final class ClientHolder: ObservableObject { @Published var client: TransferClient? }
+
+struct ReviewSheetID: Identifiable { let id: String }

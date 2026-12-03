@@ -93,8 +93,13 @@ tracked + outline on a *detected person*; outline only on the foreground subject
 The direction is learned: the recorder names which Tracker button a click hit, the recipe is `builtin object_mask`
 with `tracking`, and blueprint → plan → generator pass it on (else the user's habit; else "both" when the saved
 reference mask is tracked, read from its Tracker value + .prmf sizes).
-Next: making the mask on dark footage (NS05: performer dark and half out of frame; Premiere's tool shows no preview)
-→ phone tap-the-person fallback; then the minimal-button panel (step 4).
+Phone review loop (done 2026-12-02 late, docs/PROTOCOL.md §4): the panel asks the iPhone through the Bridge —
+confirm a result, tap the performer, pick an option, watch an edit. Masks the Bridge cannot place or verify become a
+tap_subject question with the Program Monitor frame (or a confirm with the mask picture); a tapped point re-makes the
+mask at that point and tracks it. Remote app: "Questions from Premiere" list with badge, item screen (picture/video,
+tap marker, note, buttons), local notifications, `stylecut://pair` link.
+Next: watch_edit (a preview export from Premiere sent as video) → "Approve export" exports to a Mac folder; real push
+notifications (APNs, needs the user's key); then the minimal-button panel (step 4).
 
 ## Phase 16 — UI assist: reproduce what the API cannot (Object Mask, speed)
 

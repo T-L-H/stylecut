@@ -45,9 +45,30 @@ final class BridgeModel: ObservableObject {
         uiAssist.start()
         capture.start()
         Task { await refresh() }
+        #if DEBUG
+        // Development: creating <root>/.backend/dev/pair-simulator does the same as the debug button (for scripted tests).
+        let trigger = root.appendingPathComponent(".backend/dev/pair-simulator")
+        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard FileManager.default.fileExists(atPath: trigger.path) else { return }
+                try? FileManager.default.removeItem(at: trigger)
+                self?.pairSimulator()
+            }
+        }
+        #endif
     }
 
     func refresh() async { productions = await service.store.allProductions().map { ProductionEntry(dir: $0.0, manifest: $0.1) } }
+
+    #if DEBUG
+    func pairSimulator() {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        p.arguments = ["simctl", "openurl", "booted", pairing.url.absoluteString]
+        do { try p.run(); service.note("Sent the pairing link to the booted iOS Simulator") }
+        catch { service.note("Could not reach the iOS Simulator: \(error.localizedDescription)") }
+    }
+    #endif
 
     func rotatePairing() {
         pairing = PairingKeychain.rotate()
@@ -76,6 +97,7 @@ struct ContentView: View {
         NavigationSplitView {
             List(selection: $tab) {
                 Label("Pair iPhone", systemImage: "qrcode").tag("pair")
+                Label("Review", systemImage: "iphone.and.arrow.forward").tag("review")
                 Label("Transfers", systemImage: "arrow.down.circle").tag("transfers")
                 Label("Productions", systemImage: "film.stack").tag("productions")
                 Label("Backend", systemImage: "cpu").tag("backend")
@@ -85,6 +107,7 @@ struct ContentView: View {
         } detail: {
             switch tab {
             case "pair": pairView
+            case "review": ReviewQueueView(service: model.service)
             case "transfers": transfersView
             case "productions": productionsView
             case "backend": backendView
@@ -99,6 +122,11 @@ struct ContentView: View {
 
     var pairView: some View {
         VStack(spacing: 16) {
+            #if DEBUG
+            // Development only: hands the pairing link to the booted iOS Simulator (it has no camera to scan the
+            // code), without the secret leaving this app and the simulator.
+            Button("Pair the booted iOS Simulator (debug)") { model.pairSimulator() }
+            #endif
             Text("Scan with StyleCut Remote → Settings → Pair with Mac").font(.headline)
             if let img = PairingKeychain.qrImage(for: model.pairing) { Image(nsImage: img).interpolation(.none) }
             Text(model.service.listening ? "Listening on the local network" : "Not listening").foregroundStyle(model.service.listening ? .green : .red)
@@ -147,5 +175,25 @@ struct ContentView: View {
             }
             ScrollView { Text(model.backend.lastOutput).font(.caption.monospaced()).frame(maxWidth: .infinity, alignment: .leading) }
         }.padding()
+    }
+}
+
+/// The questions waiting for the phone (written by the Premiere panel), as the phone will see them.
+struct ReviewQueueView: View {
+    @ObservedObject var service: BridgeService
+    var body: some View {
+        List {
+            Section("\(service.openReview.count) open — answered on the iPhone (StyleCut Remote › Review)") {
+                ForEach(service.openReview) { it in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(it.title).font(.headline)
+                        if let d = it.detail { Text(d).font(.caption) }
+                        Text([it.kind.rawValue, it.sequenceName, it.createdAt].compactMap { $0 }.joined(separator: " · "))
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Section("Phones connected") { Text(service.peers.isEmpty ? "none" : service.peers.joined(separator: ", ")) }
+        }
     }
 }

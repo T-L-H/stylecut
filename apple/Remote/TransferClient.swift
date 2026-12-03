@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import UserNotifications
 import StyleCutKit
 
 /// Finds the paired Mac, sends the manifest, then every queued asset as resumable, verified chunks.
@@ -9,6 +10,11 @@ final class TransferClient: ObservableObject {
     @Published var status = "Not paired"
     @Published var progress: [String: Double] = [:]     // assetId → 0..1
     @Published var connected = false
+    /// Questions from Premiere (via the Bridge), newest first; media cached under Caches/Review/.
+    @Published var reviewItems: [ReviewItem] = []
+    @Published var reviewMedia: [String: URL] = [:]      // "<itemId>/<name>" → local file
+    private var notifiedItems = Set(UserDefaults.standard.stringArray(forKey: "notifiedReviewItems") ?? [])
+    private var answerWaiters: [String: CheckedContinuation<ReviewAnswerAck, Never>] = [:]
 
     private var browser: NWBrowser?
     private var connection: NWConnection?
@@ -33,8 +39,11 @@ final class TransferClient: ObservableObject {
         return true
     }
 
+    var isPaired: Bool { pairing != nil }
+    var macName: String? { pairing?.hostName }
+
     func start() {
-        guard let p = pairing, browser == nil else { return }
+        guard let p = pairing, browser == nil, connection == nil else { return }
         let b = NWBrowser(for: .bonjourWithTXTRecord(type: StyleCutNetwork.serviceType, domain: nil), using: .tcp)
         b.browseResultsChangedHandler = { [weak self] results, _ in
             Task { @MainActor in
@@ -72,7 +81,15 @@ final class TransferClient: ObservableObject {
         connection = nil
         for (_, w) in waiting { w.resume(throwing: CancellationError()) }
         waiting = [:]
+        for (id, w) in answerWaiters { w.resume(returning: ReviewAnswerAck(itemId: id, ok: false, reason: "lost the connection to the Mac")) }
+        answerWaiters = [:]
+        // look for the Mac again (it may have restarted or the phone changed network)
+        browser?.cancel(); browser = nil
+        Task { try? await Task.sleep(nanoseconds: 3_000_000_000); self.start() }
     }
+
+    /// Called when the app comes back to the foreground.
+    func resume() { if !connected { browser?.cancel(); browser = nil; connection?.cancel(); connection = nil; start() } }
 
     private func readLoop() {
         connection?.receiveStyleCut { [weak self] type, data, error in
@@ -88,6 +105,15 @@ final class TransferClient: ObservableObject {
     private func dispatch(_ type: WireType, _ data: Data) {
         let key: String
         switch type {
+        case .reviewList:
+            if let l = try? JSONDecoder().decode(ReviewList.self, from: data) { receivedReview(l.items) }
+            return
+        case .reviewMedia:
+            if let (h, bytes) = ReviewMediaFrame.decode(data) { storeMedia(h, bytes) }
+            return
+        case .reviewAnswerAck:
+            if let a = try? JSONDecoder().decode(ReviewAnswerAck.self, from: data) { answerWaiters.removeValue(forKey: a.itemId)?.resume(returning: a) }
+            return
         case .manifestAck: key = "manifestAck"
         case .offerReply: key = "offerReply:" + ((try? JSONDecoder().decode(OfferReply.self, from: data))?.transferId ?? "")
         case .verified: key = "verified:" + ((try? JSONDecoder().decode(Verified.self, from: data))?.transferId ?? "")
@@ -148,6 +174,54 @@ final class TransferClient: ObservableObject {
             if v.ok { mark(asset.assetId, "verified", sha: sha); return }
             mark(asset.assetId, attempt == 3 ? "failed" : "queued", sha: sha)
         }
+    }
+
+    // MARK: review (questions from Premiere)
+
+    private func receivedReview(_ items: [ReviewItem]) {
+        reviewItems = items
+        for it in items {
+            for name in [it.image, it.video].compactMap({ $0 }) where reviewMedia["\(it.itemId)/\(name)"] == nil {
+                connection?.sendJSON(.reviewMediaRequest, ReviewMediaRequest(itemId: it.itemId, name: name))
+            }
+            if !notifiedItems.contains(it.itemId) { notify(it) }
+        }
+    }
+
+    private static var mediaDir: URL {
+        let d = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Review", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+
+    private func storeMedia(_ h: ReviewMediaRequest, _ bytes: Data) {
+        // names come from the Bridge's item list; keep only the last path component
+        let safe = (h.itemId + "-" + h.name).replacingOccurrences(of: "/", with: "_")
+        let url = Self.mediaDir.appendingPathComponent(safe)
+        do { try bytes.write(to: url, options: .atomic); reviewMedia["\(h.itemId)/\(h.name)"] = url } catch {}
+    }
+
+    func media(_ item: ReviewItem, _ name: String?) -> URL? { name.flatMap { reviewMedia["\(item.itemId)/\($0)"] } }
+
+    /// Sends the answer and waits for the Bridge to record it.
+    func answer(_ a: ReviewAnswer) async -> ReviewAnswerAck {
+        guard let conn = connection, connected else { return ReviewAnswerAck(itemId: a.itemId, ok: false, reason: "not connected to the Mac") }
+        return await withCheckedContinuation { c in
+            answerWaiters[a.itemId] = c
+            conn.sendJSON(.reviewAnswer, a)
+        }
+    }
+
+    /// A local notification for a new question (shown while the app runs or was recently in use; see docs).
+    private func notify(_ it: ReviewItem) {
+        notifiedItems.insert(it.itemId)
+        UserDefaults.standard.set(Array(notifiedItems.suffix(500)), forKey: "notifiedReviewItems")
+        let c = UNMutableNotificationContent()
+        c.title = it.title
+        c.body = it.detail ?? (it.sequenceName.map { "In \($0)" } ?? "StyleCut has a question")
+        c.sound = .default
+        c.userInfo = ["reviewItemId": it.itemId]
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "review-" + it.itemId, content: c, trigger: nil))
     }
 
     private func mark(_ assetId: String, _ state: String, sha: String) {

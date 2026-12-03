@@ -78,6 +78,9 @@ public struct UIAssistRequest: Codable, Equatable, Sendable {
     public var tracking: String?
     public var projectPath: String?
     public var clipSec: Double?
+    /// object_mask: where to click, as 0…1 of the calibrated Program Monitor view (the picture the phone showed,
+    /// tapped by the user) — instead of looking for the person.
+    public var clickNorm: UIPoint?
 
     public init(requestId: String, action: Action, sequenceId: String, referenceSequenceId: String, slotId: String,
                 atSec: Double, trackIndex: Int, subject: UIPoint? = nil, sourceWidth: Double? = nil, sourceHeight: Double? = nil,
@@ -103,6 +106,7 @@ public struct UIAssistRequest: Codable, Equatable, Sendable {
             if let why = steps.lazy.compactMap({ $0.refusalReason() }).first { return why }
         }
         if let t = tracking, MaskTracking.buttonIndex(t) == nil { return "unknown tracking direction" }
+        if let p = clickNorm, !(0...1).contains(p.x) || !(0...1).contains(p.y) { return "tap point outside the picture" }
         return nil
     }
 }
@@ -135,16 +139,20 @@ public struct UIAssistResult: Codable, Equatable, Sendable {
     /// true: measured against Vision's person detection; false: only against the foreground subject (which the red
     /// mask overlay itself can pull towards it), so a person should confirm.
     public var onPersonDetected: Bool?
+    /// object_mask: a JPEG of the Program Monitor view (file name in .backend/review/media/) — the clean frame when no
+    /// mask could be made (for the phone's "tap the performer"), or the tracked mask when it needs the user's eye.
+    public var frameImage: String?
     public init(requestId: String, status: Status, detail: String, clickedAt: UIPoint? = nil, maskSeen: Bool? = nil,
                 boxBefore: UIRect? = nil, boxAfter: UIRect? = nil, textSeen: Bool? = nil,
                 stepsDone: Int? = nil, screenChanged: Bool? = nil,
                 tracked: Bool? = nil, trackSec: Double? = nil, trackDataBytes: Int? = nil, onPersonShare: Double? = nil,
-                onPersonDetected: Bool? = nil) {
+                onPersonDetected: Bool? = nil, frameImage: String? = nil) {
         self.requestId = requestId; self.status = status; self.detail = detail; self.clickedAt = clickedAt; self.maskSeen = maskSeen
         self.boxBefore = boxBefore; self.boxAfter = boxAfter; self.textSeen = textSeen
         self.stepsDone = stepsDone; self.screenChanged = screenChanged
         self.tracked = tracked; self.trackSec = trackSec; self.trackDataBytes = trackDataBytes; self.onPersonShare = onPersonShare
         self.onPersonDetected = onPersonDetected
+        self.frameImage = frameImage
     }
 }
 

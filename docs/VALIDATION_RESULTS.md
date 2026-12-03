@@ -811,3 +811,18 @@ runs; the panel's session starts/pauses/resumes/stops it.
   seed-size rule, blueprint/plan direction, Tracker click → recipe), StyleCutKit `testMaskTracking`.
 - Left in the copy (generated sequences only): the tracked masks on "Nest Live Test · Nested Sequence 05" V4 and
   "…06" (copy saved). Nothing in the reference sequences, Test Project or the user's original was touched.
+
+### Phone review loop (2026-12-02 late) — round trip works in the simulator
+
+- Paired the iPhone 16 Pro simulator with the running Bridge through the debug path (Bridge runs `xcrun simctl
+  openurl booted <pairing url>`; the secret never left the Bridge). The phone showed "Connected to MacBook Pro (2)".
+- Wrote a test `tap_subject` item with a frame JPEG into `.backend/review/`: within 2 s the badge showed 1, the list
+  row showed the thumbnail fetched over `reviewMedia`, the item screen showed the frame; tapping the face put the
+  marker there and enabled "Use this point". The Bridge wrote `answers/simtest1.json` with `choice:"point"`,
+  `point:{x:0.389,y:0.438}` and the device id, acked, and the question left the phone's list. The test item was
+  then closed (`state: handled`) so the panel would not act on it.
+- Panel side covered by `premiere/test/panel.test.js` (fake Bridge): mask failure → tap_subject asked → point
+  answered → request carries `clickNorm` + tracking → confirm asked → approve → outcome recorded; each answer once.
+- Not yet run live: tap-the-performer through Premiere on NS05 V1 (the dark nested clip), and a real iPhone.
+- Bridge window clicks from the computer-use tools did not register (both modes); the debug pair button also has a
+  file trigger (`.backend/dev/pair-simulator`, DEBUG builds only).

@@ -32,6 +32,18 @@ final class UIAssistRunner: ObservableObject {
     var inbox: URL { root.appendingPathComponent(".backend/uiassist/inbox") }
     var outbox: URL { root.appendingPathComponent(".backend/uiassist/outbox") }
 
+    /// The calibrated Program Monitor view of a capture as a JPEG in .backend/review/media/<name>.jpg; returns the file name.
+    func saveMonitorJPEG(_ shot: Shot, view: UIRect, name: String) -> String? {
+        guard let img = Self.crop(shot, to: view) else { return nil }
+        let store = ReviewStore(root: root)
+        try? store.prepare()
+        let file = name + ".jpg"
+        guard let dest = CGImageDestinationCreateWithURL(store.media.appendingPathComponent(file) as CFURL, "public.jpeg" as CFString, 1, nil)
+        else { return nil }
+        CGImageDestinationAddImage(dest, img, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+        return CGImageDestinationFinalize(dest) ? file : nil
+    }
+
     /// Saves a screen capture next to the results for diagnosis (.backend/uiassist/debug/<name>.png); returns its path.
     func saveDebug(_ image: CGImage, name: String) -> String? {
         let dir = root.appendingPathComponent(".backend/uiassist/debug")
@@ -183,12 +195,15 @@ final class UIAssistRunner: ObservableObject {
         try? await Task.sleep(nanoseconds: 400_000_000)
         // Where to click: the person Vision finds in the Program Monitor on the frame being shown (the exact frame,
         // after every nest, scale and position); else the backend's estimate from the footage (median over the take).
-        let found = Self.personPoint(in: shot, monitor: view)
-        var point: UIPoint? = found?.point
+        // The user's tap on the phone (on this same frame) wins over any detection.
+        let tapped = req.clickNorm.map { UIPoint(x: view.x + $0.x * view.width, y: view.y + $0.y * view.height) }
+        let found = tapped == nil ? Self.personPoint(in: shot, monitor: view) : nil
+        var point: UIPoint? = tapped ?? found?.point
         // Live (NS05 copy, 90 % frame): the foreground fallback picked the lit couch, not the dark performer, and the
         // mask went on the couch. So a mask made there is reported as made on a non-person, for the user to check.
-        var how = found?.isPerson == false ? "foreground object (no person detected; check it is the performer)"
-                                           : "person detected in the Program Monitor"
+        var how = tapped != nil ? "point tapped on the phone"
+            : found?.isPerson == false ? "foreground object (no person detected; check it is the performer)"
+                                       : "person detected in the Program Monitor"
         if point == nil, let subj = req.subject, let sw = req.sourceWidth, let sh = req.sourceHeight {
             point = ProgramMonitorGeometry.subjectScreenPoint(
                 subjectNorm: subj, sourceWidth: sw, sourceHeight: sh, scalePercent: req.scalePercent ?? 100,
@@ -196,8 +211,11 @@ final class UIAssistRunner: ObservableObject {
                 frameWidth: req.frameWidth, frameHeight: req.frameHeight, monitorView: view)
             how = "estimated subject position (no person detected on screen)"
         }
+        // The clean frame, for the phone to show if the mask cannot be made here.
+        let cleanFrame = saveMonitorJPEG(shot, view: view, name: "frame-" + req.requestId)
         guard let point else {
-            return .init(requestId: req.requestId, status: .needsUser, detail: "no person found in the Program Monitor and no subject estimate")
+            return .init(requestId: req.requestId, status: .needsUser, detail: "no person found in the Program Monitor and no subject estimate",
+                         frameImage: cleanFrame)
         }
         // Effect Controls lists each mask as "Object Mask (01)", "(02)", …: count them now to see a new one appear.
         let masksBefore = Self.countText(in: shot.image, matching: Self.isMaskLabel)
@@ -252,7 +270,7 @@ final class UIAssistRunner: ObservableObject {
         guard seen else {
             return .init(requestId: req.requestId, status: .needsUser,
                          detail: "clicked the \(how) \(clicks)× (preview \(previewSeen ? "seen" : "not seen")) but no new Object Mask appeared in Effect Controls",
-                         clickedAt: point, maskSeen: false)
+                         clickedAt: point, maskSeen: false, frameImage: cleanFrame)
         }
         guard let direction = req.tracking else {
             return .init(requestId: req.requestId, status: .needsUser,
@@ -261,9 +279,11 @@ final class UIAssistRunner: ObservableObject {
         }
         let t = await trackNewestMask(req, direction: direction, app: app, view: view)
         let made = "Object Mask created at the \(how) after \(clicks) click(s); "
+        // the mask as it sits now (red tint + outline), for the user to judge on the phone
+        let maskFrame = await captureScreen().flatMap { saveMonitorJPEG($0, view: view, name: "mask-" + req.requestId) }
         return .init(requestId: req.requestId, status: t.tracked ? .done : .needsUser, detail: made + t.detail,
                      clickedAt: point, maskSeen: true, tracked: t.tracked, trackSec: t.sec, trackDataBytes: t.bytes, onPersonShare: t.share,
-                     onPersonDetected: t.byPerson)
+                     onPersonDetected: t.byPerson, frameImage: maskFrame)
     }
 
     /// Tracks the newest Object Mask with its Tracker row button and waits for Premiere to finish. Never presses Stop

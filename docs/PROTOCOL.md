@@ -47,6 +47,11 @@ Control messages carry UTF-8 JSON; `chunk` carries binary.
 | 9 | `verified` | mac→phone | `{transferId, ok:Bool, sha256, relativePath?, error?}` |
 | 10 | `error` | both | `{code, message, transferId?}` |
 | 11 | `ping`/`pong` | both | `{}` keep-alive every 10 s |
+| 12 | `reviewList` | mac→phone | `{items:[ReviewItem]}` open questions, newest first (panel `context` stripped) |
+| 13 | `reviewMediaRequest` | phone→mac | `{itemId, name}` — `name` must be the item's `image` or `video` |
+| 14 | `reviewMedia` | mac→phone | binary: `UInt16 headerLen · JSON {itemId,name} · file bytes` |
+| 15 | `reviewAnswer` | phone→mac | `ReviewAnswer {itemId, choice, point?, note?, answeredAt, deviceId}` |
+| 16 | `reviewAnswerAck` | mac→phone | `{itemId, ok, reason?}` |
 
 ### Transfer rules
 - `chunkSize` default 4 MiB. The phone computes SHA-256 of the file before offering (streaming).
@@ -102,3 +107,23 @@ Job types: `probe_media`, `hash_file`, `analyze_music`, `correct_music`, `sync_t
 UXP cannot run native background watchers. The panel polls `Production.json`'s modification time
 (`fs.lstat`) every 5 s while open and reloads when it changes; new verified media then shows up in
 Import. The Bridge never edits the Premiere project.
+
+## 4. Phone review loop (Premiere asks, the iPhone answers)
+
+Plain files under `<Bridge root>/.backend/review/` so the UXP panel and the Bridge can both use them:
+
+- `items/<itemId>.json` — written by the panel (`premiere/src/review.js` `ask`): `{itemId, kind, title, detail,
+  sequenceName, image?, video?, options?, context, state:"open", createdAt}`. `kind` is `confirm` (approve / reject /
+  skip), `tap_subject` (point / skip), `choose` (`option:<x>` / skip) or `watch_edit` (approve / changes + note).
+  The panel later sets `state` to `handled` (+ `outcome`) or `withdrawn`.
+- `media/<name>` — frames and previews the item names. The Bridge saves Program Monitor frames here itself when an
+  Object Mask fails or needs a look (`frame-<requestId>.jpg`, `mask-<requestId>.jpg`).
+- `answers/<itemId>.json` — written once by the Bridge (`ReviewStore.record`), which refuses unknown, closed or
+  already answered items and answers the kind does not accept; a `point` must be inside 0…1 (top-left origin, of the
+  item's image).
+
+The Bridge rereads `items/` every 2 s and sends `reviewList` to every paired, connected phone when it changes; the
+phone fetches media it lacks and shows a local notification for new items. The panel polls `answers/` every 5 s
+(when idle) and acts: a tapped point re-runs the Object Mask with `clickNorm` (the point in the calibrated monitor
+view) and asks a new `confirm` with the mask picture; approve / reject / skip are recorded as the item's outcome.
+Reference sequences are never touched by an answer.

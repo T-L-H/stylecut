@@ -281,6 +281,40 @@ final class UIAssistTests: XCTestCase {
         XCTAssertEqual(bad.refusalReason(), "unknown tracking direction")
     }
 
+    func testReviewStore() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rv-\(UUID().uuidString)")
+        let store = ReviewStore(root: root)
+        try store.prepare()
+        func put(_ it: ReviewItem) throws { try JSONEncoder().encode(it).write(to: store.items.appendingPathComponent(it.itemId + ".json")) }
+        // the panel writes plain JSON (missing optional fields)
+        try Data(#"{"itemId":"a1","kind":"tap_subject","title":"Tap the performer","createdAt":"2026-12-03T01:00:00Z","image":"a1.jpg"}"#.utf8)
+            .write(to: store.items.appendingPathComponent("a1.json"))
+        try put(ReviewItem(itemId: "b2", kind: .choose, title: "Which take?", createdAt: "2026-12-03T02:00:00Z", options: ["Wide", "Close"]))
+        try put(ReviewItem(itemId: "c3", kind: .confirm, title: "Old", createdAt: "2026-12-03T00:00:00Z", state: "withdrawn"))
+        try Data("{not json".utf8).write(to: store.items.appendingPathComponent("d4.json"))
+        XCTAssertEqual(store.openItems().map(\.itemId), ["b2", "a1"])
+        let now = "2026-12-03T03:00:00Z"
+        XCTAssertFalse(try store.record(ReviewAnswer(itemId: "a1", choice: "point", answeredAt: now)).ok)   // no point
+        XCTAssertFalse(try store.record(ReviewAnswer(itemId: "a1", choice: "point", point: UIPoint(x: 1.2, y: 0.5), answeredAt: now)).ok)
+        XCTAssertFalse(try store.record(ReviewAnswer(itemId: "b2", choice: "option:Medium", answeredAt: now)).ok)
+        XCTAssertFalse(try store.record(ReviewAnswer(itemId: "c3", choice: "approve", answeredAt: now)).ok)   // withdrawn
+        XCTAssertFalse(try store.record(ReviewAnswer(itemId: "zz", choice: "skip", answeredAt: now)).ok)
+        XCTAssertTrue(try store.record(ReviewAnswer(itemId: "a1", choice: "point", point: UIPoint(x: 0.8, y: 0.6), answeredAt: now)).ok)
+        XCTAssertEqual(try store.record(ReviewAnswer(itemId: "a1", choice: "skip", answeredAt: now)).reason, "already answered")
+        XCTAssertTrue(try store.record(ReviewAnswer(itemId: "b2", choice: "option:Close", answeredAt: now)).ok)
+        XCTAssertEqual(store.openItems().map(\.itemId), [])
+        // media only by the names an item gives, never a path
+        try Data([1, 2, 3]).write(to: store.media.appendingPathComponent("a1.jpg"))
+        XCTAssertNotNil(store.mediaFile(itemId: "a1", name: "a1.jpg"))
+        XCTAssertNil(store.mediaFile(itemId: "a1", name: "../items/a1.json"))
+        XCTAssertNil(store.mediaFile(itemId: "a1", name: "other.jpg"))
+        XCTAssertNil(store.item("../x"))
+        let frame = ReviewMediaFrame.encode(ReviewMediaRequest(itemId: "a1", name: "a1.jpg"), Data([9, 8, 7]))
+        let back = try XCTUnwrap(ReviewMediaFrame.decode(frame))
+        XCTAssertEqual(back.0.name, "a1.jpg"); XCTAssertEqual(back.1, Data([9, 8, 7]))
+        XCTAssertEqual(WireType.reviewAnswerAck.rawValue, 16)
+    }
+
     func testReplaySafety() throws {
         func req(_ steps: [ReplayStep]) -> UIAssistRequest {
             UIAssistRequest(requestId: "r", action: .replay, sequenceId: "gen", referenceSequenceId: "ref", slotId: "s", atSec: 1,

@@ -1,0 +1,201 @@
+import SwiftUI
+import AVKit
+import UserNotifications
+import StyleCutKit
+
+/// Questions from Premiere (sent by StyleCut Bridge): confirm a result, tap the performer, pick an option, or watch a
+/// finished edit. The answer goes back to the Mac, where the Premiere panel acts on it.
+
+enum ReviewRoute: Hashable { case list, item(String) }
+
+/// The top of the Productions screen: the Mac link and the open questions.
+struct ReviewEntrySection: View {
+    @ObservedObject var client: TransferClient
+    var body: some View {
+        Section {
+            NavigationLink(value: ReviewRoute.list) {
+                HStack {
+                    Label("Questions from Premiere", systemImage: "questionmark.bubble")
+                    Spacer()
+                    if !client.reviewItems.isEmpty {
+                        Text("\(client.reviewItems.count)").font(.caption.bold()).padding(.horizontal, 8).padding(.vertical, 2)
+                            .background(Capsule().fill(.orange))
+                    }
+                }
+            }
+        } footer: {
+            Text(client.isPaired ? (client.connected ? "Connected to \(client.macName ?? "your Mac")" : client.status)
+                                 : "Pair with your Mac (open a production › Mac › Pair) to get questions here.")
+        }
+    }
+}
+
+struct ReviewListView: View {
+    @ObservedObject var client: TransferClient
+    @State private var notificationsAllowed: Bool?
+    var body: some View {
+        List {
+            if notificationsAllowed == false || notificationsAllowed == nil {
+                Section {
+                    Button("Notify me when Premiere asks something") {
+                        Task {
+                            notificationsAllowed = (try? await UNUserNotificationCenter.current()
+                                .requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+                        }
+                    }
+                } footer: { Text("Notifications arrive while StyleCut is open or was used recently and the phone is on the same network as the Mac.") }
+            }
+            if client.reviewItems.isEmpty {
+                ContentUnavailableView("No questions", systemImage: "checkmark.circle",
+                                       description: Text(client.connected ? "Premiere has nothing to ask right now." : client.status))
+            }
+            ForEach(client.reviewItems) { it in
+                NavigationLink(value: ReviewRoute.item(it.itemId)) { ReviewRow(client: client, item: it) }
+            }
+        }
+        .navigationTitle("Questions")
+        .task {
+            let s = await UNUserNotificationCenter.current().notificationSettings()
+            notificationsAllowed = s.authorizationStatus == .authorized || s.authorizationStatus == .provisional
+        }
+    }
+}
+
+struct ReviewRow: View {
+    @ObservedObject var client: TransferClient
+    let item: ReviewItem
+    var body: some View {
+        HStack(spacing: 12) {
+            Group {
+                if let u = client.media(item, item.image), let img = UIImage(contentsOfFile: u.path) {
+                    Image(uiImage: img).resizable().scaledToFill()
+                } else {
+                    Image(systemName: icon).font(.title2).foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 44, height: 60).clipShape(RoundedRectangle(cornerRadius: 6)).background(Color.black.opacity(0.3))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title).font(.headline).lineLimit(2)
+                if let s = item.sequenceName { Text(s).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            }
+        }
+    }
+    var icon: String {
+        switch item.kind { case .confirm: "checkmark.seal"; case .tapSubject: "hand.tap"; case .choose: "list.bullet"; case .watchEdit: "play.rectangle" }
+    }
+}
+
+struct ReviewItemView: View {
+    @ObservedObject var client: TransferClient
+    let itemId: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var tap: CGPoint?          // 0…1 in the picture
+    @State private var note = ""
+    @State private var sending = false
+    @State private var error: String?
+    @State private var done = false
+
+    var item: ReviewItem? { client.reviewItems.first { $0.itemId == itemId } }
+
+    var body: some View {
+        ScrollView {
+            if let it = item {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(it.title).font(.title3.bold())
+                    if let d = it.detail { Text(d).foregroundStyle(.secondary) }
+                    media(it)
+                    if it.kind == .confirm || it.kind == .watchEdit {
+                        TextField(it.kind == .watchEdit ? "What should change? (optional)" : "Note (optional)", text: $note, axis: .vertical)
+                            .textFieldStyle(.roundedBorder).lineLimit(1...4)
+                    }
+                    buttons(it)
+                    if let e = error { Text(e).foregroundStyle(.red).font(.callout) }
+                }.padding()
+            } else if done {
+                ContentUnavailableView("Answered", systemImage: "checkmark.circle.fill", description: Text("Sent to your Mac."))
+            } else {
+                ContentUnavailableView("Already answered", systemImage: "checkmark.circle", description: Text("This question is no longer open."))
+            }
+        }
+        .navigationTitle(item.map { $0.sequenceName ?? "Question" } ?? "Question")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder func media(_ it: ReviewItem) -> some View {
+        if let v = client.media(it, it.video) {
+            VideoPlayer(player: AVPlayer(url: v)).aspectRatio(9 / 16, contentMode: .fit).frame(maxHeight: 520)
+        } else if let u = client.media(it, it.image), let img = UIImage(contentsOfFile: u.path) {
+            if it.kind == .tapSubject {
+                TapPicture(image: img, tap: $tap)
+                Text(tap == nil ? "Tap the performer in the picture." : "Tap again to move the point.").font(.callout)
+            } else {
+                Image(uiImage: img).resizable().scaledToFit().frame(maxHeight: 520).frame(maxWidth: .infinity)
+            }
+        } else if it.image != nil || it.video != nil {
+            ProgressView("Loading from the Mac…").frame(maxWidth: .infinity, minHeight: 200)
+        }
+    }
+
+    @ViewBuilder func buttons(_ it: ReviewItem) -> some View {
+        VStack(spacing: 10) {
+            switch it.kind {
+            case .confirm:
+                answerButton("Looks right", "approve", prominent: true)
+                answerButton("Not right", "reject")
+                answerButton("Skip for now", "skip", subtle: true)
+            case .tapSubject:
+                answerButton("Use this point", "point", prominent: true, enabled: tap != nil)
+                answerButton("Skip this mask", "skip", subtle: true)
+            case .choose:
+                ForEach(it.options ?? [], id: \.self) { o in answerButton(o, "option:" + o, prominent: true) }
+                answerButton("Skip", "skip", subtle: true)
+            case .watchEdit:
+                answerButton("Approve export", "approve", prominent: true)
+                answerButton("Needs changes", "changes", enabled: !note.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }.disabled(sending)
+    }
+
+    @ViewBuilder func answerButton(_ title: String, _ choice: String, prominent: Bool = false, subtle: Bool = false, enabled: Bool = true) -> some View {
+        let b = Button { send(choice) } label: { Text(title).frame(maxWidth: .infinity).padding(.vertical, 4) }
+            .disabled(!enabled)
+        if prominent { b.buttonStyle(.borderedProminent) } else if subtle { b.buttonStyle(.borderless) } else { b.buttonStyle(.bordered) }
+    }
+
+    func send(_ choice: String) {
+        sending = true; error = nil
+        let a = ReviewAnswer(itemId: itemId, choice: choice, point: choice == "point" ? tap.map { UIPoint(x: $0.x, y: $0.y) } : nil,
+                             note: note.isEmpty ? nil : note, answeredAt: ISO8601DateFormatter().string(from: Date()))
+        Task {
+            let ack = await client.answer(a)
+            sending = false
+            if ack.ok { done = true; dismiss() } else { error = ack.reason ?? "The Mac did not take the answer." }
+        }
+    }
+}
+
+/// The frame, fitted to the width; a tap marks a point (0…1 of the picture, top-left origin).
+struct TapPicture: View {
+    let image: UIImage
+    @Binding var tap: CGPoint?
+    var body: some View {
+        let aspect = image.size.width / max(1, image.size.height)
+        GeometryReader { g in
+            ZStack(alignment: .topLeading) {
+                Image(uiImage: image).resizable().frame(width: g.size.width, height: g.size.height)
+                if let t = tap {
+                    Circle().stroke(.yellow, lineWidth: 3).frame(width: 34, height: 34)
+                        .overlay(Circle().fill(.yellow).frame(width: 6, height: 6))
+                        .position(x: t.x * g.size.width, y: t.y * g.size.height)
+                }
+            }
+            .contentShape(Rectangle())
+            .gesture(SpatialTapGesture().onEnded { e in
+                tap = CGPoint(x: min(1, max(0, e.location.x / g.size.width)), y: min(1, max(0, e.location.y / g.size.height)))
+            })
+        }
+        .aspectRatio(aspect, contentMode: .fit)
+        .frame(maxHeight: 520)
+        .frame(maxWidth: .infinity)
+    }
+}

@@ -215,6 +215,57 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
     assert.ok(requests[0].subject && requests[0].frameWidth === 1080);
   } finally { clearInterval(bridge); }
 
+  // ---- phone review loop: the Bridge cannot place the mask → the phone is asked to tap the performer → the mask is
+  // made where the user tapped (and tracked) → the phone is asked to confirm it → approved
+  const { handleAnswers } = require("../src/uiassist");
+  const reviewDir = path.join(root, ".backend/review");
+  const requests2 = [];
+  const bridge2 = setInterval(() => {
+    if (!fs.existsSync(inbox)) return;
+    for (const f of fs.readdirSync(inbox).filter((x) => x.endsWith(".json"))) {
+      const req = JSON.parse(fs.readFileSync(path.join(inbox, f), "utf-8"));
+      fs.unlinkSync(path.join(inbox, f));
+      requests2.push(req);
+      const tapped = !!req.clickNorm;
+      fs.writeFileSync(path.join(outbox, `${req.requestId}.json`), JSON.stringify({
+        requestId: req.requestId, status: tapped ? "done" : "needs_user", maskSeen: tapped, tracked: tapped,
+        detail: tapped ? "Object Mask created at the point tapped on the phone; tracked both" : "no person found",
+        frameImage: `${tapped ? "mask" : "frame"}-${req.requestId}.jpg` }));
+    }
+  }, 50);
+  const answer = (itemId, a) => {
+    fs.mkdirSync(path.join(reviewDir, "answers"), { recursive: true });
+    fs.writeFileSync(path.join(reviewDir, "answers", `${itemId}.json`), JSON.stringify({ itemId, answeredAt: "now", ...a }));
+  };
+  const item = (id) => JSON.parse(fs.readFileSync(path.join(reviewDir, "items", `${id}.json`), "utf-8"));
+  try {
+    const one = { ...res, uiAssist: res.uiAssist.filter((u) => u.action === "object_mask").slice(0, 1)
+                                   .map((u) => ({ ...u, status: "pending", tracking: "both" })) };
+    const ua2 = await runUIAssist(root, one, plan, ref.guid.toString());
+    const u = ua2[0];
+    assert.strictEqual(u.status, "unverified");
+    const asked = item(u.reviewItemId);
+    assert.strictEqual(asked.kind, "tap_subject");
+    assert.ok(asked.image.startsWith("frame-") && asked.state === "open" && asked.context.frameSec >= u.atSec);
+    assert.ok(!asked.context.referenceSequenceIds.includes(asked.context.sequenceId));
+    assert.deepStrictEqual(await handleAnswers(root), []);           // nothing answered yet
+    answer(u.reviewItemId, { choice: "point", point: { x: 0.8, y: 0.6 } });
+    const lines = await handleAnswers(root);
+    assert.match(lines[0], /mask made where you tapped and tracked/);
+    const tapReq = requests2[requests2.length - 1];
+    assert.deepStrictEqual(tapReq.clickNorm, { x: 0.8, y: 0.6 });
+    assert.strictEqual(tapReq.tracking, "both");
+    assert.notStrictEqual(tapReq.sequenceId, ref.guid.toString());
+    assert.strictEqual(item(u.reviewItemId).state, "handled");
+    const confirmId = fs.readdirSync(path.join(reviewDir, "items")).map((f) => f.slice(0, -5))
+      .find((id) => item(id).kind === "confirm" && item(id).state === "open");
+    assert.ok(confirmId && item(confirmId).image.startsWith("mask-"));
+    answer(confirmId, { choice: "approve" });
+    assert.match((await handleAnswers(root))[0], /mask approved/);
+    assert.strictEqual(item(confirmId).outcome, "approved");
+    assert.deepStrictEqual(await handleAnswers(root), []);           // each answer is acted on once
+  } finally { clearInterval(bridge2); }
+
   // ---- a 16:9 version of the same song: frame changes, clips get subject-aware Motion values
   const pr2 = job("plan_generation", { productionDir: dir, blueprintPath: ar.blueprintPath, targetSongIds: [song2.songId],
                                        aspectRatio: { width: 16, height: 9 } });

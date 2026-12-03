@@ -18,8 +18,14 @@ final class BridgeService: ObservableObject {
     private var listener: NWListener?
     private var sessions: [ObjectIdentifier: PeerSession] = [:]
     let pairing: PairingPayload
+    /// Questions from the Premiere panel for the phone (StyleCutKit Review.swift).
+    let review: ReviewStore
+    @Published var openReview: [ReviewItem] = []
+    private var reviewTimer: Timer?
+    private var reviewSignature = ""
 
     init(root: URL, pairing: PairingPayload) {
+        self.review = ReviewStore(root: root)
         self.store = ManifestStore(root: root)
         self.receiver = Receiver(store: store)
         self.pairing = pairing
@@ -44,9 +50,25 @@ final class BridgeService: ObservableObject {
             l.start(queue: .main)
             listener = l
         } catch { note("Could not start listener: \(error.localizedDescription)") }
+        try? review.prepare()
+        // The panel writes question files; look every 2 s and send the open ones to every paired phone on change.
+        reviewTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshReview() }
+        }
+        refreshReview()
     }
 
-    func stop() { listener?.cancel(); listener = nil; listening = false }
+    func stop() { listener?.cancel(); listener = nil; listening = false; reviewTimer?.invalidate(); reviewTimer = nil }
+
+    func refreshReview(force: Bool = false) {
+        let items = review.openItems()
+        let sig = items.map { "\($0.itemId):\($0.image ?? ""):\($0.video ?? "")" }.joined(separator: ",")
+        guard force || sig != reviewSignature else { return }
+        if items.count > openReview.count { note("Review: \(items.count) open question(s) for the phone") }
+        reviewSignature = sig
+        openReview = items
+        for s in sessions.values where s.deviceId != nil { s.sendReviewList(items) }
+    }
 
     private func accept(_ conn: NWConnection) {
         let s = PeerSession(connection: conn, service: self)
@@ -65,6 +87,11 @@ final class PeerSession {
     var deviceId: String?
 
     init(connection: NWConnection, service: BridgeService) { self.connection = connection; self.service = service }
+
+    func sendReviewList(_ items: [ReviewItem]) {
+        // the panel's context stays on the Mac
+        connection.sendJSON(.reviewList, ReviewList(items: items.map { var i = $0; i.context = nil; return i }))
+    }
 
     func start() {
         connection.stateUpdateHandler = { [weak self] state in
@@ -99,6 +126,7 @@ final class PeerSession {
                 deviceId = h.deviceId
                 service.peers = Array(Set(service.peers + [h.deviceId]))
                 connection.sendJSON(.hello, Hello(deviceId: service.pairing.bridgeId, appVersion: "0.1", role: "bridge"))
+                sendReviewList(service.openReview)
             case .manifest:
                 let v = try JSONDecoder().decode(JSONValue.self, from: data)
                 let (dir, m) = try await service.store.mergeFromDevice(v)
@@ -126,6 +154,21 @@ final class PeerSession {
                 connection.sendJSON(.verified, v)
             case .ping:
                 connection.sendMessage(.ping, Data("{}".utf8))
+            case .reviewMediaRequest:
+                let r = try JSONDecoder().decode(ReviewMediaRequest.self, from: data)
+                guard let url = service.review.mediaFile(itemId: r.itemId, name: r.name) else {
+                    connection.sendJSON(.error, WireError(code: "no_media", message: "no \(r.name) for this question")); return
+                }
+                let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
+                connection.sendMessage(.reviewMedia, ReviewMediaFrame.encode(r, bytes))
+            case .reviewAnswer:
+                let a = try JSONDecoder().decode(ReviewAnswer.self, from: data)
+                var answer = a
+                answer.deviceId = deviceId
+                let ack = try service.review.record(answer)
+                service.note(ack.ok ? "Review answered: \(a.choice) (\(a.itemId.prefix(8)))" : "Review answer refused: \(ack.reason ?? "")")
+                connection.sendJSON(.reviewAnswerAck, ack)
+                service.refreshReview(force: true)
             default:
                 break
             }

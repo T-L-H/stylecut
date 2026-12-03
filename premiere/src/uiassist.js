@@ -7,6 +7,7 @@ const { ppro } = P;
 const storage = require("./storage");
 const { readSequence } = require("./snapshot");
 const { uuid, safe } = require("./util");
+const review = require("./review");
 
 async function clipAt(seq, trackIndex, atSec, kind = "video") {
   const track = kind === "audio" ? await seq.getAudioTrack(trackIndex) : await seq.getVideoTrack(trackIndex);
@@ -200,7 +201,7 @@ async function replayStep(root, seq, u, req, signal) {
   }
 }
 
-async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress, signal } = {}) {
+async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress, signal, askPhone = true } = {}) {
   const proj = await P.project();
   // Never the reference or any of its nested sequences (nests: each entry names the copied sequence it lives in).
   const refs = new Set([referenceSequenceId, ...(result.referenceSequenceIds || [])]);
@@ -226,7 +227,8 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
     const clip = await clipAt(seq, u.trackIndex, u.atSec + 0.01, kind);
     if (!clip) { u.status = "failed"; u.detail = "clip not found"; continue; }
     // set_text: the middle of the word's time, where it is fully on screen
-    await seq.setPlayerPosition(P.secs(u.action === "set_text" ? (u.atSec + u.endSec) / 2 : u.atSec + Math.min(0.5, (u.endSec - u.atSec) / 2)));
+    let frameSec = u.action === "set_text" ? (u.atSec + u.endSec) / 2 : u.atSec + Math.min(0.5, (u.endSec - u.atSec) / 2);
+    await seq.setPlayerPosition(P.secs(frameSec));
     ppro.TrackItemSelection.createEmptySelection((sel) => { sel.addItem(clip, true); seq.setSelection(sel); });
     // live: the first step right after opening a sequence found Clip › Speed/Duration greyed out; let it settle
     await new Promise((r) => setTimeout(r, 500));
@@ -289,7 +291,8 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
       const len = u.endSec - u.atSec;
       for (const f of [0.5, 0.25, 0.75, 0.9]) {
         if (signal && signal.aborted) break;
-        await seq.setPlayerPosition(P.secs(u.atSec + len * f));
+        frameSec = u.atSec + len * f;
+        await seq.setPlayerPosition(P.secs(frameSec));
         await new Promise((r) => setTimeout(r, 1200));
         const tryId = uuid();
         await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${tryId}.json`), { ...req, requestId: tryId });
@@ -346,10 +349,97 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
     } else {
       u.status = res.status;  // refused / failed
     }
+    if (u.action === "object_mask" && (u.status !== "verified" || u.review) && askPhone) {
+      await askAboutMask(root, u, res, { sequenceId: seqId, sequenceName: seq.name, frameSec, referenceSequenceIds: [...refs] });
+    }
     if (onProgress) onProgress((i + 1) / items.length);
     if (signal && signal.aborted) break;
   }
   return result.uiAssist;
 }
 
-module.exports = { runUIAssist };
+// What the phone is asked when an Object Mask needs the user (no babysitting at the Mac): the frame the Bridge saw.
+//  - no mask could be made → "tap the performer" (the Bridge then masks at that point and tracks it);
+//  - a mask made but not proven on a detected person → "is the mask on the performer?".
+async function askAboutMask(root, u, res, where) {
+  if (!res.frameImage) return;
+  const context = { for: null, slotId: u.slotId, name: u.name, sequenceId: where.sequenceId, trackIndex: u.trackIndex,
+                    atSec: u.atSec, endSec: u.endSec, frameSec: where.frameSec, tracking: u.tracking || null,
+                    referenceSequenceIds: where.referenceSequenceIds };
+  if (!res.maskSeen) {
+    u.reviewItemId = await review.ask(root, { kind: "tap_subject", title: "Tap the performer for the Object Mask",
+      detail: `${u.name}: StyleCut could not find the performer on this frame.`, sequenceName: where.sequenceName,
+      image: res.frameImage, context: { ...context, for: "object_mask" } });
+  } else {
+    u.reviewItemId = await review.ask(root, { kind: "confirm", title: "Is the mask on the performer?",
+      detail: `${u.name}: ${res.tracked ? "masked and tracked" : "masked (not tracked)"} — the red area is the mask.`,
+      sequenceName: where.sequenceName, image: res.frameImage, context: { ...context, for: "mask_check" } });
+  }
+  u.detail = `${u.detail || ""} — asked on the phone`;
+}
+
+// Makes an Object Mask where the user tapped on the phone (0…1 of the frame the Bridge showed), on that same frame,
+// and tracks it as planned. Returns the Bridge's result.
+async function maskAtPoint(root, ctx, point, signal) {
+  const proj = await P.project();
+  if ((ctx.referenceSequenceIds || []).includes(ctx.sequenceId)) throw new Error("Refusing to act on the reference sequence");
+  const seq = await P.sequenceById(proj, ctx.sequenceId);
+  if (!seq) throw new Error("sequence not found");
+  if (typeof proj.openSequence === "function") await safe(() => proj.openSequence(seq), null);
+  await proj.setActiveSequence(seq);
+  await new Promise((r) => setTimeout(r, 600));
+  const front = await safe(() => proj.getActiveSequence(), null);
+  if (!front || front.guid.toString() !== ctx.sequenceId) throw new Error("could not bring the generated sequence to the Timeline");
+  const clip = await clipAt(seq, ctx.trackIndex, ctx.atSec + 0.01);
+  if (!clip) throw new Error("clip not found");
+  await seq.setPlayerPosition(P.secs(ctx.frameSec));
+  ppro.TrackItemSelection.createEmptySelection((sel) => { sel.addItem(clip, true); seq.setSelection(sel); });
+  await new Promise((r) => setTimeout(r, 800));
+  const frame = await seq.getFrameSize();
+  const requestId = uuid();
+  const req = { requestId, action: "object_mask", sequenceId: ctx.sequenceId, referenceSequenceId: (ctx.referenceSequenceIds || [])[0] || "none",
+                slotId: ctx.slotId || "phone", atSec: ctx.atSec, trackIndex: ctx.trackIndex, frameWidth: frame.width, frameHeight: frame.height,
+                sequenceName: seq.name, clickNorm: { x: point.x, y: point.y } };
+  if (ctx.tracking) { req.tracking = ctx.tracking; req.projectPath = proj.path; req.clipSec = ctx.endSec - ctx.atSec; }
+  const waitMs = req.tracking ? Math.min(1800, Math.max(180, req.clipSec * 25)) * 1000 + 120000 : 120000;
+  await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${requestId}.json`), req);
+  return waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), waitMs, signal);
+}
+
+// Acts on the phone's answers; returns one line per answer for the panel to show.
+async function handleAnswers(root, { signal } = {}) {
+  const lines = [];
+  for (const { item, answer } of await review.answered(root)) {
+    const ctx = item.context || {};
+    const what = ctx.name || item.title;
+    if (answer.choice === "skip") { await review.close(root, item.itemId, "handled", "skipped"); lines.push(`${what}: skipped on the phone`); continue; }
+    if (ctx.for === "object_mask" && answer.choice === "point" && answer.point) {
+      let res;
+      try { res = await maskAtPoint(root, ctx, answer.point, signal); }
+      catch (e) { await review.close(root, item.itemId, "handled", `failed: ${e.message}`); lines.push(`${what}: ${e.message}`); continue; }
+      await review.close(root, item.itemId, "handled", `${res.status}: ${res.detail}`);
+      if (res.maskSeen) {
+        // show the user the mask where they tapped (tracked as in the master edit) and let them confirm it
+        await askAboutMask(root, { slotId: ctx.slotId, name: ctx.name, trackIndex: ctx.trackIndex, atSec: ctx.atSec, endSec: ctx.endSec,
+                                   tracking: ctx.tracking }, res,
+                           { sequenceId: ctx.sequenceId, sequenceName: item.sequenceName, frameSec: ctx.frameSec,
+                             referenceSequenceIds: ctx.referenceSequenceIds });
+        lines.push(`${what}: mask made where you tapped${res.tracked ? " and tracked" : ""} — confirm it on the phone`);
+      } else {
+        lines.push(`${what}: no mask where you tapped (${res.detail})`);
+      }
+      continue;
+    }
+    if (ctx.for === "mask_check") {
+      const ok = answer.choice === "approve";
+      await review.close(root, item.itemId, "handled", ok ? "approved" : `rejected${answer.note ? `: ${answer.note}` : ""}`);
+      lines.push(`${what}: mask ${ok ? "approved" : "rejected — fix it in Premiere"} on the phone${answer.note ? ` (“${answer.note}”)` : ""}`);
+      continue;
+    }
+    await review.close(root, item.itemId, "handled", `${answer.choice}${answer.note ? `: ${answer.note}` : ""}`);
+    lines.push(`${item.title}: ${answer.choice} on the phone`);
+  }
+  return lines;
+}
+
+module.exports = { runUIAssist, handleAnswers, maskAtPoint };
