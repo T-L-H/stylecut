@@ -1154,11 +1154,14 @@ async function buildSequence(live, plan, mine, ctx) {
   if (mineTr.length) await phase("Transitions", () => addTransitions(live, mineTr, report, stayed));
   try {
     const added = await live.run("muting camera audio", async ({ seq }) => {
-      if ((await seq.getAudioTrackCount()) <= cameraAudioTrack) return false;
-      await soft(async () => (await seq.getAudioTrack(cameraAudioTrack)).setMute(true));
-      return true;
+      const n = await seq.getAudioTrackCount();
+      if (n <= cameraAudioTrack) return 0;
+      // A StyleCut Remote take has two audio tracks (iPhone mic, then the "Song" copy of the playback), so placing it
+      // can add more than one track: mute every track added for camera audio, or the song would play twice.
+      for (let k = cameraAudioTrack; k < n; k++) await soft(async () => (await seq.getAudioTrack(k)).setMute(true));
+      return n - cameraAudioTrack;
     });
-    if (added) report.warnings.push("Camera audio from takes was placed on the last audio track (muted). Delete it if unwanted.");
+    if (added) report.warnings.push(`Camera audio from takes was placed on the last ${added > 1 ? `${added} audio tracks` : "audio track"} (muted). Delete ${added > 1 ? "them" : "it"} if unwanted.`);
   } catch (e) { report.warnings.push(`The camera audio track could not be muted (${e.message}).`); }
   return placed;
 }

@@ -839,7 +839,8 @@ runs; the panel's session starts/pauses/resumes/stops it.
 1. `EncoderManager.exportSequence` in Premiere 27.0: run `__dev('export_probe').api()` then
    `__dev('export_probe').run("<generated sequence>", "preview")` in the UXP console (project copy only). The export
    code assumes `getManager()` / `exportSequence(seq, ExportType.IMMEDIATELY, out, preset, true)`.
-2. A Remote take with two audio tracks placed by the generator: check that only the mic track (or no take audio)
-   lands in the generated sequence — the song track must not double the music.
+2. A Remote take with two audio tracks placed by the generator: the generator now mutes *every* audio track added
+   for camera audio (2026-12-03), but where the reference kept a take's own audio in a slot, the second track may
+   land on the track below that slot — check live and decide (mute it, or place only the mic channel).
 3. UXP Developer Tools: the console window showed "(no item selected)" and ignored input at 00:13; its main window was
    minimised and could not be restored from the background. Reopen UDT and press Debug on StyleCut before live runs.
