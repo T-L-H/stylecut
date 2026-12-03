@@ -6,6 +6,17 @@
 > **Resolved (09:18):** the Keychain prompt was answered by hand; the rebuilt Bridge started the backend with the
 > tempo fix. Section D followed.
 
+## 8 songs × 4 camera setups (2026-12-03)
+
+`premiere/test/scale.test.js` (fake Premiere + real backend): master once, 7 songs made in Adaptive and planned in Strict.
+Checked: only each song's own takes, every cut on that song's beats, the "not my style" blur never comes back,
+Song Seven's missing Top setup reported (never filled from another song), the master unchanged, ≤ 25 transactions per
+song, profile sees the verdicts. **It found and fixed three real bugs:**
+- Adaptive placed clips from a section the target song does not have (Song Three: a bridge instead of a second verse)
+  by beat count, on top of the chorus; they are now left out with a plain reason ("this song has no second verse").
+- A clip trimmed to zero length was still placed, and Premiere refused it (generation stopped); now dropped and reported.
+- The style profile missed a production kept outside `<root>/Productions`; the open production is now always included.
+
 ## Strict or Adaptive on the phone (2026-12-03)
 
 | What | Where it ran | Result |

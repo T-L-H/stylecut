@@ -452,3 +452,24 @@ def test_mode_previews_render_both_modes_without_saving_plans(world, tmp_path):
         f = tmp_path / "media" / e["video"]
         assert f.exists() and abs(md.probe(f)["durationSec"] - r["durationSec"]) < 0.3
     assert not (prod_dir / "Metadata" / "Plans").exists()
+
+
+def test_adaptive_leaves_out_sections_the_song_does_not_have(world):
+    """Target with a bridge where the master has its second verse: those clips are left out with a plain reason
+    (never placed by beat count on top of another section), a clip ending at a section change ends at its own
+    section's end, and nothing is placed with no length."""
+    p, songs, angles, takes, intro = world
+    s1, s2, _ = songs
+    seq = reference_sequence(p, songs, angles, intro)
+    ref_music = music_analysis(120, [("verse", 4), ("chorus", 4), ("verse", 4)])
+    blue = bp.build_blueprint(seq, p, s1["songId"], ref_music)
+    tgt_music = music_analysis(96, [("verse", 2), ("chorus", 4), ("bridge", 2)])   # verse 5 s, chorus 5-15, bridge
+    m = mapping.auto_map(blue, p, s2["songId"])
+    out = plan.build_plan(blue, m, p, s2["songId"], ref_music, tgt_music)
+    perf = sorted((x for x in out["placements"] if x["role"] == "performance"), key=lambda x: x["startSec"])
+    assert all(x["endSec"] - x["startSec"] > 1 / 30 for x in out["placements"])
+    chorus = next(x for x in perf if x["refStartSec"] == 10.0)
+    assert abs(chorus["startSec"] - (2.0 + 5.0)) < 1 / 30 and abs(chorus["endSec"] - (2.0 + 15.0)) < 1 / 30
+    assert not any(x["refStartSec"] == 18.0 for x in perf)                        # the master's second verse
+    assert any("no second verse" in w for w in out["warnings"])
+    assert any("bridge" in w and "no reference counterpart" in w for w in out["warnings"])

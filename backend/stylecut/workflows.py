@@ -604,7 +604,7 @@ def decision_previews(params, progress=None, cancel=None):
 
 def _profile_hints(prod_dir: Path, rec: dict | None) -> dict:
     from . import preferences
-    prof = preferences.rebuild(_stylecut_root(prod_dir))
+    prof = preferences.rebuild(_stylecut_root(prod_dir), (prod_dir,))
     return preferences.hints(prof, rec, Production.load(prod_dir).id)
 
 
@@ -614,7 +614,7 @@ def editor_profile(params, progress=None, cancel=None):
     from . import preferences
     prod_dir = Path(params["productionDir"])
     root = _stylecut_root(prod_dir)
-    prof = preferences.rebuild(root)
+    prof = preferences.rebuild(root, (prod_dir,))
     rec_path = prod_dir / "Metadata" / "DecisionRecord.json"
     rec = read_json(rec_path) if rec_path.exists() else None
     pid = Production.load(prod_dir).id
@@ -627,7 +627,7 @@ def set_preference(params, progress=None, cancel=None):
     from . import preferences
     prod_dir = Path(params["productionDir"])
     prof = preferences.set_choice(_stylecut_root(prod_dir), params["key"], scope=params.get("scope"),
-                                  forgotten=params.get("forgotten"))
+                                  forgotten=params.get("forgotten"), extra=(prod_dir,))
     hit = next((p for p in prof["preferences"] if p["key"] == params["key"]), None)
     return {"preference": hit, "version": prof["version"]}
 

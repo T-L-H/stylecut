@@ -144,10 +144,15 @@ def profile_dir(root: Path) -> Path:
     return Path(root) / "Profile"
 
 
-def collect_records(root: Path) -> list[dict]:
+def collect_records(root: Path, extra: tuple = ()) -> list[dict]:
+    """Every production under <root>/Productions, plus `extra` production folders kept elsewhere (the open one)."""
     out = []
     prods = Path(root) / "Productions"
-    for pj in sorted(prods.glob("*/Production.json")) if prods.exists() else []:
+    found = sorted(prods.glob("*/Production.json")) if prods.exists() else []
+    seen = {pj.parent.resolve() for pj in found}
+    found += [Path(d) / "Production.json" for d in extra
+              if Path(d).resolve() not in seen and (Path(d) / "Production.json").exists()]
+    for pj in found:
         rec_path = pj.parent / "Metadata" / "DecisionRecord.json"
         if not rec_path.exists():
             continue
@@ -175,12 +180,12 @@ def collect_notes(root: Path, limit: int = 200) -> list[dict]:
     return notes[-limit:]
 
 
-def rebuild(root: Path) -> dict:
+def rebuild(root: Path, extra: tuple = ()) -> dict:
     d = profile_dir(root)
     cur = d / "EditorProfile.json"
     previous = read_json(cur) if cur.exists() else None
     choices = read_json(d / "choices.json") if (d / "choices.json").exists() else {}
-    prof = build_profile(collect_records(root), collect_notes(root), choices, previous)
+    prof = build_profile(collect_records(root, extra), collect_notes(root), choices, previous)
     if previous is None or prof["version"] != previous.get("version"):
         if previous is not None:
             atomic_write_json(d / "history" / f"v{previous['version']}.json", previous)
@@ -188,7 +193,8 @@ def rebuild(root: Path) -> dict:
     return prof
 
 
-def set_choice(root: Path, key: str, *, scope: str | None = None, forgotten: bool | None = None) -> dict:
+def set_choice(root: Path, key: str, *, scope: str | None = None, forgotten: bool | None = None,
+               extra: tuple = ()) -> dict:
     d = profile_dir(root)
     path = d / "choices.json"
     choices = read_json(path) if path.exists() else {}
@@ -200,4 +206,4 @@ def set_choice(root: Path, key: str, *, scope: str | None = None, forgotten: boo
     if forgotten is not None:
         c["forgotten"] = bool(forgotten)
     atomic_write_json(path, choices)
-    return rebuild(root)
+    return rebuild(root, extra)
