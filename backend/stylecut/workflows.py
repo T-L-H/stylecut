@@ -399,7 +399,9 @@ def analyze_reference(params, progress=None, cancel=None):
     song = prod.song(song_id)
     song["referenceStatus"] = "reference"
     prod.save(prod_dir)
+    record_path = write_decision_record(prod_dir, prod, blue, music_a)
     return {"blueprintPath": str(bp_path), "profilePath": str(prof_path), "techniquesPath": str(tech_path),
+            "decisionRecordPath": str(record_path),
             "blueprintId": blue["blueprintId"], "profileId": prof["profileId"], "warnings": blue["warnings"],
             "unsupported": blue["unsupported"], "metrics": prof["metrics"]}
 

@@ -44,3 +44,13 @@ test("tutorial pages are short and complete", () => {
   assert.ok(PAGES.length >= 5);
   for (const p of PAGES) assert.ok(p.title && p.body && p.body.length < 400, p.title);
 });
+test("after learning, the teach step links to the decisions still to review", () => {
+  const S = base();
+  S.reference = { songId: "s1", reusedConfirmed: true };
+  S.blueprint = { referenceSongId: "s1", referenceSequenceName: "M" };
+  S.decisionRecord = { decisions: [{ approved: null }, { approved: true }, { approved: null }] };
+  const link = steps(S)[1].secondary[0];
+  assert.deepStrictEqual(link, { advanced: "decisions", label: "Review 2" });
+  S.decisionRecord.decisions.forEach((d) => { d.approved = false; });
+  assert.strictEqual(steps(S)[1].secondary[0].label, "What I learned");
+});

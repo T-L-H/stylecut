@@ -23,7 +23,7 @@ const S = {
 const SECTIONS = [
   ["guide", "Home"], ["production", "Production"], ["import", "Import"], ["media", "Media"], ["reference", "Reference"],
   ["learning", "Learning"], ["history", "History"], ["analyze", "Analyze"], ["profile", "Style"],
-  ["techniques", "Techniques"], ["mapping", "Mapping"], ["sync", "Sync"], ["music", "Music"],
+  ["decisions", "What I learned"], ["techniques", "Techniques"], ["mapping", "Mapping"], ["sync", "Sync"], ["music", "Music"],
   ["generate", "Replicate"], ["generated", "Generated"], ["diagnostics", "Diagnostics"],
 ];
 
@@ -117,7 +117,8 @@ async function loadProduction(dir) {
     if (await storage.exists(lp)) S.lyrics[s.songId] = await storage.readJson(lp);
   }
   const dp = meta("DecisionRecord.json");
-  S.decisionCounts = (await storage.exists(dp)) ? (await storage.readJson(dp)).counts : null;
+  S.decisionRecord = (await storage.exists(dp)) ? await storage.readJson(dp) : null;
+  S.decisionCounts = S.decisionRecord ? S.decisionRecord.counts : null;
   const tp = meta("Techniques.json");
   S.techniques = (await storage.exists(tp)) ? (await storage.readJson(tp)).techniques : [];
   const rp = meta("Reference.json");
@@ -151,14 +152,14 @@ function modePicker() {
 views.guide = () => {
   const steps = guide.steps(S);
   const mark = (st, i) => st.state === "done" ? "✓" : String(i + 1);
-  const btn = (b, cls = "") => `<button class="${cls}" data-action="${esc(b.action)}">${esc(b.label)}</button>`;
+  const btn = (b, cls = "") => `<button class="${cls}" ${b.advanced ? `data-advanced="${esc(b.advanced)}"` : `data-action="${esc(b.action)}"`}>${esc(b.label)}</button>`;
   const doneCount = steps.filter((x) => x.state === "done").length;
   return `<div class="stepbar">${steps.map((st) => `<span class="${st.state}"></span>`).join("")}</div>
     <div class="muted small">${doneCount} of ${steps.length} steps done</div>
     ${steps.map((st, i) => `<div class="step ${st.state}">
       <div class="step-head"><span class="badge">${mark(st, i)}</span><span class="step-title grow">${esc(st.title)}</span>
         ${st.recording ? '<span class="rec small">● Rec</span>' : ""}</div>
-      ${st.state === "done" ? `<div class="step-done"><span class="muted small grow">${esc(st.detail || "")}</span>${(st.secondary || []).map((b) => `<a data-action="${esc(b.action)}">${esc(b.label)}</a>`).join("")}</div>` : ""}
+      ${st.state === "done" ? `<div class="step-done"><span class="muted small grow">${esc(st.detail || "")}</span>${(st.secondary || []).map((b) => `<a ${b.advanced ? `data-advanced="${esc(b.advanced)}"` : `data-action="${esc(b.action)}"`}>${esc(b.label)}</a>`).join("")}</div>` : ""}
       ${st.state !== "current" ? "" : `<div class="step-body">
         <div class="muted">${esc(st.detail || "")}</div>
         ${st.modePicker ? modePicker() : ""}
@@ -323,6 +324,46 @@ views.techniques = () => {
     <button data-action="tech-reject" data-id="${t.techniqueId}">Reject</button><button data-action="tech-fav" data-id="${t.techniqueId}">${t.favorite ? "★" : "☆"}</button>
     <button data-action="tech-rename" data-id="${t.techniqueId}">Save name</button></div></div>`).join("");
 };
+
+// The master's decisions (backend decisions.py), grouped by kind. Approving marks a decision as part of your style;
+// rejecting keeps it in this edit but never lets it count as a preference. Nothing here changes Premiere.
+const KIND_LABEL = { cut: "Cuts", shot: "Camera setups", look: "Effects and speed", text: "Text", mask: "Masks", transition: "Transitions" };
+views.decisions = () => {
+  const rec = S.decisionRecord;
+  if (!rec) return `<div class="empty">Press “Learn my style” on the home screen first.</div>`;
+  const ds = rec.decisions;
+  const n = (f) => ds.filter(f).length;
+  const filter = S.decisionFilter || "all";
+  const shown = ds.filter((d) => filter === "all" || (filter === "open" ? d.approved == null : d.kind === filter));
+  const ctx = (c) => [c.section, c.beatInSection != null ? `beat ${Number(c.beatInSection).toFixed(1)}` : null, c.onBeat ? "on the beat" : null]
+    .filter(Boolean).join(" · ");
+  return `<div class="card"><b>What StyleCut saw in “${esc(rec.referenceSequenceName || "your master")}”</b>
+      <div class="muted">${ds.length} decisions · ${n((d) => d.approved === true)} approved · ${n((d) => d.approved === false)} not my style ·
+        ${n((d) => d.approved == null)} to review</div>
+      <div class="muted small" style="margin-top:4px">These are facts read from your edit, not guesses. Approve the ones that are your
+        style; only approved decisions are ever used as your preferences.</div>
+      <div class="actions"><button class="primary" data-action="dec-approve-all">Approve all ${n((d) => d.approved == null)} open</button></div></div>
+    <select id="dec-filter" class="wide" style="margin:0 0 8px">${[["all", "Everything"], ["open", "To review"],
+      ...Object.entries(KIND_LABEL).filter(([k]) => rec.counts[k]).map(([k, l]) => [k, `${l} (${rec.counts[k]})`])]
+      .map(([v, l]) => `<option value="${v}" ${v === filter ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+    ${shown.slice(0, 200).map((d) => `<div class="list-row dec">
+      <div class="grow"><div>${esc(d.observed)}</div><div class="muted small">${esc(KIND_LABEL[d.kind] || d.kind)}${ctx(d.context || {}) ? ` · ${esc(ctx(d.context))}` : ""}</div></div>
+      <button class="small-btn ${d.approved === true ? "primary" : "ghost"}" data-action="dec-set" data-id="${d.decisionId}" data-v="yes" title="My style">✓</button>
+      <button class="small-btn ${d.approved === false ? "danger" : "ghost"}" data-action="dec-set" data-id="${d.decisionId}" data-v="no" title="Not my style">✕</button>
+    </div>`).join("")}
+    ${shown.length > 200 ? `<div class="muted small">Showing 200 of ${shown.length}. Use the filter above.</div>` : ""}`;
+};
+
+async function setDecisions(ids, approved) {
+  await task("Save", async () => {
+    const b = await backend();
+    for (const id of ids) {
+      const r = await b.run("approve_decision", { productionDir: S.dir, decisionId: id, approved });
+      const i = S.decisionRecord.decisions.findIndex((d) => d.decisionId === id);
+      if (i >= 0) S.decisionRecord.decisions[i] = r.decision;
+    }
+  });
+}
 
 views.mapping = () => {
   if (!S.blueprint) return `<div class="empty">Analyze the reference first.</div>`;
@@ -535,6 +576,7 @@ const actions = {
     S.blueprint = await storage.readJson(r.blueprintPath);
     S.profile = await storage.readJson(r.profilePath);
     S.techniques = (await storage.readJson(r.techniquesPath)).techniques;
+    if (r.decisionRecordPath) { S.decisionRecord = await storage.readJson(r.decisionRecordPath); S.decisionCounts = S.decisionRecord.counts; }
     if (S.reference.sessionId) S.analysis = await storage.readJson(meta("LearningSessions", S.reference.sessionId, "analysis.json"));
   }),
   "tech-approve": (el) => updateTechnique(el.dataset.id, { userApproved: true, rejected: false }),
@@ -560,6 +602,12 @@ const actions = {
     toast(`${res.length} song(s) made${S.lastWarnings.length ? ` · ${S.lastWarnings.length} thing(s) to check` : ""}`);
   }),
   "tour-next": () => { S.tour = S.tour + 1 >= TOUR.length ? null : S.tour + 1; if (S.tour === null) tourDone(); render(); },
+  "dec-set": (el) => {
+    const d = S.decisionRecord.decisions.find((x) => x.decisionId === el.dataset.id);
+    const want = el.dataset.v === "yes";
+    return setDecisions([el.dataset.id], d && d.approved === want ? null : want);   // tap again to clear
+  },
+  "dec-approve-all": () => setDecisions(S.decisionRecord.decisions.filter((d) => d.approved == null).map((d) => d.decisionId), true),
   "tour-back": () => { S.tour = Math.max(0, S.tour - 1); render(); },
   "tour-close": () => { S.tour = null; tourDone(); render(); },
   tour: () => { S.tour = 0; render(); },
@@ -669,7 +717,9 @@ async function doPlan(songIds, prog) {
       aspectRatio: aspect, fillUnmatchedSections: Boolean($("#fill-sections") && $("#fill-sections").checked),
       mode: S.settings.replicationMode || "adaptive",
     }, prog);
-    if (r.decisionRecordPath && (await storage.exists(r.decisionRecordPath))) S.decisionCounts = (await storage.readJson(r.decisionRecordPath)).counts;
+    if (r.decisionRecordPath && (await storage.exists(r.decisionRecordPath))) {
+      S.decisionRecord = await storage.readJson(r.decisionRecordPath); S.decisionCounts = S.decisionRecord.counts;
+    }
     for (const res of r.plans) {
       const entry = { songId: res.songId, skipped: res.skipped, plan: res.planPath ? await storage.readJson(res.planPath) : null };
       S.plans = S.plans.filter((p) => p.songId !== res.songId).concat(entry);
@@ -773,6 +823,7 @@ document.addEventListener("click", (ev) => {
 
 document.addEventListener("change", (ev) => {
   const el = ev.target;
+  if (el.id === "dec-filter") { S.decisionFilter = fieldValue(el); render(); }
   if (el.id === "rep-mode") { storage.saveSettings({ replicationMode: fieldValue(el) }).then((x) => { S.settings = x; render(); }); }
   if (el.id === "hist-filter") { S.historyFilter = fieldValue(el); render(); }
   if (el.id === "map-song") { S.mappingSong = fieldValue(el); render(); }

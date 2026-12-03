@@ -8,6 +8,11 @@ function targetSongs(S) {
   return S.prod.songs.filter((s) => s.songId !== ref);
 }
 
+function reviewLabel(rec) {
+  const open = rec.decisions.filter((d) => d.approved == null).length;
+  return open ? `Review ${open}` : "What I learned";
+}
+
 function steps(S) {
   const prod = S.prod;
   const imported = Boolean(prod && S.settings && (S.settings.imported || {})[prod.production.productionId]);
@@ -37,7 +42,8 @@ function steps(S) {
   if (!prod) Object.assign(teach, { state: "todo", detail: "Edit one song by hand. That edit becomes your master." });
   else if (S.blueprint) Object.assign(teach, { state: "done",
     detail: `Learned from "${S.blueprint.referenceSequenceName}"` + (S.decisionCounts ? ` · ${S.decisionCounts.cut || 0} cuts, ${S.decisionCounts.look || 0} looks` : ""),
-    secondary: [{ action: "analyze", label: "Learn again" }] });
+    secondary: [...(S.decisionRecord ? [{ advanced: "decisions", label: reviewLabel(S.decisionRecord) }] : []),
+                { action: "analyze", label: "Learn again" }] });
   else if (!S.reference) Object.assign(teach, { state: imported ? "current" : "todo",
     detail: "Edit one song by hand, open it in the timeline, pick its song, then:",
     songPicker: true, primary: { action: "set-reference", label: "Use open sequence as master" } });

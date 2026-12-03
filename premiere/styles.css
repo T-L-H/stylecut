@@ -65,6 +65,9 @@ select.wide { width: 100%; margin-top: 8px; }
 .list { margin-top: 8px; border-top: 1px solid var(--line); }
 .list-row { display: flex; padding: 5px 0; border-bottom: 1px solid var(--line); }
 .list-row .small { white-space: nowrap; margin-left: 8px; }
+.list-row.dec { align-items: center; }
+.list-row.dec .grow .small { margin-left: 0; white-space: normal; }
+.list-row.dec button { margin-left: 4px; width: 28px; padding: 3px 0; }
 .step-done { display: flex; align-items: center; padding: 0 10px 9px 38px; margin-top: -4px; }
 .step-done a { color: var(--accent); cursor: pointer; font-size: 11px; margin-left: 10px; white-space: nowrap; }
 .step.done .step-head { padding-bottom: 6px; }
