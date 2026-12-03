@@ -412,6 +412,11 @@ async function handleAnswers(root, { signal } = {}) {
   for (const { item, answer } of await review.answered(root)) {
     const ctx = item.context || {};
     const what = ctx.name || item.title;
+    if (ctx.for === "watch_edit") {
+      try { lines.push(await require("./approval").handleWatchAnswer(root, item, answer)); }
+      catch (e) { await review.close(root, item.itemId, "handled", `failed: ${e.message}`); lines.push(`${what}: ${e.message}`); }
+      continue;
+    }
     if (answer.choice === "skip") { await review.close(root, item.itemId, "handled", "skipped"); lines.push(`${what}: skipped on the phone`); continue; }
     if (ctx.for === "object_mask" && answer.choice === "point" && answer.point) {
       let res;

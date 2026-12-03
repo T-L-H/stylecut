@@ -383,7 +383,12 @@ views.generate = () => {
 views.generated = () => {
   const done = S.plans.filter((p) => p.result);
   return done.length ? done.map((p) => `<div class="card"><b>${esc(p.result.sequenceName)}</b> · ${esc(p.result.status)}
-    <div class="muted">Editable sequence in "Generated Sequences". The reference was not modified.</div></div>`).join("")
+    <div class="muted">Editable sequence in "Generated Sequences". The reference was not modified.</div>
+    <div class="row"><button data-action="send-approval" data-song="${p.songId}">Send to phone to approve</button>
+    ${p.approval ? `<span class="muted">${esc(p.approval)}</span>` : ""}</div></div>`).join("")
+    + (done.length > 1 ? `<div class="row"><button data-action="send-approval-all">Send all to phone</button></div>` : "")
+    + `<div class="muted">The phone gets a small preview. "Approve export" there exports it (H.264, match source) to the
+       production's Exports folder; "Needs changes" sends your note back here.</div>`
     : `<div class="empty">Generated sequences appear here.</div>`;
 };
 
@@ -510,6 +515,8 @@ const actions = {
       i += 1;
     }
   }),
+  "send-approval": (el) => sendForApproval(S.plans.filter((x) => x.songId === el.dataset.song)),
+  "send-approval-all": () => sendForApproval(S.plans.filter((x) => x.result)),
   "ui-assist": (el) => task("UI Assist", async (prog) => {
     const p = S.plans.find((x) => x.songId === el.dataset.song);
     await runUIAssist(S.settings.root || deriveRoot(S.dir), p.result, p.plan, S.reference.sequenceId, { onProgress: prog });
@@ -712,6 +719,24 @@ document.addEventListener("change", (ev) => {
   watchPhoneAnswers();
   writeDiagnostics();
 })();
+
+// Exports a preview of each generated sequence and asks the phone to watch it (src/approval.js).
+function sendForApproval(plans) {
+  return task("Send to phone", async (prog) => {
+    const { askForApproval } = require("./src/approval");
+    const root = S.settings.root || deriveRoot(S.dir);
+    let i = 0;
+    for (const p of plans) {
+      prog(i / plans.length, `Exporting a preview of ${p.result.sequenceName}`);
+      try {
+        await askForApproval(root, { sequenceId: p.result.sequenceId, productionDir: S.dir, songName: songName(p.songId),
+                                     referenceSequenceIds: [S.reference && S.reference.sequenceId].filter(Boolean) });
+        p.approval = "Sent to the phone — waiting for approval";
+      } catch (e) { p.approval = `Not sent: ${e.message}`; }
+      i += 1;
+    }
+  });
+}
 
 // Answers from the phone (StyleCut Remote › Questions, through the Bridge): act on them when the panel is idle.
 function watchPhoneAnswers() {

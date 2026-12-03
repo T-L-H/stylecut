@@ -63,6 +63,7 @@ class MogrtText {
 }
 const copyValue = (v) => (v && typeof v.clone === "function" ? v.clone() : v);
 
+const exports_ = [];
 const Constants = {
   TrackItemType: { EMPTY: 0, CLIP: 1, TRANSITION: 2, PREVIEW: 3, FEEDBACK: 4 },
   ProjectItemType: { BIN: "BIN", CLIP: "CLIP", COMPOUND: "COMPOUND", FILE: "FILE", ROOT: "ROOT", STYLE: "STYLE" },
@@ -74,6 +75,7 @@ const Constants = {
   AudioTrackEvent: { TRACK_CHANGED: "at.changed", INFO_CHANGED: "at.info", LOCK_CHANGED: "at.lock" },
   OperationCompleteEvent: { EFFECT_DROP_COMPLETE: "op.drop", IMPORT_MEDIA_COMPLETE: "op.import" },
   SnapEvent: {},
+  ExportType: { QUEUE_TO_AME: 0, QUEUE_TO_APP: 1, IMMEDIATELY: 2 },
 };
 
 // ---- components
@@ -358,6 +360,19 @@ const premierepro = {
       createSetValueAction: (k, v) => action(() => { owner.props[k] = v; }),
     }),
   },
+  // Export: writes a small fake movie after a moment (in two parts, like a growing render).
+  EncoderManager: {
+    getManager: async () => ({
+      exportSequence: async (seq, type, out, preset, full) => {
+        exports_.push({ sequenceId: seq.guid.toString(), type, out, preset, full });
+        const nodeFs = require("fs");
+        setTimeout(() => nodeFs.writeFileSync(out, Buffer.alloc(1000)), 10);
+        setTimeout(() => nodeFs.appendFileSync(out, Buffer.alloc(500)), 40);
+        return true;
+      },
+    }),
+  },
+  __exports: exports_,
   ObjectMaskUtils: { hasObjectMask: (s) => Boolean(s.hasMask) },
   MogrtText,
   Transcript: {

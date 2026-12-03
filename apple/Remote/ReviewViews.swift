@@ -105,7 +105,7 @@ struct ReviewItemView: View {
                     if let d = it.detail { Text(d).foregroundStyle(.secondary) }
                     media(it)
                     if it.kind == .confirm || it.kind == .watchEdit {
-                        TextField(it.kind == .watchEdit ? "What should change? (optional)" : "Note (optional)", text: $note, axis: .vertical)
+                        TextField(it.kind == .watchEdit ? "What should change? (needed for Needs changes)" : "Note (optional)", text: $note, axis: .vertical)
                             .textFieldStyle(.roundedBorder).lineLimit(1...4)
                     }
                     buttons(it)
@@ -117,13 +117,14 @@ struct ReviewItemView: View {
                 ContentUnavailableView("Already answered", systemImage: "checkmark.circle", description: Text("This question is no longer open."))
             }
         }
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle(item.map { $0.sequenceName ?? "Question" } ?? "Question")
         .navigationBarTitleDisplayMode(.inline)
     }
 
     @ViewBuilder func media(_ it: ReviewItem) -> some View {
         if let v = client.media(it, it.video) {
-            VideoPlayer(player: AVPlayer(url: v)).aspectRatio(9 / 16, contentMode: .fit).frame(maxHeight: 520)
+            PreviewPlayer(url: v)
         } else if let u = client.media(it, it.image), let img = UIImage(contentsOfFile: u.path) {
             if it.kind == .tapSubject {
                 TapPicture(image: img, tap: $tap)
@@ -171,6 +172,28 @@ struct ReviewItemView: View {
             sending = false
             if ack.ok { done = true; dismiss() } else { error = ack.reason ?? "The Mac did not take the answer." }
         }
+    }
+}
+
+/// A finished-edit preview at its own shape, no taller than ~45% of the screen so the answer buttons stay on screen.
+struct PreviewPlayer: View {
+    let url: URL
+    @State private var player: AVPlayer?
+    @State private var aspect: CGFloat = 9 / 16
+    var body: some View {
+        VideoPlayer(player: player)
+            .aspectRatio(aspect, contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: UIScreen.main.bounds.height * 0.45)
+            .task(id: url) {
+                let asset = AVURLAsset(url: url)
+                if let t = try? await asset.loadTracks(withMediaType: .video).first,
+                   let (size, tf) = try? await t.load(.naturalSize, .preferredTransform) {
+                    let r = size.applying(tf)
+                    if abs(r.height) > 0 { aspect = abs(r.width) / abs(r.height) }
+                }
+                player = AVPlayer(url: url)
+            }
+            .onDisappear { player?.pause() }
     }
 }
 

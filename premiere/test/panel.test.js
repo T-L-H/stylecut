@@ -266,6 +266,41 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
     assert.deepStrictEqual(await handleAnswers(root), []);           // each answer is acted on once
   } finally { clearInterval(bridge2); }
 
+  // ---- watch and approve: preview to the phone, "Needs changes" keeps the note, "Approve export" exports for real
+  {
+    const { askForApproval } = require("../src/approval");
+    const preset = path.join(dir, "test.epr");
+    fs.writeFileSync(preset, "<fake/>");
+    const opts = { previewPreset: preset, exportOpts: { pollMs: 20, presetPath: preset } };
+    await assert.rejects(askForApproval(root, { sequenceId: ref.guid.toString(), productionDir: dir, referenceSequenceIds: [ref.guid.toString()], ...opts }),
+                         /reference sequence/);
+    const a1 = await askForApproval(root, { sequenceId: res.sequenceId, productionDir: dir, songName: "Song Two",
+                                            referenceSequenceIds: [ref.guid.toString()], ...opts });
+    const w = item(a1.itemId);
+    assert.strictEqual(w.kind, "watch_edit");
+    assert.ok(fs.existsSync(path.join(reviewDir, "media", w.video)) && w.video.endsWith(".mp4"));
+    assert.strictEqual(fake.__exports[fake.__exports.length - 1].type, fake.Constants.ExportType.IMMEDIATELY);
+    answer(a1.itemId, { choice: "changes", note: "cut to the close-up sooner" });
+    assert.match((await handleAnswers(root))[0], /changes requested/);
+    assert.match(fs.readFileSync(path.join(reviewDir, "feedback.jsonl"), "utf-8"), /close-up sooner/);
+    assert.ok(!fs.existsSync(path.join(dir, "Exports")), "nothing exported for a change request");
+    // final export uses the real preset lookup unless one is given: give it through the item flow's defaults
+    const approval = require("../src/approval");
+    const a2 = await askForApproval(root, { sequenceId: res.sequenceId, productionDir: dir, referenceSequenceIds: [ref.guid.toString()], ...opts });
+    answer(a2.itemId, { choice: "approve" });
+    const line = await approval.handleWatchAnswer(root, item(a2.itemId), { choice: "approve" }, { finalPreset: preset, exportOpts: { pollMs: 20 } });
+    assert.match(line, /exported to/);
+    const exported = fs.readdirSync(path.join(dir, "Exports"));
+    assert.strictEqual(exported.length, 1);
+    assert.strictEqual(fs.statSync(path.join(dir, "Exports", exported[0])).size, 1500);
+    assert.match(item(a2.itemId).outcome, /^exported: /);
+    // a second approval of the same sequence never overwrites: " (2)"
+    const a3 = await askForApproval(root, { sequenceId: res.sequenceId, productionDir: dir, referenceSequenceIds: [ref.guid.toString()], ...opts });
+    await approval.handleWatchAnswer(root, item(a3.itemId), { choice: "approve" }, { finalPreset: preset, exportOpts: { pollMs: 20 } });
+    assert.ok(fs.readdirSync(path.join(dir, "Exports")).some((f) => f.endsWith(" (2).mp4")));
+    assert.strictEqual(item(a3.itemId).state, "handled");
+  }
+
   // ---- a 16:9 version of the same song: frame changes, clips get subject-aware Motion values
   const pr2 = job("plan_generation", { productionDir: dir, blueprintPath: ar.blueprintPath, targetSongIds: [song2.songId],
                                        aspectRatio: { width: 16, height: 9 } });
