@@ -17,10 +17,15 @@ is closed, nothing is lost: send a message in that session, or restart the scrip
 1. Plug in the iPhone, open `apple/StyleCut.xcodeproj` in Xcode, pick the **StyleCutRemote** scheme and your iPhone,
    press Run (Xcode may ask you to pick your team under Signing; the app installs and opens).
 2. Make sure **StyleCut Bridge** is running on the Mac and both are on the same Wi-Fi.
-3. If the phone is not paired yet: Bridge → pairing code, then scan it in StyleCut Remote.
-4. The walkthrough script is already waiting on the Mac. If step 1 is not on your phone (the Mac restarted, or the
+3. When StyleCut Remote first opens, iPhone asks to find devices on your local network: tap **Allow** (without it the
+   phone can never see the Mac). It also asks for camera, microphone and Photos when you first record: allow all three.
+   If you tapped Don't Allow: iPhone Settings → StyleCut Remote → turn on Local Network (and Camera/Microphone).
+4. If the phone is not paired yet: Bridge → pairing code, then scan it in StyleCut Remote.
+5. The walkthrough script is already waiting on the Mac. If step 1 is not on your phone (the Mac restarted, or the
    session was closed), start it in Terminal with `cd ~/stylecut && .venv/bin/python tools/iphone_walkthrough.py`
-   (add `--reset` to start over).
+   (add `--reset` to start over). The Mac is kept awake while the script runs.
+6. If step 1 never shows up: check the Questions list says "Connected to <your Mac>" (not "Looking for…"); if it is
+   looking, the usual causes are Local Network turned off for the app, or the phone and Mac on different Wi-Fi.
 
 ## What it covers (15 steps)
 
