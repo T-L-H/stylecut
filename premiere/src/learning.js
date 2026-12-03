@@ -10,6 +10,8 @@
 //
 // Files (in <production>/Metadata/LearningSessions/<sessionId>/):
 //   session.json, events.jsonl, bookmarks.jsonl, snapshots/<n>-<trigger>.json
+//   capture/ (StyleCut Bridge, phase 19): screen-NNN.mov (Premiere's windows) + input.jsonl (clicks, keys, the UI
+//   element under the pointer) — HOW the edit was made, on the same wall clock as the snapshots (WHAT changed).
 const P = require("./ppro");
 const { ppro } = P;
 const storage = require("./storage");
@@ -18,8 +20,11 @@ const { probe } = require("./capabilities");
 const { uuid, nowIso, debounce, stableStringify, safe } = require("./util");
 
 class LearningSession {
-  constructor(productionDir, productionId, { intervalSec = 30, eventDebounceMs = 1500, onChange } = {}) {
+  constructor(productionDir, productionId, { intervalSec = 30, eventDebounceMs = 1500, onChange, root = null, capture = true } = {}) {
     this.productionDir = productionDir;
+    // data root (<root>/Productions/<id>): where the Bridge's capture queue lives
+    this.root = root || productionDir.replace(/[\\/]Productions[\\/][^\\/]+[\\/]?$/, "");
+    this.captureEnabled = capture;
     this.productionId = productionId;
     this.intervalSec = intervalSec;
     this.onChange = onChange || (() => {});
@@ -51,6 +56,7 @@ class LearningSession {
     await storage.saveSettings({ activeSession: { dir: this.dir, sessionId } });
     await this._attach(sequence);
     await this.snapshot("session_start");
+    await this._capture("start");
     this._startTimer();
     this.onChange(this);
     return this.session;
@@ -75,6 +81,7 @@ class LearningSession {
     this._detach();
     this._stopTimer();
     await this.snapshot("manual");
+    await this._capture("pause");
     this.session.sessionStatus = "paused";
     this.session.pausedAt = nowIso();
     this.session.pauseIntervals.push({ from: this.session.pausedAt, to: null });
@@ -94,6 +101,8 @@ class LearningSession {
     await this._saveSession();
     await this._attach(seq);
     await this.snapshot("manual");
+    // an interrupted session (panel reload) has no running capture: start a new segment set for the same folder
+    await this._capture(open && open.reason === "panel closed" ? "start" : "resume");
     this._startTimer();
     this.onChange(this);
   }
@@ -103,6 +112,7 @@ class LearningSession {
     if (this.active) await this.snapshot("session_stop");
     this._detach();
     this._stopTimer();
+    await this._capture("stop");
     this.session.sessionStatus = "stopped";
     this.session.stoppedAt = nowIso();
     await this._saveSession();
@@ -245,6 +255,14 @@ class LearningSession {
   _stopTimer() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+  }
+
+  // Ask StyleCut Bridge to start/pause/resume/stop its screen + input capture for this session. Never blocks the
+  // session: without the Bridge the session still records snapshots and events.
+  async _capture(command) {
+    if (!this.captureEnabled || !this.session) return;
+    await safe(() => storage.writeJson(storage.join(this.root, ".backend", "capture", "inbox", `${Date.now()}-${command}.json`),
+      { command, sessionId: this.session.sessionId, dir: this.dir }), null);
   }
 
   async _saveSession() {

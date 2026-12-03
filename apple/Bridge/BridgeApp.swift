@@ -27,6 +27,7 @@ final class BridgeModel: ObservableObject {
     @Published var productions: [ProductionEntry] = []
     @Published var importMessage = ""
     let uiAssist: UIAssistRunner
+    let capture: SessionCapture
 
     init() {
         let root = URL(fileURLWithPath: UserDefaults.standard.string(forKey: "stylecutRoot")
@@ -38,9 +39,11 @@ final class BridgeModel: ObservableObject {
         backend = BackendLauncher(executable: URL(fileURLWithPath: UserDefaults.standard.string(forKey: "backendPath")
                                   ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("stylecut/.venv/bin/stylecut-backend").path), root: root)
         uiAssist = UIAssistRunner(root: root)
+        capture = SessionCapture(root: root)
         service.start()
         backend.start()
         uiAssist.start()
+        capture.start()
         Task { await refresh() }
     }
 
@@ -85,7 +88,7 @@ struct ContentView: View {
             case "transfers": transfersView
             case "productions": productionsView
             case "backend": backendView
-            case "uiassist": UIAssistView(runner: model.uiAssist)
+            case "uiassist": UIAssistView(runner: model.uiAssist, capture: model.capture)
             default: List(model.service.log, id: \.self) { Text($0).font(.caption.monospaced()) }
             }
         }

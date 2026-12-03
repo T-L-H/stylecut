@@ -4,6 +4,7 @@ import StyleCutKit
 /// Settings and status for the optional UI assist (docs/PLAN.md phase 16).
 struct UIAssistView: View {
     @ObservedObject var runner: UIAssistRunner
+    @ObservedObject var capture: SessionCapture
     var body: some View {
         Form {
             Section {
@@ -35,6 +36,11 @@ struct UIAssistView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Status") { Text(runner.status).font(.caption.monospaced()) }
+            Section("Learning Session capture") {
+                Text("Records Premiere's windows and your clicks/keys (only while Premiere is in front) during a Learning Session.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("\(capture.state) — \(capture.detail) · \(capture.eventCount) inputs").font(.caption.monospaced())
+            }
         }.padding()
     }
 }

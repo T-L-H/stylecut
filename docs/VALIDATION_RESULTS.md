@@ -696,3 +696,20 @@ Scale 112.5, Horizontal Scale, Anchor Point at the text origin; the words are ce
 
 **Open:** run it from the panel's own "Run UI Assist" on a real new song; decide per style whether width or height
 is the constant (today: whichever binds first); the OCR read-back may fail on very stylised fonts (then unverified).
+
+### Learning Session capture: screen + input (2026-12-02 night) — works
+
+Phase 19 step 1 (docs/PLAN.md). The Bridge records Premiere's windows and the editor's input while a Learning Session
+runs; the panel's session starts/pauses/resumes/stops it.
+
+- **Live (scratch folder, test copy open):** `screen-001.mov` H.264 1512×982 (points), 185 frames in 18.6 s
+  (~10 fps), 830 KB; `input.jsonl` logged every click with time, position, video time and window (the test copy).
+  Menu-bar clicks are named exactly; Premiere's panels are opaque to Accessibility (read them from the video later).
+- **Fixed:** the screen video found no Premiere at first: Premiere 27 is "Adobe Premiere" (com.adobe.PremierePro.27);
+  windows are now matched by process. The click that brings Premiere forward is now logged too.
+- **Safety fix (UI assist too):** "find Premiere" matched any bundle id starting with `com.adobe.PremierePro`, which
+  includes **Premiere Pro (Beta)** (`com.adobe.PremiereProBeta.26`, where the user's original short2_1 is open).
+  It had picked 27.0 only because it was listed first. Now only `com.adobe.PremierePro.<n>` without "beta".
+- No macOS permission prompt appeared (Screen Recording was already granted). macOS 15 may ask again monthly.
+- **Next:** run a real Learning Session from the panel (after a plugin reload) and build step 2: line each snapshot
+  diff up with the clicks/keys and video frames around it.

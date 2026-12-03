@@ -19,6 +19,7 @@
 | 12 | Music & performance analysis | **Done** (synthetic tests) — validate on real songs/takes | `music.py`, `sync.py` |
 | 13 | Timeline generation | **Built**, fake-tested | `premiere/src/generator.js`, `plan.py` |
 | 14 | Batch generation | **Built** (sequential, cancellable, per-song report) | panel "Replicate" |
+| 19 | **Teach once, replicate the session** (user's essential workflow, 2026-12-02; top priority) | **Started**: session capture in the Bridge (step 1) | see section below |
 | 15 | End-to-end with real media | Pending hardware | |
 | 16 | UI assist (Object Mask + speed via on-screen automation) | **Built**: attribution (backend, tested), geometry + messages (StyleCutKit, tested in CI), Bridge runner + settings (builds in CI), panel round trip with API verification (tested vs fake Bridge). **Not run against real Premiere** — VALIDATION §G | `StyleCutKit/UIAssist.swift`, `apple/Bridge/UIAssist/`, `premiere/src/uiassist.js` |
 | 17 | Advanced Beat Editing Intelligence | **Planned** (future update; not started). Extends existing systems, no rebuild — see section below | `music.py`, `blueprint.py`, `plan.py`, `learning.py`, `techniques.py` |
@@ -35,6 +36,44 @@
 5. StyleCut Remote: production/matrix UI, recorder from the prototype, transfer queue, AirDrop export.
 6. Full end-to-end with a real 2-song × 2-angle production.
 7. UI assist (phase 16 below), developed with Claude driving Premiere via computer use in the laptop session.
+
+## Phase 19 — Teach once, replicate the session (top priority, 2026-12-02)
+
+**The user's workflow (the product):**
+1. **Import** only the first song's takes from the phone.
+2. **Edit one video** the user's way (effects, clips, pictures, keying, Lumetri, nests…) while StyleCut captures
+   everything, and **mark what is reused** in every video (intro, certain effects, overlays).
+3. **Replicate:** StyleCut builds every other song/take from that session unattended. Questions go to the iPhone as
+   notifications (approve / choose / skip), so nobody babysits.
+4. **Review on the phone:** watch each finished edit, ask for changes per edit.
+5. **Approve export:** each edit is exported to a folder on the Mac.
+
+Every session is unique (chroma key, Lumetri to help the key, flattening, masks), so StyleCut learns from *this*
+session's master edit, never from a library of past clips, and never generates content.
+
+**Capture everything the editor did (Learning Session v2).** Three streams on one clock (wall time, same Mac):
+| Stream | Source | Tells |
+|---|---|---|
+| Project snapshots + Premiere events | panel (exists) | **what** changed, exactly (clips, effects, params, keyframes, nests) |
+| Screen video of Premiere's windows | Bridge, ScreenCaptureKit (`SCStream` + `SCRecordingOutput`), Premiere windows only, ~10 fps | what the editor saw; frames for steps the API cannot read (masks, brush, baked renders) |
+| Input log: clicks, drags, scrolls, keys, with the UI element under the pointer (Accessibility: role, title — menu items, buttons, panel names) and the frontmost window | Bridge, global event monitors, **only while Premiere is frontmost** | **how**: which tool, menu, shortcut, where |
+Plus the saved project file at the end (transitions, mask ownership).
+
+Then, per change seen in the snapshots, StyleCut finds the input/video around it ("how") and classifies it:
+- **API-repeatable** (most): rebuilt through the API with the user's exact settings.
+- **UI-only** (Object Mask, speed, Type-tool words, tracked masks…): the recorded click sequence becomes a Bridge
+  recipe; known recipes are built in, unknown ones are replayed from the recording (or by Claude computer use, opt-in),
+  each followed by a screen/API check.
+- **Not visible in the file** (render-and-replace, baked effects): flagged, with the recorded steps before it.
+
+**Simple panel (minimal buttons):** one screen per stage — *Import first song* · *Start teaching* (records) ·
+*Mark reused* (select clips/bin, or "everything in the StyleCut Reuse bin") · *Replicate session* · status. Everything
+else (diagnostics, techniques, mapping…) moves behind "Advanced".
+
+**Build order:** (1) Bridge session capture (video + input log + AX element), started/stopped with the Learning
+Session — **in progress**; (2) backend alignment: each snapshot diff ↔ the input and frames around it, an
+"actions" timeline per session; (3) recipes from recordings for UI-only steps + replay with verification; (4) simple
+panel flow + reuse marking; (5) phone approvals/notifications (PLAN #11) and review → export (#10).
 
 ## Phase 16 — UI assist: reproduce what the API cannot (Object Mask, speed)
 

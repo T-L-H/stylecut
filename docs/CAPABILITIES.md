@@ -129,6 +129,12 @@ SHA-256 verified. iOS suspends sockets in the background, so transfers resume wh
 
 ## 6. macOS screen capture (spec §9.8)
 
-ScreenCaptureKit (`SCShareableContent`, `SCContentFilter` including only Premiere's windows, `SCStream`)
-in the Bridge, behind the macOS Screen Recording permission, local files only, off by default.
-Supplementary context only.
+**Built (phase 19, 2026-12-02):** `apple/Bridge/Capture/SessionCapture.swift`, started/paused/resumed/stopped by the
+panel's Learning Session through `<root>/.backend/capture/inbox` (status in `.backend/capture/status.json`). Writes to
+`<session>/capture/`: `screen-NNN.mov` (ScreenCaptureKit `SCStream` + `SCRecordingOutput`, Premiere 27's windows
+only, matched by process, never the Beta; points resolution, 10 fps, H.264, ~2.6 MB/min) and `input.jsonl` (clicks,
+drags, scrolls, keys, modifiers, with wall-clock time and the time into the segment's video; for clicks the
+Accessibility element under the pointer and the focused window). Logged only while Premiere is frontmost (plus the
+click that brings it forward); never while the Bridge itself is acting; keys typed into secure fields are masked.
+Live: menu clicks are named (`AXMenuBarItem "Window"`); Premiere's panels are not exposed to Accessibility
+(`AXUnknown "TopLevelWindow"`), so which panel/button was clicked must be read from the video frame around the click.

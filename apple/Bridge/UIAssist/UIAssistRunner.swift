@@ -33,6 +33,8 @@ final class UIAssistRunner: ObservableObject {
     var outbox: URL { root.appendingPathComponent(".backend/uiassist/outbox") }
 
     private var escMonitor: Any?
+    /// True while the Bridge itself clicks/types in Premiere: the session capture must not log those as the editor's.
+    static var acting = false
 
     func start() {
         // Esc anywhere aborts: the assist is switched off until the user enables it again.
@@ -109,6 +111,8 @@ final class UIAssistRunner: ObservableObject {
     }
 
     private func handle(_ req: UIAssistRequest) async -> UIAssistResult {
+        Self.acting = true
+        defer { Self.acting = false }
         if let why = req.refusalReason() { return .init(requestId: req.requestId, status: .refused, detail: why) }
         guard hasAccessibility else {
             return .init(requestId: req.requestId, status: .needsUser, detail: "Grant Accessibility permission to StyleCut Bridge")
@@ -125,11 +129,9 @@ final class UIAssistRunner: ObservableObject {
         }
     }
 
-    private func premiereApp() -> NSRunningApplication? {
-        NSWorkspace.shared.runningApplications.first {
-            ($0.bundleIdentifier ?? "").hasPrefix("com.adobe.PremierePro") || ($0.localizedName ?? "").contains("Premiere Pro")
-        }
-    }
+    // Never Premiere Pro (Beta): its bundle id also starts with "com.adobe.PremierePro", and the user keeps original
+    // projects open there (live 2026-12-02: both were running; the first match had been 27.0 by luck).
+    private func premiereApp() -> NSRunningApplication? { SessionCapture.premiere() }
 
     private func objectMask(_ req: UIAssistRequest) async -> UIAssistResult {
         guard let view = monitorView else { return .init(requestId: req.requestId, status: .needsUser, detail: "Calibrate the Program Monitor first") }
