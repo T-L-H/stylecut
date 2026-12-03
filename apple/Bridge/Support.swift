@@ -69,6 +69,7 @@ final class BackendLauncher: ObservableObject {
             lastOutput = "Backend not found at \(executable.path). Set the path in Settings (…/.venv/bin/stylecut-backend)."
             return
         }
+        lastOutput = ""   // a new start: don't keep showing the previous run's error
         let p = Process()
         p.executableURL = executable
         p.arguments = ["serve", "--root", root.path]

@@ -121,6 +121,8 @@ struct ContentView: View {
     }
 
     var pairView: some View {
+        // Scrolls when the window is short; the code shrinks with the window (never cropped).
+        ScrollView {
         VStack(spacing: 16) {
             #if DEBUG
             // Development only: hands the pairing link to the booted iOS Simulator (it has no camera to scan the
@@ -128,11 +130,15 @@ struct ContentView: View {
             Button("Pair the booted iOS Simulator (debug)") { model.pairSimulator() }
             #endif
             Text("Scan with StyleCut Remote → Settings → Pair with Mac").font(.headline)
-            if let img = PairingKeychain.qrImage(for: model.pairing) { Image(nsImage: img).interpolation(.none) }
+            if let img = PairingKeychain.qrImage(for: model.pairing) {
+                Image(nsImage: img).interpolation(.none).resizable().aspectRatio(1, contentMode: .fit)
+                    .frame(minWidth: 180, maxWidth: 300)
+            }
             Text(model.service.listening ? "Listening on the local network" : "Not listening").foregroundStyle(model.service.listening ? .green : .red)
             Text("Connected: \(model.service.peers.joined(separator: ", "))").font(.caption)
             Button("Revoke all paired iPhones (new code)", role: .destructive) { model.rotatePairing() }
-        }.padding()
+        }.padding().frame(maxWidth: .infinity)
+        }
     }
 
     var transfersView: some View {
@@ -162,19 +168,34 @@ struct ContentView: View {
         }.task { await model.refresh() }
     }
 
-    var backendView: some View {
+    var backendView: some View { BackendView(model: model, backend: model.backend) }
+}
+
+/// Watches the launcher itself (a nested ObservableObject does not refresh ContentView: the page kept saying
+/// "Stopped" and showing an old error while the backend was running).
+struct BackendView: View {
+    @ObservedObject var model: BridgeModel
+    @ObservedObject var backend: BackendLauncher
+    var body: some View {
         Form {
             TextField("StyleCut root", text: $model.rootPath)
             TextField("stylecut-backend executable", text: $model.backendPath)
             HStack {
-                Text(model.backend.running ? "Running" : "Stopped").foregroundStyle(model.backend.running ? .green : .secondary)
-                Button(model.backend.running ? "Stop" : "Start") {
-                    if model.backend.running { model.backend.stop() }
-                    else { model.backend.executable = URL(fileURLWithPath: model.backendPath); model.backend.start() }
+                Text(backend.running ? "Running" : "Stopped").foregroundStyle(backend.running ? .green : .secondary)
+                Button(backend.running ? "Stop" : "Start") {
+                    if backend.running { backend.stop() }
+                    else { backend.executable = URL(fileURLWithPath: model.backendPath); backend.start() }
                 }
             }
-            ScrollView { Text(model.backend.lastOutput).font(.caption.monospaced()).frame(maxWidth: .infinity, alignment: .leading) }
-        }.padding()
+            if backend.lastOutput.contains("Address already in use") {
+                Text("Another StyleCut backend is already running on this Mac, so this one stopped. The panel uses the "
+                     + "running one; stop it first if you want the Bridge to run it.").font(.caption).foregroundStyle(.orange)
+            }
+            Section("Output") {
+                Text(backend.lastOutput.isEmpty ? "—" : backend.lastOutput).font(.caption.monospaced())
+                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }.formStyle(.grouped)
     }
 }
 

@@ -41,6 +41,6 @@ struct UIAssistView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Text("\(capture.state) — \(capture.detail) · \(capture.eventCount) inputs").font(.caption.monospaced())
             }
-        }.padding()
+        }.formStyle(.grouped)   // grouped forms scroll on macOS; the default style cropped the lower sections
     }
 }

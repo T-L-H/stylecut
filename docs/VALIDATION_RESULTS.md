@@ -6,6 +6,15 @@
 > **Resolved (09:18):** the Keychain prompt was answered by hand; the rebuilt Bridge started the backend with the
 > tempo fix. Section D followed.
 
+## Bridge window fits (2026-12-03)
+
+Pair iPhone: the code was drawn at full size and the page did not scroll, so the top and bottom (Connected, Revoke)
+were cut off; it now scales with the window inside a scroll view. UI Assist and Backend used the default macOS form
+style, which does not scroll; now grouped (scrolls). Backend page: it never refreshed (nested ObservableObject), so it
+said "Stopped" and showed an old "Address already in use" while the backend ran; it has its own view now, clears old
+output on Start and explains a port clash. Checked on screen after relaunch (the pairing code only at 10 % scale).
+The Bridge now runs the backend again (the hand-started one was stopped).
+
 ## Phone: sending without waiting, and after locking (2026-12-03, before the real-iPhone test)
 
 Found while preparing the walkthrough: with the phone already connected, nothing was sent until the next connection
