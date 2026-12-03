@@ -12,6 +12,7 @@ made it, with the video span to look at. Nothing here is guessed silently: every
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from pathlib import Path
 
 from .util import new_id, parse_iso
@@ -110,6 +111,9 @@ def actions(rows: list[dict], typing_gap: float = 1.5) -> list[dict]:
             where = ctx.get("panel")
             near = ctx.get("near")
             if menu:
+                # opening a menu bar item and then choosing an item under it is one action: the item
+                if out and out[-1]["kind"] == "menu" and " › " not in out[-1]["label"] and menu.startswith(out[-1]["label"] + " › "):
+                    out.pop()
                 emit("menu", menu, down, r)
             else:
                 verb = "drag" if down["moved"] else ("double-click" if down.get("clicks") == 2 else
@@ -156,12 +160,14 @@ def actions(rows: list[dict], typing_gap: float = 1.5) -> list[dict]:
 
 
 def align(history: list[dict], acts: list[dict], snapshots: list[dict], events: list[dict] | None = None,
-          cause_window_sec: float = 8.0) -> dict:
+          cause_window_sec: float = 8.0, event_lag_sec: float = 0.5) -> dict:
     """Attach to each snapshot change the actions that made it.
 
     The change is known only to have happened between the previous snapshot and its own. Actions in that window are
     its candidates; the likely cause is the last editing action (not navigation) before the first Premiere event in
     the window (Premiere reports an edit as it happens), else before the snapshot, within `cause_window_sec`.
+    Premiere can report a shortcut's edit a few ms before the Bridge logs the key (live: Undo 20 ms after its
+    event), so actions up to `event_lag_sec` after the event still count.
     Returns {"steps": [...], "unexplained": [...]} and adds a `how` block to each changed history entry."""
     events = events or []
     snaps = sorted(snapshots, key=lambda s: parse_iso(s["timestamp"]))
@@ -179,7 +185,7 @@ def align(history: list[dict], acts: list[dict], snapshots: list[dict], events: 
         if not changes:
             continue
         first_ev = next((t for t in ev_times if prev_t < t <= cur_t), None)
-        anchor = first_ev or cur_t
+        anchor = min(first_ev + timedelta(seconds=event_lag_sec), cur_t) if first_ev else cur_t
         before = [a for a in window if parse_iso(a["t"]) <= anchor and (anchor - parse_iso(a["tEnd"])).total_seconds() <= cause_window_sec]
         likely = before[-3:] if before else []
         conf = "high" if first_ev and likely else "medium" if likely else "low"

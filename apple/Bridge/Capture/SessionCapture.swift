@@ -1,4 +1,5 @@
 import Foundation
+import StyleCutKit
 import AppKit
 import ScreenCaptureKit
 import AVFoundation
@@ -45,7 +46,7 @@ final class SessionCapture: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in Task { @MainActor in await self?.poll() } }
     }
 
-    struct Command: Codable { var command: String; var sessionId: String?; var dir: String? }
+    struct Command: Codable { var command: String; var sessionId: String?; var dir: String?; var sequenceNames: [String]? }
 
     private func poll() async {
         let files = (try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil))?
@@ -53,6 +54,7 @@ final class SessionCapture: ObservableObject {
         for f in files {
             defer { try? FileManager.default.removeItem(at: f) }
             guard let d = try? Data(contentsOf: f), let c = try? JSONDecoder().decode(Command.self, from: d) else { continue }
+            if let names = c.sequenceNames { Self.sequenceNames = names }
             switch c.command {
             case "start":
                 guard let sid = c.sessionId, let dir = c.dir else { continue }
@@ -244,11 +246,13 @@ final class SessionCapture: ObservableObject {
         // Premiere's panels are opaque to Accessibility (live: "AXUnknown TopLevelWindow"), so read the screen around
         // the click: the panel it is in (its tab label) and the text under/next to the pointer. Written as a separate
         // row, joined by `cid`, so logging never waits for text recognition.
-        if let cid = clickId {
+        // a menu item names itself through Accessibility: no need to read the screen
+        let isMenu = ((row["element"] as? [String: Any])?["role"] as? String)?.hasPrefix("AXMenu") ?? false
+        if let cid = clickId, !isMenu {
             let seg = segment
             Task { @MainActor in
                 guard let ctx = await Self.clickContext(at: pt) else { return }
-                self.log(["type": "click_context", "cid": cid, "panel": ctx.panel ?? NSNull(), "near": ctx.near ?? NSNull(), "ofSeg": seg])
+                self.log(["type": "click_context", "cid": cid, "panel": ctx.panel ?? NSNull(), "near": ctx.near ?? NSNull(), "tabRow": ctx.tabRow, "ofSeg": seg])
             }
         }
     }
@@ -314,12 +318,10 @@ final class SessionCapture: ObservableObject {
 
     // MARK: click context (on-device text recognition)
 
-    static let panelNames = ["Program", "Source", "Effect Controls", "Effects", "Project", "Media Browser", "Essential Graphics",
-                             "Properties", "History", "Lumetri Color", "Lumetri Scopes", "Audio Clip Mixer", "Audio Track Mixer",
-                             "Essential Sound", "Info", "Markers", "Graphics Templates", "Text", "Libraries", "Metadata",
-                             "Captions", "Timecode", "Productions", "Learn", "Reference Monitor"]
+    /// The project's sequence names (sent by the panel with "start"): a Timeline panel's tab shows its sequence's name.
+    static var sequenceNames: [String] = []
 
-    struct ClickContext { var panel: String?; var near: String? }
+    struct ClickContext { var panel: String?; var near: String?; var tabRow: [String] = [] }
 
     static func clickContext(at p: CGPoint) async -> ClickContext? {
         guard let shot = await screen() else { return nil }
@@ -338,12 +340,12 @@ final class SessionCapture: ObservableObject {
         // the text under the pointer, else the closest one within 40 pt
         let near = lines.min { a, b in dist(p, a.1) < dist(p, b.1) }.flatMap { dist(p, $0.1) <= 40 ? String($0.0.prefix(60)) : nil }
         // the panel: the nearest known panel tab label above the click, starting left of it (tabs sit top-left)
-        let tabs = lines.compactMap { l -> (String, CGRect)? in
-            guard let name = panelNames.first(where: { l.0.hasPrefix($0) }) else { return nil }
-            return (name, l.1)
-        }.filter { $0.1.maxY <= p.y + 4 && $0.1.minX <= p.x + 4 && p.x - $0.1.minX < 900 && p.y - $0.1.maxY < 900 }
-        let panel = tabs.min { a, b in (p.y - a.1.maxY) + (p.x - a.1.minX) * 0.3 < (p.y - b.1.maxY) + (p.x - b.1.minX) * 0.3 }?.0
-        return ClickContext(panel: panel, near: near)
+        let labels = PanelLocator.joinRows(lines).flatMap { PanelLocator.labels(text: $0.0, rect: $0.1, sequenceNames: sequenceNames) }
+        // the raw text of the nearest row of tab labels above the click (kept for diagnosing panel names)
+        let above = lines.filter { $0.1.minY <= p.y && p.y - $0.1.maxY < 600 && abs($0.1.minX - p.x) < 500 }
+        let rowY = above.filter { PanelLocator.labels(text: $0.0, rect: $0.1, sequenceNames: sequenceNames).count > 0 }.map(\.1.minY).max()
+        let tabRow = rowY.map { y in above.filter { abs($0.1.minY - y) < 8 }.sorted { $0.1.minX < $1.1.minX }.map { String($0.0.prefix(60)) } } ?? []
+        return ClickContext(panel: PanelLocator.panel(at: p, labels: labels), near: near, tabRow: tabRow)
     }
 
     static func dist(_ p: CGPoint, _ r: CGRect) -> CGFloat {

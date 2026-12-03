@@ -205,4 +205,47 @@ final class UIAssistTests: XCTestCase {
         let res = UIAssistResult(requestId: "r", status: .done, detail: "", boxBefore: ref, boxAfter: ref, textSeen: true)
         XCTAssertEqual(try JSONDecoder().decode(UIAssistResult.self, from: JSONEncoder().encode(res)), res)
     }
+
+    // Labels as text recognition read them in the live capture run (2026-12-02, screen points): the old rule named the
+    // Program tab click "Markers" and a Timeline click "History".
+    func testPanelLocator() {
+        let seqs = ["Nest Live Test - Nested Sequence 05", "Nest Live Test"]
+        XCTAssertEqual(PanelLocator.panelName(forLabel: "Program: N t Live Test", sequenceNames: seqs), "Program")
+        XCTAssertEqual(PanelLocator.panelName(forLabel: "Nest Live Test - Nested Sequence 05", sequenceNames: seqs), "Timeline")
+        XCTAssertEqual(PanelLocator.panelName(forLabel: "N st Live Test - Nest", sequenceNames: seqs), "Timeline")
+        XCTAssertNil(PanelLocator.panelName(forLabel: "HEY", sequenceNames: seqs))
+        XCTAssertNil(PanelLocator.panelName(forLabel: "Something else entirely", sequenceNames: seqs))
+        let labels: [(String, CGRect)] = [
+            ("Markers", CGRect(x: 40, y: 82, width: 50, height: 12)),
+            ("Program", CGRect(x: 340, y: 82, width: 150, height: 12)),
+            ("History", CGRect(x: 180, y: 503, width: 45, height: 12)),
+            ("Graphics Templates", CGRect(x: 58, y: 503, width: 110, height: 12)),
+            ("Timeline", CGRect(x: 400, y: 503, width: 210, height: 12)),
+        ]
+        XCTAssertEqual(PanelLocator.panel(at: CGPoint(x: 435, y: 89), labels: labels), "Program")   // on the tab itself
+        XCTAssertEqual(PanelLocator.panel(at: CGPoint(x: 785, y: 686), labels: labels), "Timeline")
+        XCTAssertEqual(PanelLocator.panel(at: CGPoint(x: 120, y: 650), labels: labels), "Graphics Templates")
+        XCTAssertNil(PanelLocator.panel(at: CGPoint(x: 20, y: 40), labels: labels))
+        // second live run: the Source and Effect Controls tabs read as one line; the click was on Effect Controls
+        let row = PanelLocator.labels(text: "Source: (no clips) Effect Controls", rect: CGRect(x: 30, y: 75, width: 210, height: 12),
+                                      sequenceNames: seqs)
+        XCTAssertEqual(row.map(\.0), ["Source", "Effect Controls"])
+        XCTAssertEqual(PanelLocator.panel(at: CGPoint(x: 196, y: 81), labels: row), "Effect Controls")
+        XCTAssertEqual(PanelLocator.labels(text: "Nest Live Test - Nested Sequence 05", rect: .zero, sequenceNames: seqs).map(\.0), ["Timeline"])
+        XCTAssertEqual(PanelLocator.labels(text: "Context menu", rect: .zero, sequenceNames: seqs).count, 0)
+        // third live run: what text recognition really read along that row (the hovered tab split in two)
+        let read: [(String, CGRect)] = [("t: short", CGRect(x: 0, y: 75, width: 30, height: 12)),
+                                        ("Source: (no clips)", CGRect(x: 47, y: 75, width: 95, height: 12)),
+                                        ("Effect", CGRect(x: 163, y: 75, width: 30, height: 12)),
+                                        ("ntrols", CGRect(x: 204, y: 75, width: 30, height: 12)),
+                                        ("Program: Nest Live Test", CGRect(x: 340, y: 75, width: 120, height: 12))]
+        let joined = PanelLocator.joinRows(read)
+        XCTAssertTrue(joined.contains { $0.0 == "Effect ntrols" })
+        let tabs = joined.flatMap { PanelLocator.labels(text: $0.0, rect: $0.1, sequenceNames: seqs) }
+        XCTAssertEqual(tabs.map(\.0), ["Source", "Effect Controls", "Program"])
+        XCTAssertEqual(PanelLocator.panel(at: CGPoint(x: 196, y: 81), labels: tabs), "Effect Controls")
+        XCTAssertEqual(PanelLocator.panel(at: CGPoint(x: 100, y: 81), labels: tabs), "Source")
+        XCTAssertEqual(PanelLocator.labels(text: "Effects", rect: .zero, sequenceNames: []).map(\.0), ["Effects"])
+        XCTAssertEqual(PanelLocator.labels(text: "Effect", rect: .zero, sequenceNames: []).count, 0)
+    }
 }

@@ -261,8 +261,14 @@ class LearningSession {
   // session: without the Bridge the session still records snapshots and events.
   async _capture(command) {
     if (!this.captureEnabled || !this.session) return;
+    const sequenceNames = command === "pause" || command === "stop" ? undefined : await this._sequenceNames();
     await safe(() => storage.writeJson(storage.join(this.root, ".backend", "capture", "inbox", `${Date.now()}-${command}.json`),
-      { command, sessionId: this.session.sessionId, dir: this.dir }), null);
+      { command, sessionId: this.session.sessionId, dir: this.dir, sequenceNames }), null);
+  }
+
+  // The Bridge names the Timeline panel by the sequence names its tabs show.
+  async _sequenceNames() {
+    return safe(async () => (await (await P.project()).getSequences()).map((s) => s.name).filter(Boolean).slice(0, 200), []);
   }
 
   async _saveSession() {

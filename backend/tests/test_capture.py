@@ -110,3 +110,22 @@ def test_no_capture_is_fine(tmp_path):
     session, snaps, events = build()
     result = learning.analyze_session(session, snaps, events)
     assert capture.analyze(tmp_path / "none", result["history"], snaps, events) is None
+
+
+def test_menu_bar_opener_folds_into_its_item_and_undo_links_despite_event_lag():
+    rows = [row(1.0, "mouse_down", x=226, y=18, clicks=1, mods=[], element={"role": "AXMenuBarItem", "title": "Clip", "ancestors": ["AXMenuBar"]}),
+            row(1.0, "mouse_up", x=226, y=18),
+            row(3.0, "mouse_down", x=236, y=600, clicks=1, mods=[],
+                element={"role": "AXMenuItem", "title": "Enable", "ancestors": ["AXMenu", "AXMenuBarItem:Clip", "AXMenuBar"]}),
+            row(3.0, "mouse_up", x=236, y=600),
+            row(9.02, "key", key="z", keyCode=6, mods=["cmd"])]
+    acts = capture.actions(rows)
+    assert [a["label"] for a in acts] == ["Clip › Enable", "Undo"]
+    s0 = snapshot(t(0), [sequence(SEQ, clips(), [])], "session_start")
+    s1 = snapshot(t(5), [sequence(SEQ, clips(blur=True), [])], "event")
+    s2 = snapshot(t(12), [sequence(SEQ, clips(), [])], "event")
+    events = [{"timestamp": t(3.3)}, {"timestamp": t(9.0)}]   # undo's event logged 20 ms before its key
+    result = learning.analyze_session({"sessionId": "s", "referenceSequenceId": SEQ}, [s0, s1, s2], events)
+    al = capture.align(result["history"], acts, [s0, s1, s2], events)
+    assert [s["summary"] for s in al["steps"]] == ["Clip › Enable", "Undo"]
+    assert all(s["confidence"] == "high" for s in al["steps"])

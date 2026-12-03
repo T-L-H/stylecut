@@ -714,7 +714,7 @@ runs; the panel's session starts/pauses/resumes/stops it.
 - **Next:** run a real Learning Session from the panel (after a plugin reload) and build step 2: line each snapshot
   diff up with the clicks/keys and video frames around it.
 
-### Linking clicks to changes (phase 19 step 2, 2026-12-02 night) — built, tested offline; live run pending
+### Linking clicks to changes (phase 19 step 2, 2026-12-02 night) — works live (after 3 fixes)
 
 - Backend `stylecut/capture.py` (run by `analyze_session` when a session has `capture/`): turns the Bridge's input
   log into named actions — menu paths ("Clip › Speed/Duration..."), Premiere tools and default shortcuts (T = Type
@@ -730,3 +730,21 @@ runs; the panel's session starts/pauses/resumes/stops it.
 - **Live run stopped before it began:** a Premiere window titled "short2_1" (not the test copy) came to the front
   and the UDT console had "or" typed in it, so I touched nothing. Next: run `premiere/dev/capture_session.js` on the
   generated test sequence, make a few edits, stop, analyse.
+- **Live run (user's go-ahead), test copy › generated "Nest Live Test" (aaa59fdd), session 69b5303e:** selected word
+  clips on V2, Clip › Enable (6 clips switched off), Cmd+Z. 4 snapshots, 19 input rows, a 140 s video (4.9 MB).
+  - Clip › Enable → the 6 `clip_enabled_changed` changes: **linked, confidence high**, video span 17.9–38.4 s.
+  - Undo → the 6 changes back: **not linked** — Premiere's track event was logged 20 ms *before* the Bridge logged
+    the key. Fixed: actions up to 0.5 s after the first event still count (`event_lag_sec`).
+  - Opening the Clip menu was its own "Clip" action ("Clip → Clip › Enable"). Fixed: a menu bar opener followed by
+    an item under it is one action.
+  - Panel names were wrong: the Program tab click said "Markers", a Timeline click said "History" (the rule ignored
+    the tab under the pointer, and a Timeline tab shows the sequence's name, not "Timeline"). Fixed in StyleCutKit
+    `PanelLocator`: the label at or above the click counts; labels that read like one of the project's sequence names
+    (sent by the panel with the capture command, tolerant of OCR slips such as "N t Live Test") are the Timeline;
+    one OCR line holding several tabs is split; pieces of one tab split by the hover underline are joined and long
+    names matched with a few letters' slack (live: "Effect" + "ntrols" → Effect Controls). Menu clicks no longer
+    read the screen (the menu names itself). `click_context` now also logs the raw tab-row text (`tabRow`).
+  - Re-runs: session 8a93b2bb (Program tab → **Program**, empty Timeline track → **Timeline**); session 0c83296d gave
+    the real OCR row for the Effect Controls tab, now a unit test (`testPanelLocator`). No edits were made in either.
+  - Limit: in a tab group the rule names the tab nearest left of the click, not necessarily the active one (Source
+    vs Effect Controls share a group); `near` text and the video settle it.
