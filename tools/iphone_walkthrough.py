@@ -8,6 +8,9 @@ started again; it continues where it was.
   ../.venv/bin/python tools/iphone_walkthrough.py            # run (keeps running until the last step is answered)
   ../.venv/bin/python tools/iphone_walkthrough.py --reset    # start over
 
+Stops at the first problem (a "Not right", or a check on the Mac that failed) with exit code 3, so Claude is woken up
+to fix it. Started again, it asks the failed step again (as a new question) and goes on from there.
+
 Nothing here touches Premiere or any production except reading the "iPhone Test" production the user makes.
 """
 from __future__ import annotations
@@ -171,7 +174,7 @@ STEPS = [
     dict(id="tap", kind="tap_subject", title="11 · Tap accuracy", image="wt-target.jpg", check=check_tap,
          detail="Tap exactly on the small white dot in the middle of the red square, then “Use this point”. "
                 "The Mac measures how far from the dot your tap landed (this is how you pick the performer for masks)."),
-    dict(id="watch", kind="watch_edit", title="12 · Watch an edit", video="wt-edit.mp4",
+    dict(id="watch", kind="watch_edit", expect=("changes",), title="12 · Watch an edit", video="wt-edit.mp4",
          detail="A stand-in video (a test pattern, not your footage). Play it full screen, scrub, rotate the phone. "
                 "Then type “test” in the box and tap “Needs changes” (this one is never exported)."),
     dict(id="learned", kind="review_decisions", title="13 · What I learned",
@@ -203,12 +206,25 @@ def save_state(s):
     STATE.write_text(json.dumps(s, indent=2))
 
 
-def item_id(step):
-    return f"walkthrough-{step['id']}"
+def item_id(step, attempt=1):
+    return f"walkthrough-{step['id']}" + (f"-{attempt}" if attempt > 1 else "")
 
 
-def post(step):
-    item = {"itemId": item_id(step), "kind": step["kind"], "title": step["title"], "detail": step["detail"],
+FAILED = 3
+
+
+def failed(step, answer, chk) -> str | None:
+    """Why this answer means something needs fixing, or None."""
+    choice = answer.get("choice")
+    if choice in ("reject", "changes") and choice not in step.get("expect", ()):
+        return f"you answered “{'Not right' if choice == 'reject' else 'Needs changes'}”"
+    if chk and not chk.get("ok"):
+        return f"Mac check failed: {chk.get('detail')}"
+    return None
+
+
+def post(step, attempt=1):
+    item = {"itemId": item_id(step, attempt), "kind": step["kind"], "title": step["title"], "detail": step["detail"],
             "sequenceName": "iPhone test", "createdAt": now(), "state": "open",
             "context": {"for": "walkthrough", "step": step["id"]}}
     for k in ("image", "video", "entries"):
@@ -218,8 +234,8 @@ def post(step):
     (REVIEW / "items" / f"{item['itemId']}.json").write_text(json.dumps(item))
 
 
-def close(step, outcome):
-    p = REVIEW / "items" / f"{item_id(step)}.json"
+def close(step, outcome, attempt=1):
+    p = REVIEW / "items" / f"{item_id(step, attempt)}.json"
     if p.exists():
         it = json.loads(p.read_text())
         it.update(state="handled", outcome=outcome, closedAt=now())
@@ -243,6 +259,10 @@ def write_results(s):
             choice += f" ({sum(a['verdicts'].values())} my style, {len(a['verdicts']) - sum(a['verdicts'].values())} not)"
         chk = r.get("check")
         chk_s = "" if not chk else ("✓ " if chk.get("ok") else "✗ ") + chk.get("detail", "")
+        if r.get("failed"):
+            chk_s = f"**stopped here: {r['failed']}** " + chk_s
+        if r.get("attempt", 1) > 1:
+            choice += f" (try {r['attempt']})"
         note = (a.get("note") or "").replace("|", "/").replace("\n", " ")
         lines.append(f"| {st['title']} | {choice} · {r['answeredAt'][11:19]} UTC | {note} | {chk_s} |")
     lines += ["", "Raw answers and checks: `~/StyleCut/.backend/walkthrough/state.json`.", ""]
@@ -259,11 +279,15 @@ def main():
         s["seenTakes"] = [t["takeId"] for t, _ in _takes(doc)] if doc else []
     write_results(s)
     for step in STEPS:
-        if step["id"] in s["done"]:
+        prev = s["done"].get(step["id"])
+        if prev and not prev.get("failed"):
             continue
-        post(step)
+        attempt = (prev or {}).get("attempt", 0) + 1 if prev else 1
+        if prev:
+            s.setdefault("history", []).append({"step": step["id"], **prev})   # keep the failed try for the record
+        post(step, attempt)
         print(f"{now()} waiting for: {step['title']}", flush=True)
-        ans_path = REVIEW / "answers" / f"{item_id(step)}.json"
+        ans_path = REVIEW / "answers" / f"{item_id(step, attempt)}.json"
         while not ans_path.exists():
             time.sleep(2)
         time.sleep(0.5)
@@ -274,11 +298,16 @@ def main():
                 chk = step["check"](s, answer) if step["kind"] == "tap_subject" else step["check"](s)
             except Exception as e:   # a failed check is a result too
                 chk = {"ok": False, "detail": f"check failed: {e}"}
-        s["done"][step["id"]] = {"answer": answer, "answeredAt": answer.get("answeredAt") or now(), "check": chk}
-        close(step, answer.get("choice"))
+        why = failed(step, answer, chk)
+        s["done"][step["id"]] = {"answer": answer, "answeredAt": answer.get("answeredAt") or now(), "check": chk,
+                                 "attempt": attempt, "failed": why}
+        close(step, answer.get("choice"), attempt)
         save_state(s)
         write_results(s)
         print(f"{now()}   -> {answer.get('choice')} {answer.get('note') or ''} {chk.get('detail') if chk else ''}", flush=True)
+        if why:
+            print(f"{now()} STOPPED at {step['title']}: {why}. Note: {answer.get('note') or '-'}", flush=True)
+            sys.exit(FAILED)
         if step.get("delay_after"):
             time.sleep(step["delay_after"])
     print(f"{now()} all steps answered; results in {RESULTS}", flush=True)

@@ -1,6 +1,6 @@
 # Real iPhone test results
 
-Guided walkthrough (`tools/iphone_walkthrough.py`), started 2026-12-03T12:58:27+00:00. One row per step: what you answered on the phone, your note, and what the Mac checked by itself.
+Guided walkthrough (`tools/iphone_walkthrough.py`), started 2026-12-03T13:09:08+00:00. One row per step: what you answered on the phone, your note, and what the Mac checked by itself.
 
 | Step | Your answer | Your note | Mac check |
 |---|---|---|---|
