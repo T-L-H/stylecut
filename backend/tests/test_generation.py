@@ -386,3 +386,32 @@ def test_strict_mode_keeps_the_masters_cut_times_and_the_decision_record(world):
                and d["source"] == "reference_edit" for d in rec["decisions"])
     assert any("Close" in d["observed"] for d in rec["decisions"] if d["kind"] == "shot")
     assert any("Glow" in d["observed"] for d in rec["decisions"] if d["kind"] == "look")
+
+
+def test_not_my_style_is_left_out_of_generated_songs(world):
+    """Decisions marked "not my style" are left out (look, text) or flagged for a hand edit (cut, shot); nothing is
+    invented in their place. Unreviewed and approved decisions are copied as before."""
+    from stylecut import decisions
+    p, songs, angles, takes, intro = world
+    s1, s2, _ = songs
+    seq = reference_sequence(p, songs, angles, intro)
+    ref_music = music_analysis(120, [("verse", 4), ("chorus", 4), ("verse", 4)])
+    blue = bp.build_blueprint(seq, p, s1["songId"], ref_music)
+    tgt_music = music_analysis(150, [("verse", 6), ("chorus", 4), ("verse", 2)])
+    m = mapping.auto_map(blue, p, s2["songId"])
+    rec = decisions.record_from_blueprint(blue, ref_music, {a["angleId"]: a["name"] for a in angles})
+    look = next(d for d in rec["decisions"] if d["kind"] == "look")
+    shot = next(d for d in rec["decisions"] if d["kind"] == "shot" and d["slotId"] != look["slotId"] and d["role"] == "performance")
+    assert "Glow" in look["effects"][0] and shot.get("angleName")
+    look["approved"], shot["approved"] = False, False
+    base = plan.build_plan(blue, m, p, s2["songId"], ref_music, tgt_music)
+    out = plan.build_plan(blue, m, p, s2["songId"], ref_music, tgt_music, rejected=decisions.rejections(rec))
+    b = {x["slotId"]: x for x in base["placements"]}
+    o = {x["slotId"]: x for x in out["placements"]}
+    assert any("Glow" in str(c.get("matchName")) for c in b[look["slotId"]]["components"])
+    assert not any("Glow" in str(c.get("matchName")) for c in o[look["slotId"]]["components"])
+    assert any("not your style" in w for w in o[look["slotId"]]["warnings"])
+    assert o[shot["slotId"]]["takeId"] == b[shot["slotId"]]["takeId"]          # kept, not replaced by a guess
+    assert o[shot["slotId"]]["confidence"] == "manual_review"
+    assert set(o) == set(b)                                                    # nothing else dropped
+    assert schema.errors("GenerationPlan", out) == []

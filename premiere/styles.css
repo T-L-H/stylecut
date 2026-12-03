@@ -95,6 +95,13 @@ th { color: var(--muted); font-weight: 500; }
 .pill.high { color: var(--ok); border-color: var(--ok); }
 .pill.medium { color: var(--accent); border-color: var(--accent); }
 .pill.low, .pill.manual_review { color: var(--warn); border-color: var(--warn); }
+.pill.ok { color: var(--ok); border-color: var(--ok); }
+.pill.bad { color: var(--bad); border-color: var(--bad); }
+.pill.muted { color: var(--muted); }
+.hint { color: var(--accent); margin-top: 2px; }
+.pref { padding: 8px 0; border-top: 1px solid var(--line); }
+.pref:first-of-type { border-top: 0; }
+.row.small-gap { gap: 6px; margin-top: 4px; align-items: center; }
 .src { font-size: 10px; color: var(--muted); }
 .progress { height: 4px; background: var(--line); border-radius: 2px; margin: 8px 0 4px; }
 .progress > div { height: 4px; background: var(--accent); border-radius: 2px; }

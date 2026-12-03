@@ -56,8 +56,11 @@ def map_song_time(ref: dict | None, tgt: dict | None, anchor: dict) -> tuple[flo
 def build_plan(blueprint: dict, mapping: dict, production: Production, target_song_id: str,
                ref_music: dict | None, tgt_music: dict | None, *, aspect_ratio: dict | None = None,
                fps: float | None = None, fill_unmatched_sections: bool = False, name_suffix: str = "",
-               tgt_lyrics: dict | None = None, mode: str | None = None, decision_modes: dict | None = None) -> dict:
+               tgt_lyrics: dict | None = None, mode: str | None = None, decision_modes: dict | None = None,
+               rejected: dict | None = None) -> dict:
+    """rejected: decisions.rejections(record) — what the user marked "not my style" is left out or flagged."""
     target = production.song(target_song_id)
+    rej_slots = (rejected or {}).get("slots") or {}
     modes = resolve_modes(mode, decision_modes)
     strict_cuts = modes["cut"] == "strict"
     if strict_cuts:
@@ -169,6 +172,8 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
                           forced=((s0, "strict", "high"), (e1, "strict", "high")))
         else:
             p = place(slot, slot["start"], slot["end"])
+        if p and rej_slots.get(slot["slotId"]):
+            p = _apply_rejections(p, rej_slots[slot["slotId"]], warnings)
         if p:
             p["decisionModes"] = {"cut": "fixed" if fixed else modes["cut"]}
             placements.append(p)
@@ -205,6 +210,8 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
                     p = place({**slot, "slotId": f"{slot['slotId']}~{i}"}, slot["start"], slot["end"],
                               [f"repeated from reference {label} to fill target section {i}"],
                               forced=((ts, "repeat_section", "medium"), (te, "repeat_section", "medium")))
+                    if p and rej_slots.get(slot["slotId"]):
+                        p = _apply_rejections(p, rej_slots[slot["slotId"]], warnings)
                     if p:
                         p["slotId"] = f"{slot['slotId']}~{i}"
                         placements.append(p)
@@ -214,6 +221,17 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
                 warnings.append(f"Target section {i} ({label or sec.get('cluster')}, "
                                 f"{sec['startSec']:.1f}-{sec['endSec']:.1f}s) has no reference counterpart and is not covered.")
     transitions = _transitions(blueprint, ref_music, tgt_music, lead, fps)
+    rej_tr = (rejected or {}).get("transitions") or []
+    if rej_tr:
+        keep = []
+        for t, src in zip(transitions, blueprint.get("transitions") or []):
+            at = ((src.get("cut") or src.get("start") or {}).get("absSec"))
+            if any((n is None or n in (src.get("name"), src.get("matchName"))) and a is not None and at is not None
+                   and abs(a - at) < 0.02 for n, a in rej_tr):
+                warnings.append(f"Left out the {t.get('name') or 'transition'} at {t['atSec']:.1f}s: you marked it not your style.")
+            else:
+                keep.append(t)
+        transitions = keep
     nests = _to_nest_time(placements, blueprint, warnings, transitions)
     n_masks = sum(1 for p in placements if p.get("uiAssist"))
     if n_masks:
@@ -299,6 +317,35 @@ def _to_nest_time(placements: list[dict], blueprint: dict, warnings: list[str],
             keep_t.append(t)
         transitions[:] = keep_t
     return sorted(out, key=lambda n: -n["depth"])
+
+
+_INTRINSIC_COMPONENTS = ("AE.ADBE Motion", "AE.ADBE Opacity", "AE.ADBE Time Remapping", "ADBE Motion", "ADBE Opacity")
+
+
+def _apply_rejections(p: dict, kinds: set, warnings: list) -> dict | None:
+    """Leave out what the user marked "not my style". Nothing is invented in its place: a rejected cut or camera
+    setup keeps the clip but asks for a hand edit."""
+    name = p.get("name") or p["slotId"]
+    if "text" in kinds:
+        warnings.append(f"Left out the text {name}: you marked it not your style.")
+        return None
+    if "look" in kinds:
+        before = len(p["components"])
+        p["components"] = [c for c in p["components"] if c.get("matchName") in _INTRINSIC_COMPONENTS
+                           or str(c.get("matchName", "")).startswith("INTRINSIC.")]
+        had_speed = p.get("speed") not in (None, 1, 1.0)
+        p["speed"] = None
+        if before != len(p["components"]) or had_speed:
+            p["warnings"].append("effects and speed left out (you marked them not your style)")
+    if "mask" in kinds:
+        p["uiAssist"] = [a for a in p["uiAssist"] if a.get("action") != "object_mask"]
+        p["warnings"].append("Object Mask left out (you marked it not your style)")
+    for kind, what in (("cut", "this cut"), ("shot", "this camera setup")):
+        if kind in kinds:
+            p["warnings"].append(f"you marked {what} not your style; StyleCut kept it so you can change it by hand")
+            p["confidence"] = "manual_review"
+    p["rejectedKinds"] = sorted(kinds)
+    return p
 
 
 def _transitions(blueprint, ref_music, tgt_music, lead, fps) -> list[dict]:

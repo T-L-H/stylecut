@@ -67,10 +67,11 @@ public struct ReviewEntry: Codable, Equatable, Sendable, Identifiable {
     public var targetVideo: String?         // same moment in a generated song
     public var targetLabel: String?         // that song's name
     public var approved: Bool?              // current answer on the Mac
+    public var hint: String?                // what the user said about the same pattern in another production
     public init(id: String, kind: String, title: String, context: String? = nil, video: String? = nil,
-                targetVideo: String? = nil, targetLabel: String? = nil, approved: Bool? = nil) {
+                targetVideo: String? = nil, targetLabel: String? = nil, approved: Bool? = nil, hint: String? = nil) {
         self.id = id; self.kind = kind; self.title = title; self.context = context; self.video = video
-        self.targetVideo = targetVideo; self.targetLabel = targetLabel; self.approved = approved
+        self.targetVideo = targetVideo; self.targetLabel = targetLabel; self.approved = approved; self.hint = hint
     }
 }
 

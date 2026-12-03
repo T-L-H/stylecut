@@ -6,6 +6,15 @@
 > **Resolved (09:18):** the Keychain prompt was answered by hand; the rebuilt Bridge started the backend with the
 > tempo fix. Section D followed.
 
+## Your style across productions; "not my style" left out (2026-12-03)
+
+| What | Where it ran | Result |
+|---|---|---|
+| Profile from ✓/✕ verdicts only, confidence + "why", per production until "Use everywhere", Forget, history versions, phone notes kept as notes | `tests/test_preferences.py` (3) | works |
+| Hints in another production (panel row + phone entry); a hint never approves | unit + browser preview; Kit test keeps `hint` through the Bridge | works; **the running Bridge must be restarted** to pass `hint` to the phone |
+| Plan leaves out rejected look/text/mask/transition, keeps and flags rejected cuts/camera setups | `test_generation.py` | works; **not yet run live** |
+| Transition decisions now carry their time and section (they had none before, so they had no preview clip) | unit | fixed |
+
 ## "What I learned" on the phone, with clip previews (2026-12-03)
 
 | What | Where it ran | Result |

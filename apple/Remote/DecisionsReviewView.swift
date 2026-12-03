@@ -26,7 +26,7 @@ struct DecisionsReviewView: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("These are choices StyleCut read from your master edit. Tap one to watch it, then say whether it's your style. Only “My style” choices are ever reused as your style.")
+                    Text("These are choices StyleCut read from your master edit. Tap one to watch it, then say whether it's your style. Only “My style” choices are reused as your style; “Not my style” is left out of the songs StyleCut makes.")
                         .font(.subheadline).foregroundStyle(.secondary)
                     Text("\(verdicts.count) answered here · \(entries.filter { $0.approved == nil && verdicts[$0.id] == nil }.count) left")
                         .font(.caption).monospacedDigit()
@@ -66,6 +66,7 @@ struct DecisionsReviewView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(e.title).font(.callout).lineLimit(2)
                 if let c = e.context { Text(c).font(.caption).foregroundStyle(.secondary) }
+                if let h = e.hint { Label(h, systemImage: "arrow.uturn.backward").font(.caption).foregroundStyle(Theme.accent) }
             }
             Spacer()
             if e.video != nil { Image(systemName: "play.circle").foregroundStyle(Theme.accent) }
@@ -108,6 +109,9 @@ struct DecisionDetail: View {
                 Text(entry.kind.uppercased()).font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
                 Text(entry.title).font(.title3.weight(.semibold))
                 if let c = entry.context { Text(c).font(.subheadline).foregroundStyle(.secondary) }
+                if let h = entry.hint {
+                    Label(h, systemImage: "arrow.uturn.backward").font(.footnote).foregroundStyle(Theme.accent)
+                }
                 if entry.targetVideo != nil {
                     Picker("Show", selection: $showing) {
                         Text("Your master").tag(0)

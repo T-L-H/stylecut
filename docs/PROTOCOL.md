@@ -140,10 +140,12 @@ with `IngestPresets/Transcode/Match Source - H.264 High Bitrate.epr` to `<produc
 `media/master-<recordId>.mp4` (export only reads it) and, when a generated song exists, that song to
 `media/song-<sequenceId>.mp4`. The backend job `decision_previews` cuts a short clip around each decision (1.5 s
 before to 2.5 s after, 640 px high, shared per moment: `dec-m<t×10>.mp4` in the master, `dec-t<t×10>.mp4` in the
-song). The item carries `entries: [{id, kind, title, context?, video?, targetVideo?, targetLabel?, approved?}]` and
+song). The item carries `entries: [{id, kind, title, context?, video?, targetVideo?, targetLabel?, approved?, hint?}]` and
 `mediaNames` (every clip the phone may fetch). The phone answers `choice:"save"` with `verdicts: {decisionId: bool}`
 (non-empty, only ids from `entries`) or `skip`. The panel runs `approve_decision` for each verdict (true = my style,
-false = not my style), closes the item, and asks a new item with the entries still open.
+false = not my style), closes the item, and asks a new item with the entries still open. `hint` is set when the same
+pattern was marked in another production and the user chose "Use everywhere" for it (backend `preferences.py`); it
+is information only, never an answer.
 
 ## 5. Take audio tracks
 

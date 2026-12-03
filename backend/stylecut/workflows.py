@@ -11,6 +11,8 @@ Production folder layout (generated, never hard-coded sizes):
   Metadata/StyleProfiles/<profileId>/v<N>.json
   Metadata/Techniques.json
   Metadata/Plans/<planId>.json
+  Metadata/DecisionRecord.json, Metadata/Interpretation.json
+StyleCut root (two levels above a production): Profile/EditorProfile.json (preferences.py), .backend/ai.json
 """
 from __future__ import annotations
 
@@ -436,6 +438,8 @@ def plan_generation(params, progress=None, cancel=None):
     blue = read_json(params["blueprintPath"])
     ref_music = load_music(prod_dir, blue["referenceSongId"])
     record_path = write_decision_record(prod_dir, prod, blue, ref_music)
+    from .decisions import rejections
+    rejected = rejections(read_json(record_path))
     results = []
     targets = params["targetSongIds"]
     for n, song_id in enumerate(targets):
@@ -449,7 +453,8 @@ def plan_generation(params, progress=None, cancel=None):
                             aspect_ratio=params.get("aspectRatio"),
                             fill_unmatched_sections=bool(params.get("fillUnmatchedSections")),
                             tgt_lyrics=load_lyrics(prod_dir, song_id),
-                            mode=params.get("mode"), decision_modes=params.get("decisionModes"))
+                            mode=params.get("mode"), decision_modes=params.get("decisionModes"),
+                            rejected=rejected)
         if any(s.get("text") and s["text"]["kind"].startswith("lyric") for s in blue["slots"]) and load_lyrics(prod_dir, song_id) is None:
             p["warnings"].insert(0, "Target song has no lyrics: lyric text layers keep the reference words (replace by hand).")
         if tgt_music is None:
@@ -541,7 +546,44 @@ def decision_previews(params, progress=None, cancel=None):
                   "placements": {p["slotId"]: p["startSec"] for p in pl.get("placements", []) if p["trackKind"] == "video"}}
     entries = decisions.preview_entries(rec, params.get("masterVideo"), params["mediaDir"], target=target,
                                         limit=int(params.get("limit") or 60))
+    try:
+        hs = _profile_hints(prod_dir, rec)
+    except (OSError, ValueError, KeyError):   # the profile is optional; previews never fail because of it
+        hs = {}
+    for e in entries:
+        if e["id"] in hs:
+            e["hint"] = hs[e["id"]]["text"]
     return {"entries": entries, "total": len(rec["decisions"])}
+
+
+def _profile_hints(prod_dir: Path, rec: dict | None) -> dict:
+    from . import preferences
+    prof = preferences.rebuild(_stylecut_root(prod_dir))
+    return preferences.hints(prof, rec, Production.load(prod_dir).id)
+
+
+def editor_profile(params, progress=None, cancel=None):
+    """params: productionDir. Rebuilds Profile/EditorProfile.json from every production's reviewed decisions and the
+    phone notes; returns it with the hints for this production's decisions."""
+    from . import preferences
+    prod_dir = Path(params["productionDir"])
+    root = _stylecut_root(prod_dir)
+    prof = preferences.rebuild(root)
+    rec_path = prod_dir / "Metadata" / "DecisionRecord.json"
+    rec = read_json(rec_path) if rec_path.exists() else None
+    pid = Production.load(prod_dir).id
+    return {"path": str(preferences.profile_dir(root) / "EditorProfile.json"), "profile": prof,
+            "hints": preferences.hints(prof, rec, pid), "productionId": pid}
+
+
+def set_preference(params, progress=None, cancel=None):
+    """params: productionDir, key, scope? ("production" | "everywhere"), forgotten? (bool). Only the user calls this."""
+    from . import preferences
+    prod_dir = Path(params["productionDir"])
+    prof = preferences.set_choice(_stylecut_root(prod_dir), params["key"], scope=params.get("scope"),
+                                  forgotten=params.get("forgotten"))
+    hit = next((p for p in prof["preferences"] if p["key"] == params["key"]), None)
+    return {"preference": hit, "version": prof["version"]}
 
 
 def approve_decision(params, progress=None, cancel=None):
@@ -615,6 +657,8 @@ REGISTRY = {
     "update_technique": update_technique,
     "plan_generation": plan_generation,
     "approve_decision": approve_decision,
+    "editor_profile": editor_profile,
+    "set_preference": set_preference,
     "decision_previews": decision_previews,
     "ai_status": ai_status,
     "interpret_master": interpret_master,

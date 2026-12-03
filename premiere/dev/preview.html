@@ -59,7 +59,17 @@ const stubs = {
   "./src/storage": { join: (...p) => p.join("/"), exists: async (p) => !!files[p], readJson: async (p) => files[p],
     loadSettings: async () => settings, saveSettings: async (x) => Object.assign(settings, x), writeJson: async () => {} },
   "./src/importer": { loadProduction: async () => prod },
-  "./src/ppro": {}, "./src/backend": { Backend: class {} }, "./src/learning": { LearningSession: class {} },
+  "./src/ppro": {}, "./src/backend": { Backend: class { async connect() {} async run(name) {
+    if (name !== "editor_profile") return {};
+    return { hints: { d4: { text: "Earlier you said “Uses the Side close-up camera setup” is your style (3 of 3)." } },
+      profile: { version: 4, notes: [{ note: "chorus too fast" }], preferences: [
+        { key: "cut:on_beat", statement: "Cuts land on the beat", status: "my_style", mine: 5, notMine: 1, scope: "everywhere",
+          why: "You marked 5 of 6 matching choices as your style in 2 productions; mostly in the chorus." },
+        { key: "shot:setup:side close-up", statement: "Uses the Side close-up camera setup", status: "my_style", mine: 3, notMine: 0,
+          scope: "everywhere", why: "You marked 3 of 3 matching choices as your style in 2 productions." },
+        { key: "look:effect:glow", statement: "Uses the Glow effect", status: "not_my_style", mine: 0, notMine: 2, scope: "production",
+          why: "You marked 0 of 2 matching choices as your style in 1 production." }] } };
+  } } }, "./src/learning": { LearningSession: class {} },
   "./src/snapshot": {}, "./src/generator": {}, "./src/capabilities": {}, "./src/uiassist": {}, "./src/lyrics": {},
   "./src/reuse": {}, "./src/util": { uuid: () => "u" }, "./src/review": { answered: async () => [] }, uxp: {},
   fs: { lstat: async () => ({ mtimeMs: 1 }) },

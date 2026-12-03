@@ -60,13 +60,16 @@ def record_from_blueprint(blueprint: dict, ref_music: dict | None, angle_names: 
                           + (" on the beat" if ctx.get("onBeat") else ""), ctx))
             what = (f"camera setup {angle_names.get(slot.get('angleId'), slot.get('angleId'))}" if slot["role"] == "performance"
                     else slot["role"].replace("_", " "))
-            out.append(_d("shot", slot, f"{name}: {what}", ctx, angleId=slot.get("angleId")))
+            out.append(_d("shot", slot, f"{name}: {what}", ctx, angleId=slot.get("angleId"),
+                          angleName=angle_names.get(slot.get("angleId")) if slot["role"] == "performance" else None,
+                          role=slot["role"]))
         effects = [c.get("displayName") or c.get("matchName") for c in slot.get("components") or []
                    if c.get("matchName") not in _INTRINSIC and not str(c.get("matchName", "")).startswith("INTRINSIC.")]
         if effects or slot.get("speed") not in (None, 1, 1.0):
             parts = ([f"effects: {', '.join(effects)}"] if effects else []) + \
                     ([f"speed {round(slot['speed'] * 100)} %"] if slot.get("speed") not in (None, 1, 1.0) else [])
-            out.append(_d("look", slot, f"{name}: " + "; ".join(parts), ctx))
+            out.append(_d("look", slot, f"{name}: " + "; ".join(parts), ctx, effects=effects,
+                          speed=slot.get("speed") if slot.get("speed") not in (None, 1, 1.0) else None))
         if slot.get("text"):
             t = slot["text"]
             out.append(_d("text", slot, f"text “{t.get('original') or '?'}” ({t.get('kind', 'text').replace('_', ' ')})", ctx,
@@ -75,14 +78,32 @@ def record_from_blueprint(blueprint: dict, ref_music: dict | None, angle_names: 
             out.append(_d("mask", slot, f"{name}: Object Mask on the performer", ctx,
                           evidenceDetail=slot["objectMask"].get("evidence")))
     for t in blueprint.get("transitions") or []:
-        at = t.get("atSec") if t.get("atSec") is not None else t.get("startSec")
+        anchor = t.get("cut") or t.get("start") or {}
+        at = anchor.get("absSec") if anchor else (t.get("atSec") if t.get("atSec") is not None else t.get("startSec"))
         out.append({"decisionId": new_id(), "kind": "transition", "slotId": None, "slotName": None,
                     "observed": f"{t.get('name') or t.get('matchName') or 'transition'}" + (f" at {at:.2f}s" if at is not None else ""),
-                    "context": {}, "source": "reference_edit", "evidence": [{"atSec": at}], "certainty": "observed",
-                    "inferredObjective": None, "approved": None})
+                    "context": _context(ref_music, anchor) if anchor.get("songSec") is not None else {},
+                    "source": "reference_edit", "evidence": [{"atSec": at}], "certainty": "observed",
+                    "inferredObjective": None, "approved": None,
+                    "transitionName": t.get("name") or t.get("matchName"), "matchName": t.get("matchName")})
     counts = {k: sum(1 for d in out if d["kind"] == k) for k in DECISION_KINDS}
     return {"recordId": new_id(), "blueprintId": blueprint.get("blueprintId"), "blueprintVersion": blueprint.get("version"),
             "referenceSequenceName": blueprint.get("referenceSequenceName"), "counts": counts, "decisions": out}
+
+
+def rejections(record: dict | None) -> dict:
+    """What the user marked "not my style": {"slots": {slotId: {kinds}}, "transitions": [(name, atSec)]}.
+    The plan leaves these out (or flags them for a hand edit); it never invents a replacement."""
+    slots: dict[str, set] = {}
+    trans = []
+    for d in (record or {}).get("decisions", []):
+        if d.get("approved") is not False:
+            continue
+        if d["kind"] == "transition":
+            trans.append((d.get("transitionName"), (d.get("evidence") or [{}])[0].get("atSec")))
+        elif d.get("slotId"):
+            slots.setdefault(d["slotId"], set()).add(d["kind"])
+    return {"slots": slots, "transitions": trans}
 
 
 def resolve_modes(mode: str | None, per_decision: dict | None) -> dict:

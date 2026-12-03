@@ -320,11 +320,12 @@ final class UIAssistTests: XCTestCase {
         let store = ReviewStore(root: root)
         try store.prepare()
         // as the panel writes it (plain JSON)
-        try Data(#"{"itemId":"r1","kind":"review_decisions","title":"What I learned","createdAt":"2026-12-03T05:00:00Z","entries":[{"id":"c","kind":"Cut","title":"Close starts at 10.00s","video":"dec-m100.mp4","targetVideo":"dec-t116.mp4","targetLabel":"Song Two"},{"id":"w","kind":"Cut","title":"Wide","approved":true}]}"#.utf8)
+        try Data(#"{"itemId":"r1","kind":"review_decisions","title":"What I learned","createdAt":"2026-12-03T05:00:00Z","entries":[{"id":"c","kind":"Cut","title":"Close starts at 10.00s","video":"dec-m100.mp4","targetVideo":"dec-t116.mp4","targetLabel":"Song Two","hint":"Earlier you said it is your style (2 of 2)."},{"id":"w","kind":"Cut","title":"Wide","approved":true}]}"#.utf8)
             .write(to: store.items.appendingPathComponent("r1.json"))
         let it = try XCTUnwrap(store.item("r1"))
         XCTAssertEqual(it.kind, .reviewDecisions)
         XCTAssertEqual(it.mediaNames, ["dec-m100.mp4", "dec-t116.mp4"])
+        XCTAssertEqual(it.entries?.first?.hint, "Earlier you said it is your style (2 of 2).")   // kept for the phone
         try Data([1]).write(to: store.media.appendingPathComponent("dec-t116.mp4"))
         XCTAssertNotNil(store.mediaFile(itemId: "r1", name: "dec-t116.mp4"))
         let now = "2026-12-03T06:00:00Z"

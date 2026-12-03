@@ -119,6 +119,8 @@ async function loadProduction(dir) {
   const dp = meta("DecisionRecord.json");
   S.decisionRecord = (await storage.exists(dp)) ? await storage.readJson(dp) : null;
   S.decisionCounts = S.decisionRecord ? S.decisionRecord.counts : null;
+  S.profile = null; S.profileHints = {};
+  if (S.decisionRecord) refreshProfile().then(() => { if (S.view === "decisions") render(); });
   const ip = meta("Interpretation.json");
   S.interpretation = (await storage.exists(ip)) ? await storage.readJson(ip) : null;
   const tp = meta("Techniques.json");
@@ -328,7 +330,8 @@ views.techniques = () => {
 };
 
 // The master's decisions (backend decisions.py), grouped by kind. Approving marks a decision as part of your style;
-// rejecting keeps it in this edit but never lets it count as a preference. Nothing here changes Premiere.
+// "not my style" leaves it out of the songs StyleCut makes (a cut or camera setup is kept and flagged for a hand edit)
+// and never lets it count as a preference. Nothing here changes Premiere.
 const KIND_LABEL = { cut: "Cuts", shot: "Camera setups", look: "Effects and speed", text: "Text", mask: "Masks", transition: "Transitions" };
 views.decisions = () => {
   const rec = S.decisionRecord;
@@ -343,20 +346,52 @@ views.decisions = () => {
       <div class="muted">${ds.length} decisions · ${n((d) => d.approved === true)} approved · ${n((d) => d.approved === false)} not my style ·
         ${n((d) => d.approved == null)} to review</div>
       <div class="muted small" style="margin-top:4px">These are facts read from your edit, not guesses. Approve the ones that are your
-        style; only approved decisions are ever used as your preferences.</div>
+        style; only approved decisions are ever used as your preferences. “Not my style” is left out of the songs StyleCut makes.</div>
       <div class="actions"><button class="primary" data-action="dec-to-phone">Review on my phone</button>
         <button class="ghost" data-action="dec-approve-all">Approve all ${n((d) => d.approved == null)} open</button></div></div>
+    ${profileCard()}
     ${aiCard()}
     <select id="dec-filter" class="wide" style="margin:0 0 8px">${[["all", "Everything"], ["open", "To review"],
       ...Object.entries(KIND_LABEL).filter(([k]) => rec.counts[k]).map(([k, l]) => [k, `${l} (${rec.counts[k]})`])]
       .map(([v, l]) => `<option value="${v}" ${v === filter ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
     ${shown.slice(0, 200).map((d) => `<div class="list-row dec">
-      <div class="grow"><div>${esc(d.observed)}</div><div class="muted small">${esc(KIND_LABEL[d.kind] || d.kind)}${ctx(d.context || {}) ? ` · ${esc(ctx(d.context))}` : ""}</div></div>
+      <div class="grow"><div>${esc(d.observed)}</div><div class="muted small">${esc(KIND_LABEL[d.kind] || d.kind)}${ctx(d.context || {}) ? ` · ${esc(ctx(d.context))}` : ""}</div>
+        ${(S.profileHints || {})[d.decisionId] ? `<div class="small hint">↺ ${esc(S.profileHints[d.decisionId].text)}</div>` : ""}</div>
       <button class="small-btn ${d.approved === true ? "primary" : "ghost"}" data-action="dec-set" data-id="${d.decisionId}" data-v="yes" title="My style">✓</button>
       <button class="small-btn ${d.approved === false ? "danger" : "ghost"}" data-action="dec-set" data-id="${d.decisionId}" data-v="no" title="Not my style">✕</button>
     </div>`).join("")}
     ${shown.length > 200 ? `<div class="muted small">Showing 200 of ${shown.length}. Use the filter above.</div>` : ""}`;
 };
+
+// Your style across productions (backend preferences.py): built only from your own ✓ / ✕ verdicts. Each preference
+// stays with the productions it came from until you choose "Use everywhere"; even then it only adds a hint.
+const PREF_STATUS = { my_style: ["My style", "ok"], not_my_style: ["Not my style", "bad"], mixed: ["Mixed", "muted"] };
+function profileCard() {
+  const prof = S.profile;
+  if (!prof) return "";
+  const prefs = (prof.preferences || []).filter((p) => !p.forgotten)
+    .sort((a, b) => (b.mine + b.notMine) - (a.mine + a.notMine)).slice(0, 12);
+  const notes = (prof.notes || []).length;
+  return `<div class="card"><div class="row"><b class="grow">Your style across productions</b><span class="muted small">v${prof.version}</span></div>
+    ${!prefs.length ? `<div class="muted small">Nothing yet. Mark decisions ✓ or ✕ and the patterns show up here, with the reason.</div>`
+    : prefs.map((p) => `<div class="pref"><div>${esc(p.statement)} <span class="pill ${PREF_STATUS[p.status][1]}">${PREF_STATUS[p.status][0]}</span></div>
+        <div class="muted small">${esc(p.why)}</div>
+        <div class="row small-gap"><span class="muted small grow">${p.scope === "everywhere" ? "Used in every production" : "This production only"}</span>
+          <button class="small-btn ghost" data-action="pref-scope" data-key="${esc(p.key)}" data-v="${p.scope === "everywhere" ? "production" : "everywhere"}"
+            title="${p.scope === "everywhere" ? "Keep it to the productions it came from" : "Show it as a hint in your other productions"}">${p.scope === "everywhere" ? "Only here" : "Use everywhere"}</button>
+          <button class="small-btn ghost" data-action="pref-forget" data-key="${esc(p.key)}" title="Forget this preference">Forget</button></div></div>`).join("")}
+    ${notes ? `<div class="muted small" style="margin-top:6px">${notes} note(s) from your phone are kept as notes, not turned into rules.</div>` : ""}</div>`;
+}
+
+async function refreshProfile() {
+  try {
+    const r = await (await backend()).run("editor_profile", { productionDir: S.dir });
+    S.profile = r.profile;
+    S.profileHints = r.hints || {};
+  } catch (e) {
+    S.profile = null; S.profileHints = {};
+  }
+}
 
 // Optional AI reading of the master (backend reasoning.py). Always labelled unconfirmed; never used as style.
 function aiCard() {
@@ -381,6 +416,7 @@ async function setDecisions(ids, approved) {
       const i = S.decisionRecord.decisions.findIndex((d) => d.decisionId === id);
       if (i >= 0) S.decisionRecord.decisions[i] = r.decision;
     }
+    await refreshProfile();
   });
 }
 
@@ -642,6 +678,14 @@ const actions = {
     const r = await (await backend()).run("interpret_master", { productionDir: S.dir });
     S.interpretation = await storage.readJson(r.path);
     toast(r.status, !r.aiUsed);
+  }),
+  "pref-scope": (el) => task("Save", async () => {
+    await (await backend()).run("set_preference", { productionDir: S.dir, key: el.dataset.key, scope: el.dataset.v });
+    await refreshProfile();
+  }),
+  "pref-forget": (el) => task("Forget", async () => {
+    await (await backend()).run("set_preference", { productionDir: S.dir, key: el.dataset.key, forgotten: true });
+    await refreshProfile();
   }),
   "dec-approve-all": () => setDecisions(S.decisionRecord.decisions.filter((d) => d.approved == null).map((d) => d.decisionId), true),
   "tour-back": () => { S.tour = Math.max(0, S.tour - 1); render(); },
@@ -932,6 +976,7 @@ function watchPhoneAnswers() {
       if (lines.some((l) => l.startsWith("What I learned")) && S.dir) {
         const dp = meta("DecisionRecord.json");
         if (await storage.exists(dp)) S.decisionRecord = await storage.readJson(dp);
+        await refreshProfile();
       }
       for (const line of lines) {
         const p = S.plans.find((x) => x.result && line.startsWith(`${x.result.sequenceName}`));
