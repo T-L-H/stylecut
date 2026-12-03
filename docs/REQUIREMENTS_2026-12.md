@@ -1,0 +1,65 @@
+# StyleCut — product requirements added 2026-12-03 (from the user), with current status
+
+The user wrote three briefs on 2026-12-03 (AI-assisted learning, multi-song production, creative-intent
+preservation). This file keeps their requirements in condensed form next to what the code already does, so every
+later session builds on them. Status words: **done** (in code and tested), **partial**, **missing**.
+Live/physical-device status is always stated separately; a build is not a test.
+
+## 0. Product philosophy (non-negotiable)
+
+**The human is the artist and director; AI is an instrument.** StyleCut learns from the user's own edits and
+reproduces/adapts *those* decisions. It never invents a visual identity, effects, transitions, motifs or lyric
+emphasis the user did not establish; it never generates footage or images; unapproved AI suggestions are never
+evidence of the user's style. Everything must keep working with AI turned off (deterministic automation,
+manual editing, recording, transfer). Local-first; cloud models optional and replaceable.
+
+## 1. AI-assisted learning (brief 1)
+
+| Requirement | Status |
+|---|---|
+| Learning Session capture: screen video (ScreenCaptureKit ~10 fps), clicks/keys with UI element, OCR panel names, Program Monitor points, timeline snapshots | **done** (phase 19 step 1–2) |
+| Link actions ↔ timeline changes; undo handling; recipes api / builtin / replay | **done** (step 2–3); grouping of multi-action edits **partial** |
+| Safeguards: Premiere-only capture, own UIAssist not captured, no password fields, unsafe actions never replayed | **done** — keep them |
+| **AI reasoning layer** that reads screen video + events + snapshots + footage and states objective, observed facts vs inferred intent, confidence | **missing** |
+| Structured action plan (objective, targets, operations, controls, expected result, execution method, verification, confidence, prerequisites) validated before deterministic execution; ask the user when ambiguous/destructive | **partial** (plans exist for generation; no AI-produced plans) |
+| Model abstraction layer (local models first, optional external, app works without any model) | **missing** |
+| Persistent editing profile: preferences with evidence, context, confidence, version, corrections, rejected suggestions; explain "why" | **partial** (Style Profile / techniques with approve/reject/favorite; no evidence-weighted confidence across sessions) |
+| Learning from corrections to generated sequences (context-scoped, never global by default) | **partial** — phone "Needs changes" notes are stored in `.backend/review/feedback.jsonl` (2026-12-03); not yet used |
+| Recipes carry objective, inputs, footage conditions, reusability conditions, limitations | **partial** (exact params + steps; no objective/conditions) |
+| Semantic UI recognition (AX + OCR + layout), no raw coordinates, safe stop on low confidence | **partial** (Tracker icons, panel tabs, menus by name; monitor points normalised) |
+| Visual understanding per shot (shot type, lighting, subject, before/after) to decide whether a treatment fits | **partial** (video analysis, Vision person/subject; no "is this grade appropriate here") |
+| Verification classes Verified / Likely / Unverified / Failed / Unsupported with evidence | **partial** (verified / unverified / review / failed exist) |
+| Tests A–I of the brief (capture, correlation, recipes, UIAssist, AI reasoning, learning-over-time, end-to-end, Object Mask conditions, regression) | **partial** — backend 53, panel 3 (large), Kit 18; no AI tests yet |
+
+## 2. Multi-song production, one reference → many (brief 2)
+
+| Requirement | Status |
+|---|---|
+| Any number of songs and angles, rename, reorder, remove (confirm when takes exist), multiple takes, preferred/rejected | **done** (Remote Setup / Matrix / Footage) |
+| Record angle by angle; "Next missing"; remaining count per angle | **done**; explicit "move the camera" step, per-angle progress and overall progress **done 2026-12-03** (see VALIDATION_RESULTS) |
+| Stable ids through transfer (production/song/angle/take), resumable chunked TLS transfer, hash check, duplicate detection | **done** (simulator/unit; real iPhone pending) |
+| Mac folder organisation by song/angle; Premiere bins | **done** (`Songs/<song>/<angle>/`, panel import into bins). Brief's example layout is angle-first (`Footage/Angle/Song`); current is song-first — **open question for the user** |
+| One reference edit → separate editable generated sequences for the other songs; reference untouched | **done** (generator, many live runs) |
+| Music-aware adaptation (beats, sections, vocals, energy), footage isolation per song | **done/partial** (beats/sections/lyrics; vocal activity partial) |
+| Batch status per song (completed / needs review / failed / ready for export), batch export | **partial** — per-song "Send to phone to approve" → approved export to `<production>/Exports` **done 2026-12-03** (not yet live) |
+| End-to-end test with ≥ 8 songs × 4 angles | **missing** (largest test: 2 songs × 2 angles) |
+
+## 3. Creative-intent preservation and replication modes (brief 3)
+
+| Requirement | Status |
+|---|---|
+| Modes **Strict / Adaptive (default) / User-directed variations**, per production or per song | **missing** (generator today ≈ Adaptive) |
+| Variations only derived from the reference, history, explicit instructions or approved techniques; each labelled with its source decision; explicit approval; rejections recorded | **missing** |
+| Real previews of all three modes on the same target section, made with the real Premiere pipeline (no AI mock-ups), playable and comparable | **missing** — building blocks now exist: preview export + phone video player (2026-12-03) |
+| Mix-and-match per decision (e.g. strict colour, adaptive shot choice) | **partial** (per-slot overrides in Mapping) |
+| Creative Decision Record (observed actions, timeline change, musical/lyric/footage context, inferred objective, confidence, examples, approved?) | **missing** |
+| Corrections take priority, scoped by context; only user-made or approved decisions become preferences | **partial** |
+
+## Suggested order (agreed priorities from brief 1 §14)
+
+1. Learning Sessions reliable (grouping, correlation, replay verification) — mostly done; finish grouping.
+2. Creative Decision Record + replication modes (Strict/Adaptive) on top of the existing blueprint/plan — no AI needed.
+3. Model abstraction + AI session interpretation (observed vs inferred, confidence) — optional layer.
+4. Persistent profile with evidence; corrections from generated sequences and phone notes.
+5. Mode previews (export short sections, compare on the phone/panel).
+6. Large end-to-end test (8 × 4) and real-iPhone pass.

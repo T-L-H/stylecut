@@ -242,9 +242,15 @@ struct RecordView: View {
     @StateObject private var rec = RecordingController()
     @State private var angleId: String?
     @State private var songId: String?
+    @State private var pendingMove: (angle: String, song: String)?
+    @State private var allDone = false
     @AppStorage("useFrontCamera") private var front = false
     @AppStorage("resolution") private var resolution = "1920x1080"
     @AppStorage("fps") private var fps = 30.0
+
+    var progress: ProductionStore.ShootProgress {
+        model.current?.progress(angle: angleId) ?? .empty
+    }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -254,8 +260,13 @@ struct RecordView: View {
                     if let a = angle, let img = model.referenceImage(for: a) {
                         Image(uiImage: img).resizable().scaledToFit().frame(height: 90).cornerRadius(6)   // match this setup
                     }
-                    if let a = angle { Text(a.name).font(.headline); if let n = a.filmingInstructions, !n.isEmpty { Text(n).font(.caption) } }
+                    if let a = angle {
+                        Text("Setup \(progress.angleIndex) of \(progress.angleCount) · \(a.name)").font(.headline)
+                        if let n = a.filmingInstructions, !n.isEmpty { Text(n).font(.caption) }
+                    }
                     if let s = song { Text("♪ \(s.name)") }
+                    Text("\(progress.angleSongsDone)/\(progress.angleSongsTotal) songs on this setup · \(progress.cellsRecorded)/\(progress.cellsTotal) overall")
+                        .font(.caption2).monospacedDigit()
                     if case .recording = rec.phase { Text(String(format: "● %.1fs", rec.songPositionSec)).foregroundStyle(.red).monospacedDigit() }
                     ForEach(model.audio.warnings, id: \.self) { Text($0).font(.caption2).foregroundStyle(.orange) }
                     Text(model.audio.routeDescription).font(.caption2).foregroundStyle(.secondary)
@@ -264,9 +275,16 @@ struct RecordView: View {
             Picker("Angle", selection: $angleId) {
                 ForEach(model.current?.manifest.angles ?? []) { Text($0.name).tag(Optional($0.angleId)) }
             }.pickerStyle(.segmented)
-            if let p = model.current, let a = angleId {
+            ProgressView(value: Double(progress.cellsRecorded), total: Double(max(1, progress.cellsTotal))).padding(.horizontal)
+            if let m = pendingMove, let to = model.current?.manifest.angles.first(where: { $0.angleId == m.angle }) {
+                MoveCameraCard(angle: to, image: model.referenceImage(for: to)) {
+                    angleId = m.angle; songId = m.song; pendingMove = nil
+                } stay: { pendingMove = nil }
+            } else if allDone {
+                Label("Every song is recorded from every setup.", systemImage: "checkmark.seal.fill").font(.callout).foregroundStyle(.green)
+            } else if let p = model.current, let a = angleId {
                 let remaining = p.manifest.songs.filter { p.cellStatus(song: $0.songId, angle: a) == .notStarted }
-                Text("\(remaining.count) song(s) left for this angle").font(.caption)
+                Text(remaining.isEmpty ? "This setup is finished." : "\(remaining.count) song(s) left on this setup").font(.caption)
             }
             Picker("Song", selection: $songId) {
                 ForEach(model.current?.manifest.songs ?? []) { s in
@@ -317,6 +335,38 @@ struct RecordView: View {
         guard let result = await rec.stop(audio: model.audio), let s = songId, let a = angleId else { return }
         let (file, sync) = result
         await model.addRecordedTake(song: s, angle: a, file: file, sync: sync, note: calibration ? "calibration: clap along to 1 s clicks" : "")
+        if calibration { return }
+        // Angle-first: next song from the same setup; when the setup is finished, ask the user to move the camera.
+        switch model.current?.nextStep(currentAngle: a) {
+        case .record(let song, let angle)?: songId = song; angleId = angle
+        case .moveCamera(let to, let song)?: pendingMove = (to, song)
+        case .done?: allDone = true
+        case nil: break
+        }
+    }
+}
+
+/// Shown when every song is recorded from the current setup: the next setup, its reference photo and notes. The
+/// camera is only considered moved when the user says so.
+struct MoveCameraCard: View {
+    let angle: CameraAngle
+    let image: UIImage?
+    let ready: () -> Void
+    let stay: () -> Void
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            if let image { Image(uiImage: image).resizable().scaledToFill().frame(width: 64, height: 64).clipped().cornerRadius(6) }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Setup finished — move the camera").font(.headline)
+                Text("Next: \(angle.name)").font(.subheadline)
+                if let n = angle.filmingInstructions, !n.isEmpty { Text(n).font(.caption).foregroundStyle(.secondary) }
+                HStack {
+                    Button("Camera is ready", action: ready).buttonStyle(.borderedProminent)
+                    Button("Stay on this setup", action: stay).buttonStyle(.bordered)
+                }
+            }
+        }
+        .padding(10).background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 10)).padding(.horizontal)
     }
 }
 

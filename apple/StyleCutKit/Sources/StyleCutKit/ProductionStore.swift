@@ -194,6 +194,44 @@ public struct ProductionStore: Sendable {
         }
         return nil
     }
+
+    /// Angle-first shoot progress (record every song from one camera setup before moving the camera).
+    public struct ShootProgress: Equatable, Sendable {
+        public var cellsTotal: Int, cellsRecorded: Int
+        public var angleIndex: Int, angleCount: Int          // 1-based index of the current angle; 0 = none
+        public var angleSongsDone: Int, angleSongsTotal: Int
+        public var angleComplete: Bool { angleSongsTotal > 0 && angleSongsDone == angleSongsTotal }
+        public static let empty = ShootProgress(cellsTotal: 0, cellsRecorded: 0, angleIndex: 0, angleCount: 0, angleSongsDone: 0, angleSongsTotal: 0)
+    }
+
+    public func progress(angle: String?) -> ShootProgress {
+        let songs = manifest.songs, angles = manifest.angles
+        let recorded = angles.reduce(0) { n, a in n + songs.filter { cellStatus(song: $0.songId, angle: a.angleId) != .notStarted }.count }
+        let idx = angle.flatMap { a in angles.firstIndex { $0.angleId == a } }
+        let done = idx.map { i in songs.filter { cellStatus(song: $0.songId, angle: angles[i].angleId) != .notStarted }.count } ?? 0
+        return ShootProgress(cellsTotal: songs.count * angles.count, cellsRecorded: recorded,
+                             angleIndex: idx.map { $0 + 1 } ?? 0, angleCount: angles.count,
+                             angleSongsDone: done, angleSongsTotal: idx == nil ? 0 : songs.count)
+    }
+
+    public enum NextStep: Equatable, Sendable {
+        case record(song: String, angle: String)        // same camera setup
+        case moveCamera(toAngle: String, song: String)  // this setup is finished; the user moves the camera and confirms
+        case done
+    }
+
+    /// What to record after a take at `currentAngle`: the next missing song from the same setup, else the next setup
+    /// (in angle order after the current one, then earlier ones) — never switching setups without the user.
+    public func nextStep(currentAngle: String?) -> NextStep {
+        if let a = currentAngle, let m = nextMissing(angle: a) { return .record(song: m.song, angle: m.angle) }
+        let angles = manifest.angles
+        let start = currentAngle.flatMap { a in angles.firstIndex { $0.angleId == a } } ?? -1
+        let order = Array(angles.indices.filter { $0 > start }) + Array(angles.indices.filter { $0 <= start })
+        for i in order where angles[i].angleId != currentAngle {
+            if let m = nextMissing(angle: angles[i].angleId) { return currentAngle == nil ? .record(song: m.song, angle: m.angle) : .moveCamera(toAngle: m.angle, song: m.song) }
+        }
+        return .done
+    }
 }
 
 public enum Slug {

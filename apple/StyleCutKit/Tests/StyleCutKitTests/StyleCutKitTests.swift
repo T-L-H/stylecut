@@ -16,6 +16,40 @@ final class ProductionStoreTests: XCTestCase {
         XCTAssertEqual(order.prefix(3).map(\.0), songs.map(\.songId))
     }
 
+    func testGuidedShootEightByFour() throws {
+        var p = try ProductionStore.create(name: "Campaign")
+        let songs = try (1...8).map { try p.addSong("Song \($0)") }
+        let angles = try ["Front Wide", "Side Close-up", "Low Angle", "Creative"].map { try p.addAngle($0) }
+        XCTAssertEqual(p.progress(angle: nil).cellsTotal, 32)
+        var angle: String? = nil, moves: [String] = [], recorded = 0
+        loop: while true {
+            switch p.nextStep(currentAngle: angle) {
+            case .record(let s, let a):
+                XCTAssertTrue(angle == nil || a == angle, "never switches setups without the user")
+                angle = a
+                try p.addTake(song: s, angle: a, assetFilename: "t.mov", sync: nil); recorded += 1
+            case .moveCamera(let to, _):
+                XCTAssertTrue(p.progress(angle: angle).angleComplete)
+                moves.append(to); angle = to          // the user confirms "Camera is ready"
+            case .done: break loop
+            }
+        }
+        XCTAssertEqual(recorded, 32)
+        XCTAssertEqual(moves, angles.dropFirst().map(\.angleId))
+        let pr = p.progress(angle: angles[3].angleId)
+        XCTAssertEqual(pr.cellsRecorded, 32); XCTAssertEqual(pr.angleIndex, 4); XCTAssertEqual(pr.angleSongsDone, 8)
+        // a skipped cell on an earlier setup is offered last, after the later setups
+        var q = try ProductionStore.create(name: "Gap")
+        let s2 = try (1...2).map { try q.addSong("S\($0)") }
+        let a2 = try (1...2).map { try q.addAngle("A\($0)") }
+        try q.addTake(song: s2[0].songId, angle: a2[0].angleId, assetFilename: "t.mov", sync: nil)
+        XCTAssertEqual(q.nextStep(currentAngle: a2[0].angleId), .record(song: s2[1].songId, angle: a2[0].angleId))
+        try q.addTake(song: s2[0].songId, angle: a2[1].angleId, assetFilename: "t.mov", sync: nil)
+        try q.addTake(song: s2[1].songId, angle: a2[1].angleId, assetFilename: "t.mov", sync: nil)
+        XCTAssertEqual(q.nextStep(currentAngle: a2[1].angleId), .moveCamera(toAngle: a2[0].angleId, song: s2[1].songId))
+        _ = songs
+    }
+
     func testTakesNeverOverwriteAndPreferred() throws {
         var p = try ProductionStore.create(name: "P")
         let s = try p.addSong("S"), a = try p.addAngle("A")
