@@ -7,6 +7,10 @@ Time mapping (reference song time -> target song time), in priority order:
   2. beat: same global beat index in the target song (keeps the rhythm)
   3. scale: no beat grid -> proportional scaling of song time (low confidence)
 Times before the song starts (lead-in) are kept absolute.
+
+Replication modes (decisions.py): "adaptive" (default) maps cuts as above; "strict" keeps every cut at the same
+song time as the master (only the footage becomes the target song's takes), trims at the end of the target song and
+never fills extra sections. Per-decision overrides choose the mode for cuts separately.
 Each placement records the method and a confidence. Nothing is invented: target
 sections with no reference counterpart are reported, or (opt-in) filled by
 repeating the reference slots of the same label, which is reported too.
@@ -17,6 +21,7 @@ from .production import Production
 from . import lyrics as lyr
 from .timing import beat_to_time, find_occurrence, snap, time_to_beat
 from .util import new_id
+from .decisions import resolve_modes
 
 _ORDER = {"high": 0, "medium": 1, "low": 2, "manual_review": 3}
 
@@ -51,8 +56,12 @@ def map_song_time(ref: dict | None, tgt: dict | None, anchor: dict) -> tuple[flo
 def build_plan(blueprint: dict, mapping: dict, production: Production, target_song_id: str,
                ref_music: dict | None, tgt_music: dict | None, *, aspect_ratio: dict | None = None,
                fps: float | None = None, fill_unmatched_sections: bool = False, name_suffix: str = "",
-               tgt_lyrics: dict | None = None) -> dict:
+               tgt_lyrics: dict | None = None, mode: str | None = None, decision_modes: dict | None = None) -> dict:
     target = production.song(target_song_id)
+    modes = resolve_modes(mode, decision_modes)
+    strict_cuts = modes["cut"] == "strict"
+    if strict_cuts:
+        fill_unmatched_sections = False
     fps = fps or blueprint.get("fps")
     entries = {e["slotId"]: e for e in mapping["entries"]}
     lead = blueprint.get("songStartSec", 0.0)
@@ -140,20 +149,37 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             "confidence": conf, "warnings": w,
         }
 
+    tgt_len = (tgt_music or {}).get("durationSec")
     for slot in blueprint["slots"]:
-        if (slot.get("reuse") or {}).get("timing") == "fixed":
+        fixed = (slot.get("reuse") or {}).get("timing") == "fixed"
+        if fixed:
             # "Same position": keep the reference's sequence time (e.g. an intro at 0:00).
             p = place(slot, slot["start"], slot["end"],
                       forced=((slot["start"]["songSec"], "fixed", "high"), (slot["end"]["songSec"], "fixed", "high")))
+        elif strict_cuts:
+            # Strict: the master's own song times; trimmed (never stretched) at the end of the target song.
+            s0, s1 = slot["start"]["songSec"], slot["end"]["songSec"]
+            if tgt_len is not None and s0 >= tgt_len:
+                warnings.append(f"Slot {slot.get('name') or slot['slotId']} is after the end of this song (strict mode); left out.")
+                p = None
+            else:
+                trimmed = tgt_len is not None and s1 > tgt_len and slot["role"] != "song_audio"
+                e1 = min(s1, tgt_len) if tgt_len is not None else s1
+                p = place(slot, slot["start"], slot["end"], ["trimmed at the end of the song (strict mode)"] if trimmed else None,
+                          forced=((s0, "strict", "high"), (e1, "strict", "high")))
         else:
             p = place(slot, slot["start"], slot["end"])
         if p:
+            p["decisionModes"] = {"cut": "fixed" if fixed else modes["cut"]}
             placements.append(p)
 
     _close_gaps(placements, blueprint, fps)
 
+    if strict_cuts and tgt_len and ref_music and ref_music.get("durationSec") and tgt_len > ref_music["durationSec"] + 0.5:
+        warnings.append(f"This song is {tgt_len - ref_music['durationSec']:.1f}s longer than the master; strict mode leaves "
+                        "the end uncovered (Adaptive follows the song's own sections).")
     # target sections without reference counterpart
-    if tgt_music and ref_music:
+    if tgt_music and ref_music and not strict_cuts:
         ref_labels = {}
         for i, s in enumerate(ref_music.get("sections") or []):
             if s.get("label"):
@@ -197,6 +223,7 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
     ar = aspect_ratio or production.doc["production"].get("defaultAspectRatio")
     return {
         "planId": new_id(), "blueprintId": blueprint["blueprintId"], "blueprintVersion": blueprint["version"],
+        "mode": modes["mode"], "decisionModes": {"cut": modes["cut"]},
         "targetSongId": target_song_id,
         "sequenceName": f"{target['name']} - StyleCut{name_suffix}",
         "aspectRatio": ar, "fps": fps,

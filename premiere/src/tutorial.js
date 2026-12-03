@@ -10,7 +10,7 @@ const PAGES = [
   { title: "2 · Teach your style", icon: "2",
     body: "Edit one song by hand. That's your master. Open it, press “Use open sequence as master”, and mark clips that repeat in every song. You can also record while you edit so StyleCut sees how you work, not only the result." },
   { title: "3 · Make the other songs", icon: "3",
-    body: "One button builds a new, editable sequence for every other song, on the beat and with the same look. Your master is never touched. Anything StyleCut wasn't sure about is listed for you." },
+    body: "One button builds a new, editable sequence for every other song, on the beat and with the same look. Adaptive (default) follows each song's own sections and beats; Strict keeps your master's exact cut times. Your master is never touched, and anything StyleCut wasn't sure about is listed for you." },
   { title: "4 · Approve on your phone", icon: "4",
     body: "Each new edit goes to your phone as a short preview. “Approve export” saves the full video into the production's Exports folder. “Needs changes” sends your note back here." },
   { title: "Advanced tools", icon: "⋯",

@@ -116,6 +116,8 @@ async function loadProduction(dir) {
     const lp = meta("Lyrics", `${s.songId}.json`);
     if (await storage.exists(lp)) S.lyrics[s.songId] = await storage.readJson(lp);
   }
+  const dp = meta("DecisionRecord.json");
+  S.decisionCounts = (await storage.exists(dp)) ? (await storage.readJson(dp)).counts : null;
   const tp = meta("Techniques.json");
   S.techniques = (await storage.exists(tp)) ? (await storage.readJson(tp)).techniques : [];
   const rp = meta("Reference.json");
@@ -138,6 +140,13 @@ async function saveReference(patch) {
 // ---------------------------------------------------------------- views
 const views = {};
 
+// Strict / Adaptive (backend decisions.py). User-directed variations come later.
+const MODES = [["adaptive", "Adaptive: follows each song"], ["strict", "Strict: same cut times as master"]];
+function modePicker() {
+  const cur = S.settings.replicationMode || "adaptive";
+  return `<select id="rep-mode" class="wide">${MODES.map(([v, l]) => `<option value="${v}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+}
+
 // Home: four steps, one main button each (src/guide.js). Tools for fine-tuning are under "Advanced tools".
 views.guide = () => {
   const steps = guide.steps(S);
@@ -152,6 +161,7 @@ views.guide = () => {
       ${st.state === "done" ? `<div class="step-done"><span class="muted small grow">${esc(st.detail || "")}</span>${(st.secondary || []).map((b) => `<a data-action="${esc(b.action)}">${esc(b.label)}</a>`).join("")}</div>` : ""}
       ${st.state !== "current" ? "" : `<div class="step-body">
         <div class="muted">${esc(st.detail || "")}</div>
+        ${st.modePicker ? modePicker() : ""}
         ${st.songPicker && S.prod ? `<select id="ref-song" class="wide">${S.prod.songs.map((s) => `<option value="${s.songId}">${esc(s.name)}</option>`).join("")}</select>` : ""}
         ${st.list && st.list.length ? `<div class="list">${st.list.map((x) => `<div class="list-row"><span class="grow">${esc(x.name)}</span><span class="muted small">${esc(x.status)}</span></div>`).join("")}</div>` : ""}
         ${S.busy && st.state === "current" ? `<div class="progress"><div style="width:${S.progress * 100}%"></div></div><div class="muted small progress-label">${esc(S.progressLabel || "")}</div>` : ""}
@@ -384,7 +394,8 @@ views.generate = () => {
     <div class="muted">Reference: ${esc(S.blueprint.referenceSequenceName)} · Blueprint v${S.blueprint.version}</div>
     ${targets.map((s) => `<div class="row"><input type="checkbox" data-target="${s.songId}" checked><span class="grow">${esc(s.name)}</span>
       <span class="src">${S.music[s.songId] ? "analyzed" : "no music analysis"}</span></div>`).join("")}
-    <div class="row"><span>Aspect</span><select id="aspect"><option value="">Same as reference</option><option value="9:16">9:16</option>
+    ${modePicker()}
+    <div class="row" style="margin-top:6px"><span>Aspect</span><select id="aspect"><option value="">Same as reference</option><option value="9:16">9:16</option>
       <option value="16:9">16:9</option><option value="1:1">1:1</option><option value="4:5">4:5</option></select>
       <label><input type="checkbox" id="fill-sections"> Fill extra sections by repeating</label></div>
     <div class="row"><button data-action="plan-all">1. Review Plans</button>
@@ -656,7 +667,9 @@ async function doPlan(songIds, prog) {
     const r = await (await backend()).run("plan_generation", {
       productionDir: S.dir, blueprintPath: S.reference.blueprintPath, targetSongIds: songIds, overrides,
       aspectRatio: aspect, fillUnmatchedSections: Boolean($("#fill-sections") && $("#fill-sections").checked),
+      mode: S.settings.replicationMode || "adaptive",
     }, prog);
+    if (r.decisionRecordPath && (await storage.exists(r.decisionRecordPath))) S.decisionCounts = (await storage.readJson(r.decisionRecordPath)).counts;
     for (const res of r.plans) {
       const entry = { songId: res.songId, skipped: res.skipped, plan: res.planPath ? await storage.readJson(res.planPath) : null };
       S.plans = S.plans.filter((p) => p.songId !== res.songId).concat(entry);
@@ -760,6 +773,7 @@ document.addEventListener("click", (ev) => {
 
 document.addEventListener("change", (ev) => {
   const el = ev.target;
+  if (el.id === "rep-mode") { storage.saveSettings({ replicationMode: fieldValue(el) }).then((x) => { S.settings = x; render(); }); }
   if (el.id === "hist-filter") { S.historyFilter = fieldValue(el); render(); }
   if (el.id === "map-song") { S.mappingSong = fieldValue(el); render(); }
   if (el.dataset && el.dataset.reuseTiming) {

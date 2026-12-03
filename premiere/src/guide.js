@@ -36,7 +36,7 @@ function steps(S) {
   const teach = { id: "teach", title: "Teach your style" };
   if (!prod) Object.assign(teach, { state: "todo", detail: "Edit one song by hand. That edit becomes your master." });
   else if (S.blueprint) Object.assign(teach, { state: "done",
-    detail: `Learned from "${S.blueprint.referenceSequenceName}"`,
+    detail: `Learned from "${S.blueprint.referenceSequenceName}"` + (S.decisionCounts ? ` · ${S.decisionCounts.cut || 0} cuts, ${S.decisionCounts.look || 0} looks` : ""),
     secondary: [{ action: "analyze", label: "Learn again" }] });
   else if (!S.reference) Object.assign(teach, { state: imported ? "current" : "todo",
     detail: "Edit one song by hand, open it in the timeline, pick its song, then:",
@@ -59,6 +59,7 @@ function steps(S) {
     state: !S.blueprint ? "todo" : made.length === targets.length && targets.length ? "done" : "current",
     detail: !S.blueprint ? "One new, editable sequence per song. Your master is never changed."
       : made.length ? `${made.length} of ${targets.length} songs made` : `${targets.length} songs to make`,
+    modePicker: Boolean(S.blueprint),
     primary: S.blueprint && targets.length && made.length < targets.length
       ? { action: "replicate-all", label: `Make ${targets.length - made.length} song${targets.length - made.length === 1 ? "" : "s"}` } : null,
     secondary: S.blueprint && made.length ? [{ action: "replicate-all", label: "Make again" }] : [] });

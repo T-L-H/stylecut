@@ -428,11 +428,12 @@ def update_technique(params, progress=None, cancel=None):
 
 def plan_generation(params, progress=None, cancel=None):
     """params: productionDir, blueprintPath, targetSongIds[], overrides{songId: {slotId: {...}}},
-    aspectRatio?, fillUnmatchedSections?"""
+    aspectRatio?, fillUnmatchedSections?, mode? ("adaptive" | "strict"), decisionModes? ({"cut": ...})"""
     prod_dir = Path(params["productionDir"])
     prod = Production.load(prod_dir)
     blue = read_json(params["blueprintPath"])
     ref_music = load_music(prod_dir, blue["referenceSongId"])
+    record_path = write_decision_record(prod_dir, prod, blue, ref_music)
     results = []
     targets = params["targetSongIds"]
     for n, song_id in enumerate(targets):
@@ -445,7 +446,8 @@ def plan_generation(params, progress=None, cancel=None):
         p = plan.build_plan(blue, m, prod, song_id, ref_music, tgt_music,
                             aspect_ratio=params.get("aspectRatio"),
                             fill_unmatched_sections=bool(params.get("fillUnmatchedSections")),
-                            tgt_lyrics=load_lyrics(prod_dir, song_id))
+                            tgt_lyrics=load_lyrics(prod_dir, song_id),
+                            mode=params.get("mode"), decision_modes=params.get("decisionModes"))
         if any(s.get("text") and s["text"]["kind"].startswith("lyric") for s in blue["slots"]) and load_lyrics(prod_dir, song_id) is None:
             p["warnings"].insert(0, "Target song has no lyrics: lyric text layers keep the reference words (replace by hand).")
         if tgt_music is None:
@@ -469,7 +471,38 @@ def plan_generation(params, progress=None, cancel=None):
                         "confidence": p["confidence"], "mappingSummary": m["summary"], "warnings": p["warnings"]})
         if progress:
             progress((n + 1) / len(targets))
-    return {"plans": results}
+    return {"plans": results, "decisionRecordPath": str(record_path)}
+
+
+def write_decision_record(prod_dir: Path, prod: Production, blue: dict, ref_music: dict | None) -> Path:
+    """Metadata/DecisionRecord.json: the master's decisions as observed facts. Approvals the user already made on an
+    earlier record of the same blueprint are kept (matched by kind + slot + observation)."""
+    from . import decisions
+    names = {a["angleId"]: a["name"] for a in prod.doc.get("angles", [])}
+    rec = decisions.record_from_blueprint(blue, ref_music, names)
+    path = prod_dir / "Metadata" / "DecisionRecord.json"
+    if path.exists():
+        old = read_json(path)
+        if old.get("blueprintId") == rec["blueprintId"]:
+            prev = {(d["kind"], d.get("slotId"), d["observed"]): d for d in old.get("decisions", [])}
+            for d in rec["decisions"]:
+                o = prev.get((d["kind"], d.get("slotId"), d["observed"]))
+                if o:
+                    d["decisionId"], d["approved"], d["inferredObjective"] = o["decisionId"], o.get("approved"), o.get("inferredObjective")
+    atomic_write_json(path, rec)
+    return path
+
+
+def approve_decision(params, progress=None, cancel=None):
+    """params: productionDir, decisionId, approved (true | false | null). Only the user calls this."""
+    path = Path(params["productionDir"]) / "Metadata" / "DecisionRecord.json"
+    rec = read_json(path)
+    hit = next((d for d in rec["decisions"] if d["decisionId"] == params["decisionId"]), None)
+    if hit is None:
+        raise ValueError("decision not found")
+    hit["approved"] = params.get("approved")
+    atomic_write_json(path, rec)
+    return {"decision": hit}
 
 
 def _add_reframing(p: dict, blue: dict, prod: Production, prod_dir: Path) -> None:
@@ -530,5 +563,6 @@ REGISTRY = {
     "analyze_reference": analyze_reference,
     "update_technique": update_technique,
     "plan_generation": plan_generation,
+    "approve_decision": approve_decision,
     "record_generation": record_generation,
 }

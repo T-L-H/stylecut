@@ -339,3 +339,50 @@ def test_project_file_transitions_and_object_masks(world, tmp_path):
     (masks / f"{ids[2]}.prmf").write_bytes(b"p" * 100_000)   # not much more than the seed: not tracking data
     assert not read_project(path)["sequences"]["ref-seq"]["objectMaskClips"][0]["tracked"]
 
+
+
+def test_strict_mode_keeps_the_masters_cut_times_and_the_decision_record(world):
+    """Strict: same song times as the master (only footage changes), trimmed at the song's end, nothing filled.
+    Adaptive (default) still follows the target's sections. The Decision Record lists observed facts only."""
+    from stylecut import decisions
+    p, songs, angles, takes, intro = world
+    s1, s2, _ = songs
+    seq = reference_sequence(p, songs, angles, intro)
+    ref_music = music_analysis(120, [("verse", 4), ("chorus", 4), ("verse", 4)])
+    blue = bp.build_blueprint(seq, p, s1["songId"], ref_music)
+    perf = [s for s in blue["slots"] if s["role"] == "performance"]
+    chorus_slot, last_slot = perf[1], perf[2]
+    # target: longer verse, and shorter overall (ends at 20 s of song time)
+    tgt_music = music_analysis(150, [("verse", 6), ("chorus", 4), ("verse", 2)])  # 19.2 s, shorter than the master
+    m = mapping.auto_map(blue, p, s2["songId"])
+
+    strict = plan.build_plan(blue, m, p, s2["songId"], ref_music, tgt_music, mode="strict", fill_unmatched_sections=True)
+    by = {x["slotId"]: x for x in strict["placements"]}
+    assert strict["mode"] == "strict" and strict["decisionModes"] == {"cut": "strict"}
+    assert abs(by[chorus_slot["slotId"]]["startSec"] - 10.0) < 1e-6          # master's own time, not the target chorus
+    assert by[chorus_slot["slotId"]]["mappingMethod"] == "strict" and by[chorus_slot["slotId"]]["decisionModes"]["cut"] == "strict"
+    assert by[chorus_slot["slotId"]]["takeId"] == takes[(s2["songId"], angles[1]["angleId"])]["takeId"]  # target footage
+    assert abs(by[chorus_slot["slotId"]]["sourceInSec"] - (8.0 + 2.0)) < 1e-6   # lip-sync from the target take's offset
+    assert by[last_slot["slotId"]]["endSec"] <= 2.0 + tgt_music["durationSec"] + 1e-6   # trimmed, not stretched
+    assert any("trimmed" in w for w in by[last_slot["slotId"]]["warnings"])
+    assert not any("~" in x["slotId"] for x in strict["placements"])            # never fills sections
+    assert schema.errors("GenerationPlan", strict) == []
+
+    adaptive = plan.build_plan(blue, m, p, s2["songId"], ref_music, tgt_music)
+    a_ch = next(x for x in adaptive["placements"] if x["slotId"] == chorus_slot["slotId"])
+    assert adaptive["mode"] == "adaptive" and a_ch["mappingMethod"] == "section" and abs(a_ch["startSec"] - (2.0 + 9.6)) < 1 / 30 + 1e-6
+
+    # per-decision mix: adaptive production, strict cuts
+    mixed = plan.build_plan(blue, m, p, s2["songId"], ref_music, tgt_music, mode="adaptive", decision_modes={"cut": "strict"})
+    assert mixed["mode"] == "adaptive" and mixed["decisionModes"]["cut"] == "strict"
+    assert abs(next(x for x in mixed["placements"] if x["slotId"] == chorus_slot["slotId"])["startSec"] - 10.0) < 1e-6
+
+    rec = decisions.record_from_blueprint(blue, ref_music, {a["angleId"]: a["name"] for a in angles})
+    kinds = rec["counts"]
+    assert kinds["cut"] == 4 and kinds["shot"] == 4 and kinds["look"] == 1 and kinds["mask"] == 0
+    cut = next(d for d in rec["decisions"] if d["kind"] == "cut" and d["slotId"] == chorus_slot["slotId"])
+    assert cut["context"]["section"] == "chorus" and cut["context"]["onBeat"] is True
+    assert all(d["certainty"] == "observed" and d["inferredObjective"] is None and d["approved"] is None
+               and d["source"] == "reference_edit" for d in rec["decisions"])
+    assert any("Close" in d["observed"] for d in rec["decisions"] if d["kind"] == "shot")
+    assert any("Glow" in d["observed"] for d in rec["decisions"] if d["kind"] == "look")

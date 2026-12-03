@@ -48,17 +48,17 @@ manual editing, recording, transfer). Local-first; cloud models optional and rep
 
 | Requirement | Status |
 |---|---|
-| Modes **Strict / Adaptive (default) / User-directed variations**, per production or per song | **missing** (generator today ≈ Adaptive) |
+| Modes **Strict / Adaptive (default) / User-directed variations**, per production or per song | Strict + Adaptive **done 2026-12-03** (backend `decisions.py`, `plan.build_plan(mode=…)`, panel picker on step 3; unit-tested, not yet live). Variations **missing** |
 | Variations only derived from the reference, history, explicit instructions or approved techniques; each labelled with its source decision; explicit approval; rejections recorded | **missing** |
 | Real previews of all three modes on the same target section, made with the real Premiere pipeline (no AI mock-ups), playable and comparable | **missing** — building blocks now exist: preview export + phone video player (2026-12-03) |
-| Mix-and-match per decision (e.g. strict colour, adaptive shot choice) | **partial** (per-slot overrides in Mapping) |
-| Creative Decision Record (observed actions, timeline change, musical/lyric/footage context, inferred objective, confidence, examples, approved?) | **missing** |
+| Mix-and-match per decision (e.g. strict colour, adaptive shot choice) | **partial** — `decisionModes` per kind (only `cut` differs between modes today; shot/look/text/mask are copied in both); per-slot overrides in Mapping |
+| Creative Decision Record (observed actions, timeline change, musical/lyric/footage context, inferred objective, confidence, examples, approved?) | **partial 2026-12-03** — `Metadata/DecisionRecord.json` from the blueprint: cut/shot/look/text/mask/transition with section, beat, on-beat, evidence; `inferredObjective` empty (no AI yet); `approve_decision` job keeps approvals across re-analysis; no panel/phone UI for approving yet |
 | Corrections take priority, scoped by context; only user-made or approved decisions become preferences | **partial** |
 
 ## Suggested order (agreed priorities from brief 1 §14)
 
 1. Learning Sessions reliable (grouping, correlation, replay verification) — mostly done; finish grouping.
-2. Creative Decision Record + replication modes (Strict/Adaptive) on top of the existing blueprint/plan — no AI needed.
+2. Creative Decision Record + replication modes (Strict/Adaptive) on top of the existing blueprint/plan — no AI needed. **Built 2026-12-03** (approval UI and live run still open).
 3. Model abstraction + AI session interpretation (observed vs inferred, confidence) — optional layer.
 4. Persistent profile with evidence; corrections from generated sequences and phone notes.
 5. Mode previews (export short sections, compare on the phone/panel).
