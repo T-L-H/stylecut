@@ -1,0 +1,25 @@
+# Real iPhone test: guided walkthrough
+
+The test runs on the phone itself. The Mac sends one step at a time to StyleCut Remote → **Questions from Premiere**.
+Each step says what to do; answer **Looks right** / **Not right** (with a note) or **Skip for now**. The Mac checks
+what it can by itself (takes that arrived, their length and audio tracks, how far a tap landed from a target) and
+writes everything to `docs/IPHONE_TEST_RESULTS.md`. About 20–30 minutes, and you can stop and pick it up later.
+
+## Before you start (at the Mac, once)
+
+1. Plug in the iPhone, open `apple/StyleCut.xcodeproj` in Xcode, pick the **StyleCutRemote** scheme and your iPhone,
+   press Run (Xcode may ask you to pick your team under Signing; the app installs and opens).
+2. Make sure **StyleCut Bridge** is running on the Mac and both are on the same Wi-Fi.
+3. If the phone is not paired yet: Bridge → pairing code, then scan it in StyleCut Remote.
+4. The walkthrough script is already waiting on the Mac. To start it again later:
+   `.venv/bin/python tools/iphone_walkthrough.py` (add `--reset` to start over).
+
+## What it covers (15 steps)
+
+Pairing and the Mac link · the tutorial · making a production with songs, setups and reference photos · recording
+with AirPods (song track saved alongside) · a take that finishes sending while the phone is locked · the "move the
+camera" card · a calibration take · Progress and Takes · notifications while locked · tap accuracy on a picture ·
+watching an edit and "Needs changes" · "What I learned" with clips · Strict or Adaptive · anything else you noticed.
+
+The videos in steps 12–14 are test patterns made on the Mac, not your footage, and nothing is exported. Use the
+**“iPhone Test”** production only; your real productions and Premiere projects are not touched.

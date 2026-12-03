@@ -418,6 +418,7 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
       catch (e) { await review.close(root, item.itemId, "handled", `failed: ${e.message}`); lines.push(`${what}: ${e.message}`); }
       continue;
     }
+    if (ctx.for === "walkthrough") continue;   // the guided iPhone test (tools/iphone_walkthrough.py) reads these itself
     if (ctx.for === "compare_modes") {
       lines.push((await require("./modeCompare").handleModeAnswer(root, item, answer)).line);
       continue;
