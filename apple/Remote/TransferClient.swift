@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import UIKit
 import UserNotifications
 import StyleCutKit
 
@@ -22,6 +23,10 @@ final class TransferClient: ObservableObject {
     private var pairing: PairingPayload?
     private var pending: [String: (asset: MediaAsset, url: URL, offer: Offer)] = [:]
     private var waiting: [String: CheckedContinuation<Data, Error>] = [:]
+    private var syncing = false
+    private var syncAgain = false
+    /// Extra time iOS gives after the phone locks (about 30 s): keeps a take sending and questions arriving.
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     init(model: RemoteModel) {
         self.model = model
@@ -88,8 +93,37 @@ final class TransferClient: ObservableObject {
         Task { try? await Task.sleep(nanoseconds: 3_000_000_000); self.start() }
     }
 
-    /// Called when the app comes back to the foreground.
-    func resume() { if !connected { browser?.cancel(); browser = nil; connection?.cancel(); connection = nil; start() } }
+    /// Called when the app comes back to the foreground: reconnects if needed and sends anything still waiting
+    /// (a take interrupted by locking continues from the chunks the Mac already has).
+    func resume() {
+        endBackgroundTime()
+        if !connected { browser?.cancel(); browser = nil; connection?.cancel(); connection = nil; start() }
+        else { requestSync() }
+    }
+
+    /// Something new to send (a take, a reference photo): send it now, or right after the current pass.
+    func requestSync() {
+        guard isPaired else { return }
+        if !connected { start(); return }   // sync runs when the connection is ready
+        if syncing { syncAgain = true; return }
+        Task { await sync() }
+    }
+
+    /// The phone was locked or the app left the screen: ask iOS for its extra time so a take keeps sending and a
+    /// question from Premiere can still raise a notification. iOS ends it after about 30 s; whatever is left is sent
+    /// when the app is opened again. (Notifications on a phone locked for longer need Apple push; not set up yet.)
+    func enteredBackground() {
+        guard isPaired, backgroundTask == .invalid else { return }
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "StyleCut: sending and questions") { [weak self] in
+            Task { @MainActor in self?.endBackgroundTime() }
+        }
+    }
+
+    private func endBackgroundTime() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
+    }
 
     private func readLoop() {
         connection?.receiveStyleCut { [weak self] type, data, error in
@@ -128,7 +162,18 @@ final class TransferClient: ObservableObject {
 
     /// Manifest first, then each asset whose transferState is queued/failed/on_device and whose file exists.
     func sync() async {
-        guard let model, let conn = connection else { return }
+        guard !syncing else { syncAgain = true; return }
+        syncing = true
+        defer { syncing = false }
+        repeat {
+            syncAgain = false
+            guard await syncPass() else { return }
+        } while syncAgain
+    }
+
+    /// One pass over every production; false when the connection broke (the next connection starts again).
+    private func syncPass() async -> Bool {
+        guard let model, let conn = connection else { return false }
         conn.sendJSON(.hello, Hello(deviceId: model.deviceId, appVersion: "0.1", role: "remote"))
         for p in model.productions {
             do {
@@ -138,9 +183,10 @@ final class TransferClient: ObservableObject {
                     guard let url = model.fileURL(for: a, in: p) else { continue }
                     try await send(asset: a, url: url, production: p)
                 }
-            } catch { status = "Transfer interrupted: \(error.localizedDescription)"; return }
+            } catch { status = "Transfer interrupted: \(error.localizedDescription)"; return false }
         }
         status = "Up to date"
+        return true
     }
 
     private func send(asset: MediaAsset, url: URL, production p: ProductionStore) async throws {

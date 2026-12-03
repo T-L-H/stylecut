@@ -16,7 +16,10 @@ struct StyleCutRemoteApp: App {
                 // the Bridge's pairing code (scanned with the Camera app, or sent to the Simulator in debug builds)
                 .onOpenURL { url in if model.client?.pair(with: url) == true { model.client?.resume() } }
         }
-        .onChange(of: phase) { _, p in if p == .active { model.client?.resume() } }
+        .onChange(of: phase) { _, p in
+            if p == .active { model.client?.resume() }
+            if p == .background { model.client?.enteredBackground() }
+        }
     }
 }
 

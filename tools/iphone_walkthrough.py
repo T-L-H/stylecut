@@ -154,8 +154,9 @@ STEPS = [
                 "AirPods, then stop. Wait until it says sent. Looks right = you heard the song, the button and progress "
                 "made sense. The Mac checks the file, its length and that the song track is there."),
     dict(id="take_locked", kind="confirm", title="5 · Send while locked", check=check_newest_take,
-         detail="Record song 2 on setup 1 (about 30 s). Right after you stop, lock the phone for 30 seconds, then "
-                "unlock and open StyleCut. Looks right = the take finished sending by itself (Mac checks)."),
+         detail="Record song 2 on setup 1 (about 30 s). Right after you stop, lock the phone for 1 minute, then "
+                "unlock and open StyleCut. It keeps sending for about 30 s after you lock; anything left continues "
+                "when you open it. Looks right = the take arrived without you tapping anything (Mac checks)."),
     dict(id="move_camera", kind="confirm", title="6 · Move the camera",
          detail="Every song is now done on setup 1, so the Record tab should show the next setup's photo and notes. "
                 "Looks right = it appeared, and nothing changed until you tapped “Camera is ready”."),
@@ -165,12 +166,14 @@ STEPS = [
     dict(id="tabs", kind="confirm", title="8 · Progress and Takes",
          detail="Open Progress and Takes for this production. Looks right = they show the 3 takes and where each one is. "
                 "Note anything missing or confusing."),
-    dict(id="notify_setup", kind="confirm", title="9 · Notifications, part 1", delay_after=25,
+    dict(id="notify_setup", kind="confirm", title="9 · Notifications, part 1", delay_after=10,
          detail="On the Questions list tap “Notify me when Premiere asks something” and allow it. Then tap “Looks right” "
-                "here and lock your phone right away. In about 25 s the Mac sends the next question."),
+                "here and lock your phone right away (leave StyleCut open, don't swipe it away). About 10 s later the "
+                "Mac sends the next question."),
     dict(id="notify_seen", kind="confirm", title="10 · Notifications, part 2",
-         detail="Did a notification for this question show up on the locked screen? Looks right = yes. "
-                "Not right = no (say whether StyleCut was in the background or closed)."),
+         detail="Did a notification for this question show up on the locked screen? Looks right = yes. Not right = no. "
+                "For now this works for about 30 s after locking; notifications on a phone locked for longer, or with "
+                "StyleCut closed, need Apple push, which is not set up yet."),
     dict(id="tap", kind="tap_subject", title="11 · Tap accuracy", image="wt-target.jpg", check=check_tap,
          detail="Tap exactly on the small white dot in the middle of the red square, then “Use this point”. "
                 "The Mac measures how far from the dot your tap landed (this is how you pick the performer for masks)."),

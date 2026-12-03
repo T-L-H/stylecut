@@ -6,6 +6,17 @@
 > **Resolved (09:18):** the Keychain prompt was answered by hand; the rebuilt Bridge started the backend with the
 > tempo fix. Section D followed.
 
+## Phone: sending without waiting, and after locking (2026-12-03, before the real-iPhone test)
+
+Found while preparing the walkthrough: with the phone already connected, nothing was sent until the next connection
+or "Send to Mac now" (a new take, a new production, a reference photo all waited). Now every saved change starts a
+send (one pass at a time; changes during a pass get one more pass). When the phone locks the app asks iOS for its
+extra time (about 30 s), so a take keeps sending and a question can still raise a notification; on reopening it sends
+what is left (the Mac keeps the chunks it has). Notifications on a phone locked for longer, or with the app closed,
+need Apple push (APNs key not set up); walkthrough steps 5, 9 and 10 now say so and test what works today.
+Checked: simulator, a new production reached the Mac within a second with no reconnect; Remote builds for a real
+iPhone (unsigned). Not checkable in the simulator: the time after locking (walkthrough steps 5 and 9–10).
+
 ## Preview export, live in Premiere Pro 27.0 (2026-12-03, ~08:15–08:35)
 
 UDT console was still connected (StyleCut, Premiere v27.0.0 Debug, project = the test copy). Sequence used:

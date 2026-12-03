@@ -52,6 +52,7 @@ final class RemoteModel: ObservableObject {
             if let i = productions.firstIndex(where: { $0.manifest.production.productionId == p.manifest.production.productionId }) { productions[i] = p }
             else { productions.insert(p, at: 0) }
             if current?.manifest.production.productionId == p.manifest.production.productionId { current = p }
+            client?.requestSync()   // the Mac gets every change (and new takes) right away, not on the next connect
         } catch { lastError = "Could not save: \(error.localizedDescription)" }
     }
 
@@ -127,7 +128,7 @@ final class RemoteModel: ObservableObject {
                 p.manifest.assets[i].photosLocalIdentifier = await PhotosSaver.save(dest)
                 p.manifest.assets[i].transferState = "queued"
             }
-            save(p)
+            save(p)   // sends it right away; it keeps going for ~30 s if the phone is locked
         } catch { lastError = "Could not save take: \(error.localizedDescription)" }
     }
 }
