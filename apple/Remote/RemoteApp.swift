@@ -68,7 +68,7 @@ struct RootView: View {
                     NavigationLink(value: p.manifest.production.productionId) {
                         VStack(alignment: .leading) {
                             Text(p.manifest.production.name).font(.headline)
-                            Text("\(p.manifest.songs.count) songs · \(p.manifest.angles.count) setups · \(p.manifest.takes.count) takes")
+                            Text("\(plural(p.manifest.songs.count, "song")) · \(plural(p.manifest.angles.count, "setup")) · \(plural(p.manifest.takes.count, "take"))")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -172,8 +172,11 @@ struct SetupFirstView: View {
             }
             .padding(14).background(Theme.surface2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
+        .buttonStyle(.plain)
     }
 }
+
+func plural(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
 
 /// "Add songs" (audio files) and "Add a camera setup" (just a name), shared by the Record screen and its first-run page.
 struct AddSongsAndSetups: ViewModifier {
@@ -423,7 +426,7 @@ struct RecordView: View {
                             }
                         }
                         Divider()
-                        if let s = song {
+                        if let s = song, s.audioAssetId != nil, s.durationSec != nil {
                             Button { clipping = s } label: { Label("Part to record…", systemImage: "scissors") }
                         }
                         Button { importing = true } label: { Label("Add songs…", systemImage: "plus") }

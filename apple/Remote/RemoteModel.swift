@@ -44,6 +44,23 @@ final class RemoteModel: ObservableObject {
                   let m = try? JSONDecoder().decode(ProductionManifest.self, from: data) else { return nil }
             return ProductionStore(manifest: m)
         }.sorted { $0.manifest.production.updatedAt > $1.manifest.production.updatedAt }
+        for p in productions { fillMissingSongLengths(p) }
+    }
+
+    /// Songs imported before their length was read (or by an older version) get it from the audio file, so the
+    /// part-to-record sliders and stopping at the end of the song work.
+    private func fillMissingSongLengths(_ p: ProductionStore) {
+        var q = p
+        var changed = false
+        for (i, s) in q.manifest.songs.enumerated() where s.durationSec == nil {
+            guard let aid = s.audioAssetId, let a = q.manifest.assets.first(where: { $0.assetId == aid }),
+                  let url = fileURL(for: a, in: q), let f = try? AVAudioFile(forReading: url) else { continue }
+            q.manifest.songs[i].durationSec = Double(f.length) / f.processingFormat.sampleRate
+            q.manifest.songs[i].sampleRate = Int(f.processingFormat.sampleRate)
+            q.manifest.songs[i].channelCount = Int(f.processingFormat.channelCount)
+            changed = true
+        }
+        if changed { save(q) }
     }
 
     func save(_ p: ProductionStore) {

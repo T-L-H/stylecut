@@ -960,3 +960,15 @@ and stops by itself at its end (or at the end of the song when no part is set). 
 such takes up (the device clocks and song-track match already work from any song position); the take's length is now
 saved during sync, and the plan warns, with lower confidence, wherever a clip runs past the part that was recorded.
 Tests: Kit `testSongClipStaysInsideTheSong`, backend `test_a_take_of_only_part_of_the_song_is_flagged_where_it_runs_out`.
+
+## "Bridge ignores clicks" was not the Bridge (2026-12-03)
+
+While Claude held full-screen computer-use control, the Claude app kept an invisible full-screen window at layer 1000
+over every app; real clicks and keys went nowhere (reproduced with a posted HID click on the Review row: nothing; the
+same row selected through Accessibility switched pages normally). Releasing the control removed the window. No Bridge
+change. Rule kept in memory: release full-screen control before the user touches the Mac.
+
+Phone, checked on the simulator: the first-run Record page adds a setup in place; the camera controls fit in the setup
+card; "Part to record…" opens the sheet. Fixed: songs without a saved length (older imports) now get it from the audio
+file when productions load (otherwise the sliders spanned 1 s and takes never stopped at the song's end); "Part to
+record…" is hidden for songs with no audio; "1 setups" → "1 setup"; the first-run rows read as plain text once done.
