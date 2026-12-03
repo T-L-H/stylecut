@@ -130,6 +130,13 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
                         w.append(f"take starts {-src_in:.2f}s too late for this position; source in clamped to 0")
                         src_in = 0.0
                         conf = _worst(conf, "low")
+                    # takes may cover only part of the song (the user picked a clip to record)
+                    asset = production.asset_or_none((take or {}).get("assetId")) if take else None
+                    take_len = (asset or {}).get("durationSec")
+                    if take_len and src_in + (te - ts) > take_len + 0.1:
+                        w.append(f"take ends {src_in + (te - ts) - take_len:.2f}s before this clip does (it covers the song "
+                                 f"from {max(0.0, off):.1f}s to {off + take_len:.1f}s); record that part or shorten the clip")
+                        conf = _worst(conf, "low")
         text = None
         if slot["role"] == "text" and slot.get("text") and slot["text"].get("readable") is False:
             # Words unreadable (Type-tool text, live 27.0): keep the layer from the clone, retimed, words unchanged.

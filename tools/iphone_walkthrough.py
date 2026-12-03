@@ -153,7 +153,7 @@ STEPS = [
                 "setups. Then come back here. The Mac checks that it all arrived."),
     dict(id="take1", kind="confirm", title="4 · Record a take with AirPods", check=check_newest_take,
          detail="Put in your AirPods. Record tab → setup 1 → song 1. Try the controls at the top right: flip to the "
-                "selfie camera, the timer (countdown length) and quality. Tap record: a 3-2-1 countdown, then the song starts; record about 30 s, then stop. Watch the "
+                "selfie camera, the timer (countdown length) and quality. Tap the song name → “Part to record…” and pick about 30 s (Listen to check it). Tap record: a 3-2-1 countdown, then that part plays and the take stops by itself at its end. Watch the "
                 "take, tap Retake once, then Keep the second one. Wait until it says sent. Looks right = the countdown, "
                 "flip, watching and retake worked and you heard the song. The Mac checks the file, its length and that the song track is there."),
     dict(id="take_locked", kind="confirm", title="5 · Send while locked", check=check_newest_take,

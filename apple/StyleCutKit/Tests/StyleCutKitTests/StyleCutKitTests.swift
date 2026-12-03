@@ -405,4 +405,23 @@ final class UIAssistTests: XCTestCase {
         let json = #"{"do":"click","panel":"Program","clicks":1,"mods":[],"at":[520,null],"monitorNorm":[0.4,0.3]}"#
         XCTAssertEqual(try JSONDecoder().decode(ReplayStep.self, from: Data(json.utf8)).monitorNorm, [0.4, 0.3])
     }
+
+    func testSongClipStaysInsideTheSong() throws {
+        var p = try ProductionStore.create(name: "Clip")
+        let song = try p.addSong("One")
+        p.manifest.songs[0].durationSec = 120
+        try p.setSongClip(song.songId, start: 45, end: 90)
+        XCTAssertEqual(p.manifest.songs[0].recordStartSec, 45)
+        XCTAssertEqual(p.manifest.songs[0].recordEndSec, 90)
+        try p.setSongClip(song.songId, start: 100, end: 100.2)   // too short: at least a second
+        XCTAssertEqual(p.manifest.songs[0].recordStartSec, 100)
+        XCTAssertEqual(p.manifest.songs[0].recordEndSec, 101)
+        try p.setSongClip(song.songId, start: 0, end: 120)       // whole song = no clip
+        XCTAssertNil(p.manifest.songs[0].recordStartSec)
+        XCTAssertNil(p.manifest.songs[0].recordEndSec)
+        // older manifests without the fields still decode
+        let data = try JSONEncoder.stylecut.encode(p.manifest)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("recordStartSec\":0"))
+        XCTAssertNoThrow(try JSONDecoder().decode(ProductionManifest.self, from: data))
+    }
 }

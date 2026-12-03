@@ -473,3 +473,23 @@ def test_adaptive_leaves_out_sections_the_song_does_not_have(world):
     assert not any(x["refStartSec"] == 18.0 for x in perf)                        # the master's second verse
     assert any("no second verse" in w for w in out["warnings"])
     assert any("bridge" in w and "no reference counterpart" in w for w in out["warnings"])
+
+
+def test_a_take_of_only_part_of_the_song_is_flagged_where_it_runs_out(world):
+    p, songs, angles, takes, intro = world
+    s1, s2, s3 = songs
+    seq = reference_sequence(p, songs, angles, intro)
+    music = music_analysis(120, [("verse", 4), ("chorus", 4), ("verse", 4)])
+    blue = bp.build_blueprint(seq, p, s1["songId"], music)
+    # Song Two was recorded only for its first 10 s (the user picked a clip): the takes are 12 s long (2 s lead)
+    for ang in angles:
+        t = takes[(s2["songId"], ang["angleId"])]
+        p.asset(t["assetId"])["durationSec"] = 12.0
+    m = mapping.auto_map(blue, p, s2["songId"])
+    pl = plan.build_plan(blue, m, p, s2["songId"], music, music)
+    perf = [x for x in pl["placements"] if x["role"] == "performance"]
+    late = [x for x in perf if any("take ends" in w for w in x["warnings"])]
+    early = [x for x in perf if x["startSec"] - 2.0 + 0.1 < 8.0 and x["endSec"] - 2.0 <= 10.0]
+    assert late, [x["warnings"] for x in perf]
+    assert all(x["confidence"] in ("low", "manual_review") for x in late)
+    assert not any(any("take ends" in w for w in x["warnings"]) for x in early)

@@ -214,7 +214,7 @@ struct SetupView: View {
                 ForEach(model.current?.manifest.songs ?? []) { s in
                     VStack(alignment: .leading) {
                         TextField("Name", text: Binding(get: { s.name }, set: { n in model.update { try $0.renameSong(s.songId, to: n) } }))
-                        Text(s.audioAssetId == nil ? "No audio file" : "\(s.originalFilename ?? "") · \(Int(s.durationSec ?? 0))s")
+                        Text(s.audioAssetId == nil ? "No audio file" : "\(s.originalFilename ?? "") · \(Int(s.durationSec ?? 0))s" + (SongClip.label(s).map { " · records \($0)" } ?? ""))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     .swipeActions { Button("Remove", role: .destructive) { remove("song", s.songId) } }
@@ -336,6 +336,7 @@ struct RecordView: View {
     @State private var importing = false
     @State private var addingSetup = false
     @State private var editing = false
+    @State private var clipping: Song?
 
     struct PendingTake: Identifiable {
         let id = UUID()
@@ -422,8 +423,11 @@ struct RecordView: View {
                             }
                         }
                         Divider()
+                        if let s = song {
+                            Button { clipping = s } label: { Label("Part to record…", systemImage: "scissors") }
+                        }
                         Button { importing = true } label: { Label("Add songs…", systemImage: "plus") }
-                    } label: { chip(icon: "music.note", text: song?.name ?? "Song") }
+                    } label: { chip(icon: "music.note", text: song.map { $0.name + (SongClip.label($0).map { " · " + $0 } ?? "") } ?? "Song") }
                     Menu {
                         Picker("Setup", selection: $angleId) {
                             ForEach(model.current?.manifest.angles ?? []) { Text($0.name).tag(Optional($0.angleId)) }
@@ -457,6 +461,17 @@ struct RecordView: View {
             prepareCamera()
         }
         .onDisappear { cancelCountdown() }
+        .onChange(of: rec.songPositionSec) { _, pos in
+            // stop by itself at the end of the part picked (or the end of the song)
+            guard isRecording, !rec.isCalibration, let s = song, let end = s.recordEndSec ?? s.durationSec else { return }
+            if pos >= end + 0.3 { Task { await stop() } }
+        }
+        .sheet(item: $clipping) { s in
+            SongClipSheet(song: s, url: model.songAudioURL(s.songId)) { start, end in
+                model.update { try $0.setSongClip(s.songId, start: start, end: end) }
+            }
+            .presentationDetents([.medium])
+        }
         .onChange(of: resolution) { _, _ in prepareCamera() }
         .onChange(of: fps) { _, _ in prepareCamera() }
         .onChange(of: model.current?.manifest.songs.count) { _, _ in if songId == nil || song == nil { songId = model.current?.nextMissing(angle: angleId)?.song ?? model.current?.manifest.songs.first?.songId } }
@@ -528,7 +543,7 @@ struct RecordView: View {
                 if Task.isCancelled { return }
             }
             countdown = nil
-            rec.start(songURL: url, fromSec: 0, audio: model.audio, calibration: calibration)
+            rec.start(songURL: url, fromSec: calibration ? 0 : (song?.recordStartSec ?? 0), audio: model.audio, calibration: calibration)
         }
     }
 
@@ -587,6 +602,72 @@ struct RecordView: View {
         case .done?: allDone = true
         case nil: break
         }
+    }
+}
+
+/// The part of a song to record: start and end sliders, a listen button, "Whole song" to clear it.
+struct SongClipSheet: View {
+    let song: Song
+    let url: URL?
+    let save: (_ start: Double?, _ end: Double?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var start: Double = 0
+    @State private var end: Double = 0
+    @State private var player: AVAudioPlayer?
+    @State private var stopAt: Task<Void, Never>?
+    var duration: Double { max(1, song.durationSec ?? 1) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent("Start", value: SongClip.time(start))
+                    Slider(value: $start, in: 0...duration, onEditingChanged: { if !$0 { if end - start < 1 { end = min(duration, start + 1) }; listen(restart: true) } })
+                    LabeledContent("End", value: SongClip.time(end))
+                    Slider(value: $end, in: 0...duration, onEditingChanged: { if !$0 { if end - start < 1 { start = max(0, end - 1) }; listen(fromEnd: true) } })
+                } footer: {
+                    Text("Only this part plays while you record (\(SongClip.time(end - start)) of \(SongClip.time(duration))). The Mac lines it up with the song by itself.")
+                }
+                Section {
+                    Button { listen() } label: { Label(player?.isPlaying == true ? "Stop" : "Listen to this part", systemImage: player?.isPlaying == true ? "stop.fill" : "play.fill") }
+                    Button("Whole song") { start = 0; end = duration }
+                }
+            }
+            .navigationTitle(song.name).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { save(start, end); dismiss() }
+                }
+            }
+        }
+        .onAppear { start = song.recordStartSec ?? 0; end = song.recordEndSec ?? duration }
+        .onDisappear { stopAt?.cancel(); player?.stop() }
+    }
+
+    /// Plays the part (or the last 3 s before the end, when the end was just moved).
+    func listen(fromEnd: Bool = false, restart: Bool = false) {
+        stopAt?.cancel()
+        if player?.isPlaying == true && !fromEnd && !restart { player?.stop(); player = nil; return }
+        player?.stop()
+        guard let url, let p = try? AVAudioPlayer(contentsOf: url) else { return }
+        let from = fromEnd ? max(start, end - 3) : start
+        p.currentTime = from
+        p.play()
+        player = p
+        stopAt = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(end - from))
+            if !Task.isCancelled { p.stop(); player = nil }
+        }
+    }
+}
+
+enum SongClip {
+    static func time(_ s: Double) -> String { String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) }
+    /// "0:45–1:30" when only part of the song is recorded; nil for the whole song.
+    static func label(_ s: Song) -> String? {
+        guard s.recordStartSec != nil || s.recordEndSec != nil else { return nil }
+        return "\(time(s.recordStartSec ?? 0))–\(time(s.recordEndSec ?? s.durationSec ?? 0))"
     }
 }
 

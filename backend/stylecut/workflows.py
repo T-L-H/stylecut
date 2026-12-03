@@ -228,6 +228,8 @@ def sync_take(params, progress=None, cancel=None):
             estimate = sync.estimate_offset(y_song, y_mic, sync.SR, prior_offset=prior,
                                             search_radius=1.5 if prior is not None else None)
             take_path = prod_dir / take_asset["relativePath"]
+            if not take_asset.get("durationSec"):   # the plan checks a clip fits inside the part of the song recorded
+                take_asset["durationSec"] = media.probe(take_path).get("durationSec")
             if media.audio_stream_count(take_path) >= 2:
                 y_track = media.decode_audio(take_path, sr=sync.SR, stream=1)
                 _check(cancel)

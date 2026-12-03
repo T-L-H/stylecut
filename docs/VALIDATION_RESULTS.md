@@ -952,3 +952,11 @@ it all: before anything exists it shows "Add songs" and "Add a camera setup" rig
 and setup pickers end with "Add songs…" / "Add setup…", ⋯ → "Edit songs & setups" opens the full list (rename,
 reorder, reference photo, notes) as a sheet, and the camera view carries the countdown (tap to cycle Off/3/5/10 s),
 quality (720/HD/4K, frame rate) and selfie flip. Tabs left: Record, Progress, Takes, Mac.
+
+Part of a song (user: "a lot of times you don't need to play the whole song"): each song can have a part to record
+(song name → "Part to record…": start and end sliders, Listen, Whole song). Recording plays from the start of that part
+and stops by itself at its end (or at the end of the song when no part is set). Stored as `recordStartSec`/
+`recordEndSec` on the song (schema and StyleCutKit; older manifests still decode). The Mac needed no change to line
+such takes up (the device clocks and song-track match already work from any song position); the take's length is now
+saved during sync, and the plan warns, with lower confidence, wherever a clip runs past the part that was recorded.
+Tests: Kit `testSongClipStaysInsideTheSong`, backend `test_a_take_of_only_part_of_the_song_is_flagged_where_it_runs_out`.

@@ -4,7 +4,7 @@ const PAGES = [
   { title: "Welcome to StyleCut", icon: "✦",
     body: "You edit one song by hand. StyleCut learns how you cut it and builds the other songs the same way. You stay the director: it only repeats choices you made." },
   { title: "Record on your phone", icon: "●",
-    body: "In StyleCut Remote, add your songs and camera setups right on the Record tab. Record setup by setup (selfie camera, a countdown, and keep or retake each take); the phone tells you when to move the camera. Takes arrive on this Mac by themselves." },
+    body: "In StyleCut Remote, add your songs and camera setups right on the Record tab. Record setup by setup (selfie camera, a countdown, only the part of a song you need, and keep or retake each take); the phone tells you when to move the camera. Takes arrive on this Mac by themselves." },
   { title: "1 · Bring in your footage", icon: "1",
     body: "Open the production folder and press Import. Clips land in bins by song and camera setup, already lined up with the music." },
   { title: "2 · Teach your style", icon: "2",

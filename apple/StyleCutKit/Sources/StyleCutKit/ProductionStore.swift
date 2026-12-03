@@ -46,6 +46,21 @@ public struct ProductionStore: Sendable {
         touch()
     }
 
+    /// Sets the part of a song to record. Nil (or the whole song) clears it; values are kept inside the song and at
+    /// least one second long.
+    public mutating func setSongClip(_ id: String, start: Double?, end: Double?) throws {
+        guard let i = manifest.songs.firstIndex(where: { $0.songId == id }) else { throw StoreError.unknown(id) }
+        let dur = manifest.songs[i].durationSec ?? .infinity
+        var s = max(0, start ?? 0)
+        var e = min(dur, end ?? dur)
+        if s >= dur { s = 0 }
+        if e - s < 1 { e = min(dur, s + 1) }
+        if e - s < 1 { s = max(0, e - 1) }
+        manifest.songs[i].recordStartSec = s > 0.05 ? s : nil
+        manifest.songs[i].recordEndSec = e < dur - 0.05 ? e : nil
+        touch()
+    }
+
     public mutating func moveSongs(from: IndexSet, to: Int) {
         manifest.songs.stylecutMove(fromOffsets: from, toOffset: to)
         touch()

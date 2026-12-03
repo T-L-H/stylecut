@@ -34,6 +34,9 @@ public struct Song: Codable, Hashable, Identifiable, Sendable {
     public var notes: String?
     public var referenceStatus: String?
     public var replicationStatus: String?
+    /// The part of the song to record (seconds in the song file); nil = from the start / to the end.
+    public var recordStartSec: Double? = nil
+    public var recordEndSec: Double? = nil
 }
 
 public struct CameraSettings: Codable, Hashable, Sendable {
