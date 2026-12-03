@@ -937,7 +937,7 @@ runs; the panel's session starts/pauses/resumes/stops it.
 ## Phone recording: selfie camera, countdown, keep or retake; delete a production (2026-12-03)
 
 From the real iPhone test, step 3 ("Not right"): the Record screen has a flip button (top right) for the selfie camera,
-a countdown before the song starts (Settings → Camera: Off, 3, 5 or 10 s; default 3, with a tap each second; tapping
+a countdown before the song starts (timer button on the camera view: Off, 3, 5 or 10 s; default 3, with a tap each second; tapping
 record again cancels it), and after each take a full-screen player with **Retake** (deletes it, same song and setup,
 counts down again) or **Keep** (saved, sent to the Mac, next song). Nothing is sent until Keep. Productions can be
 deleted on the phone (swipe or long-press, with a confirmation); copies in Photos and on the Mac stay. The walkthrough
@@ -946,3 +946,9 @@ Max; the walkthrough's steps 4–5 and both tutorials mention the new controls.
 
 Also fixed: the exporter reported the size from before the backend's readiness check (a flaky panel test, 1 in 3 runs);
 it now re-reads the size once the movie is ready.
+
+Follow-up (user: switching tabs is annoying, keep it streamlined): the Songs & setups tab is gone. The Record tab does
+it all: before anything exists it shows "Add songs" and "Add a camera setup" right there; while recording, the song
+and setup pickers end with "Add songs…" / "Add setup…", ⋯ → "Edit songs & setups" opens the full list (rename,
+reorder, reference photo, notes) as a sheet, and the camera view carries the countdown (tap to cycle Off/3/5/10 s),
+quality (720/HD/4K, frame rate) and selfie flip. Tabs left: Record, Progress, Takes, Mac.

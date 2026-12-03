@@ -8,7 +8,7 @@ struct TutorialView: View {
         Page(icon: "sparkles", title: "Welcome to StyleCut",
              body: "Record a performance for every song from a few camera setups. On the Mac you edit one song by hand, and StyleCut builds the others the same way. You stay the director."),
         Page(icon: "music.note.list", title: "Add songs and setups",
-             body: "In Songs & setups, add each song's audio and each camera setup. A reference photo per setup helps you put the camera back in the same place."),
+             body: "Everything happens on the Record tab: add each song's audio and each camera setup there. A reference photo per setup (⋯ → Edit songs & setups) helps you put the camera back in the same place."),
         Page(icon: "record.circle", title: "Record setup by setup",
              body: "The Record tab picks the next song for the setup you're on. Flip to the selfie camera at the top right; a countdown gives you time to get in place. Wear your AirPods to hear the song; the iPhone's own mic records you, and the song is saved alongside so the Mac can line takes up exactly. Watch each take, then keep it or retake it."),
         Page(icon: "camera.rotate", title: "Move the camera when asked",

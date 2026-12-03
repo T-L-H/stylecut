@@ -148,11 +148,12 @@ STEPS = [
          detail="Go back to Productions, tap the “?” at the top left and page through the tutorial to the end. "
                 "Looks right = every page was clear and fit the screen. Otherwise say which page and why."),
     dict(id="production", kind="confirm", title=f"3 · Make the “{PROD_NAME}” production", check=check_production,
-         detail=f"Tap + on Productions and name it exactly “{PROD_NAME}”. In Songs & setups add 2 songs with their audio "
-                "and 2 camera setups, each with a reference photo. Then come back here. The Mac checks that it all arrived."),
+         detail=f"Tap + on Productions and name it exactly “{PROD_NAME}”. Everything is on the Record tab: add 2 songs "
+                "(audio files) and 2 camera setups there. Optional: a reference photo per setup via ⋯ → Edit songs & "
+                "setups. Then come back here. The Mac checks that it all arrived."),
     dict(id="take1", kind="confirm", title="4 · Record a take with AirPods", check=check_newest_take,
-         detail="Put in your AirPods. Record tab → setup 1 → song 1. Try the flip button (top right) for the selfie "
-                "camera. Tap record: a 3-2-1 countdown, then the song starts; record about 30 s, then stop. Watch the "
+         detail="Put in your AirPods. Record tab → setup 1 → song 1. Try the controls at the top right: flip to the "
+                "selfie camera, the timer (countdown length) and quality. Tap record: a 3-2-1 countdown, then the song starts; record about 30 s, then stop. Watch the "
                 "take, tap Retake once, then Keep the second one. Wait until it says sent. Looks right = the countdown, "
                 "flip, watching and retake worked and you heard the song. The Mac checks the file, its length and that the song track is there."),
     dict(id="take_locked", kind="confirm", title="5 · Send while locked", check=check_newest_take,

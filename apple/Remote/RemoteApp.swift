@@ -128,32 +128,75 @@ struct ProductionView: View {
     var body: some View {
         TabView(selection: $tab) {
             Group {
-                if ready { RecordView() } else { SetupFirstView { tab = "setup" } }
+                if ready { RecordView() } else { SetupFirstView() }
             }.tabItem { Label("Record", systemImage: "record.circle") }.tag("record")
-            SetupView().tabItem { Label("Songs & setups", systemImage: "music.note.list") }.tag("setup")
             MatrixView().tabItem { Label("Progress", systemImage: "square.grid.3x3") }.tag("progress")
             TakesView().tabItem { Label("Takes", systemImage: "film") }.tag("takes")
             TransfersView().tabItem { Label("Mac", systemImage: "desktopcomputer") }.tag("mac")
         }
-        .onAppear { if !ready { tab = "setup" } }
         .navigationTitle(model.current?.manifest.production.name ?? "")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
 
-/// Record tab before there is anything to record.
+/// Record tab before there is anything to record: add songs and camera setups right here.
 struct SetupFirstView: View {
-    let go: () -> Void
+    @EnvironmentObject var model: RemoteModel
+    @State private var importing = false
+    @State private var addingSetup = false
+    var songs: Int { model.current?.manifest.songs.count ?? 0 }
+    var setups: Int { model.current?.manifest.angles.count ?? 0 }
     var body: some View {
         VStack(spacing: 14) {
             Spacer()
-            Image(systemName: "music.note.list").font(.system(size: 40)).foregroundStyle(Theme.accent)
-            Text("Add songs and camera setups").font(.title3.weight(.semibold))
-            Text("You need at least one song (with its audio) and one camera setup before recording.")
+            Image(systemName: "record.circle").font(.system(size: 40)).foregroundStyle(Theme.accent)
+            Text("Get ready to record").font(.title3.weight(.semibold))
+            Text("Add your songs and the camera setups you'll film from. You can add more any time from the Record screen.")
                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 32)
-            Button("Go to Songs & setups", action: go).buttonStyle(PrimaryButtonStyle()).padding(.horizontal, 40)
+            VStack(spacing: 10) {
+                step(done: songs > 0, text: songs > 0 ? "\(songs) song\(songs == 1 ? "" : "s")" : "Add songs (audio files)") { importing = true }
+                step(done: setups > 0, text: setups > 0 ? "\(setups) camera setup\(setups == 1 ? "" : "s")" : "Add a camera setup") { addingSetup = true }
+            }.padding(.horizontal, 32)
             Spacer()
         }
+        .addSongsAndSetups(importing: $importing, addingSetup: $addingSetup)
+    }
+
+    func step(done: Bool, text: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Image(systemName: done ? "checkmark.circle.fill" : "plus.circle.fill").foregroundStyle(done ? Theme.ok : Theme.accent)
+                Text(text).foregroundStyle(.primary)
+                Spacer()
+                if done { Image(systemName: "plus").font(.caption).foregroundStyle(.secondary) }
+            }
+            .padding(14).background(Theme.surface2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+}
+
+/// "Add songs" (audio files) and "Add a camera setup" (just a name), shared by the Record screen and its first-run page.
+struct AddSongsAndSetups: ViewModifier {
+    @EnvironmentObject var model: RemoteModel
+    @Binding var importing: Bool
+    @Binding var addingSetup: Bool
+    @State private var name = ""
+    func body(content: Content) -> some View {
+        content
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.audio], allowsMultipleSelection: true) { r in
+                if case .success(let urls) = r { model.importSongs(urls) }
+            }
+            .alert("New camera setup", isPresented: $addingSetup) {
+                TextField("e.g. Wide, Close, Side", text: $name)
+                Button("Add") { model.update { _ = try $0.addAngle(name) }; name = "" }
+                Button("Cancel", role: .cancel) { name = "" }
+            } message: { Text("Add a reference photo and notes later in Edit songs & setups.") }
+    }
+}
+
+extension View {
+    func addSongsAndSetups(importing: Binding<Bool>, addingSetup: Binding<Bool>) -> some View {
+        modifier(AddSongsAndSetups(importing: importing, addingSetup: addingSetup))
     }
 }
 
@@ -189,7 +232,6 @@ struct SetupView: View {
                     Button("Add") { model.update { _ = try $0.addAngle(newAngle) }; newAngle = "" }.disabled(newAngle.isEmpty)
                 }
             }
-            CameraSettingsSection()
         }
         .toolbar { EditButton() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio], allowsMultipleSelection: true) { r in
@@ -236,31 +278,6 @@ struct AngleRow: View {
         }
         .onChange(of: pick) { _, item in
             Task { if let data = try? await item?.loadTransferable(type: Data.self) { model.setReferenceImage(data, for: angle.angleId) } }
-        }
-    }
-}
-
-/// Camera settings used for new takes (spec 5.2): camera, resolution, frame rate.
-struct CameraSettingsSection: View {
-    @AppStorage("useFrontCamera") private var front = false
-    @AppStorage("resolution") private var resolution = "1920x1080"
-    @AppStorage("fps") private var fps = 30.0
-    @AppStorage("countdownSec") private var countdownSec = 3
-    var body: some View {
-        Section("Camera") {
-            Toggle("Front camera", isOn: $front)
-            Picker("Countdown before the song", selection: $countdownSec) {
-                Text("Off").tag(0)
-                ForEach([3, 5, 10], id: \.self) { Text("\($0) s").tag($0) }
-            }
-            Picker("Resolution", selection: $resolution) {
-                ForEach(["1280x720", "1920x1080", "3840x2160"], id: \.self) { Text($0) }
-            }
-            Picker("Frame rate", selection: $fps) {
-                ForEach([24.0, 25.0, 30.0, 50.0, 60.0], id: \.self) { Text("\(Int($0)) fps").tag($0) }
-            }
-            Text("Applied when the Record tab opens. If the camera lacks the exact format, the closest one is used and recorded in each take.")
-                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -316,6 +333,9 @@ struct RecordView: View {
     @State private var countdownTask: Task<Void, Never>?
     /// The take just recorded, held until the user keeps it or retakes it.
     @State private var review: PendingTake?
+    @State private var importing = false
+    @State private var addingSetup = false
+    @State private var editing = false
 
     struct PendingTake: Identifiable {
         let id = UUID()
@@ -352,11 +372,7 @@ struct RecordView: View {
                             }
                         }
                         Spacer()
-                        Button { front.toggle(); prepareCamera() } label: {
-                            Image(systemName: "arrow.triangle.2.circlepath.camera").font(.title3)
-                                .frame(width: 44, height: 44)
-                        }
-                        .disabled(busy).accessibilityLabel(front ? "Use back camera" : "Use selfie camera")
+                        cameraControls
                     }
                     .padding(10).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     ForEach(model.audio.warnings, id: \.self) {
@@ -405,17 +421,22 @@ struct RecordView: View {
                                 Text("\(s.name) · take \(model.current?.nextTakeNumber(song: s.songId, angle: angleId ?? "") ?? 1)").tag(Optional(s.songId))
                             }
                         }
+                        Divider()
+                        Button { importing = true } label: { Label("Add songs…", systemImage: "plus") }
                     } label: { chip(icon: "music.note", text: song?.name ?? "Song") }
                     Menu {
                         Picker("Setup", selection: $angleId) {
                             ForEach(model.current?.manifest.angles ?? []) { Text($0.name).tag(Optional($0.angleId)) }
                         }
+                        Divider()
+                        Button { addingSetup = true } label: { Label("Add setup…", systemImage: "plus") }
                     } label: { chip(icon: "camera", text: angle?.name ?? "Setup") }
                 }.tint(.primary).disabled(busy).frame(maxWidth: .infinity, alignment: .leading)
                 recordButton
                 Menu {
                     Button { if let n = model.current?.nextMissing(angle: angleId) ?? model.current?.nextMissing() { angleId = n.angle; songId = n.song } }
                         label: { Label("Next missing song", systemImage: "forward") }
+                    Button { editing = true } label: { Label("Edit songs & setups", systemImage: "music.note.list") }
                     Button { startAfterCountdown(calibration: true) }
                         label: { Label("Calibration take (clap along)", systemImage: "metronome") }
                 } label: {
@@ -436,12 +457,53 @@ struct RecordView: View {
             prepareCamera()
         }
         .onDisappear { cancelCountdown() }
+        .onChange(of: resolution) { _, _ in prepareCamera() }
+        .onChange(of: fps) { _, _ in prepareCamera() }
+        .onChange(of: model.current?.manifest.songs.count) { _, _ in if songId == nil || song == nil { songId = model.current?.nextMissing(angle: angleId)?.song ?? model.current?.manifest.songs.first?.songId } }
+        .onChange(of: model.current?.manifest.angles.count) { _, _ in if angleId == nil || angle == nil { angleId = model.current?.manifest.angles.first?.angleId } }
+        .addSongsAndSetups(importing: $importing, addingSetup: $addingSetup)
+        .sheet(isPresented: $editing) {
+            NavigationStack {
+                SetupView().navigationTitle("Songs & setups").navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { editing = false } } }
+            }
+        }
         .fullScreenCover(item: $review) { t in
             TakeReviewView(take: t) { keep in
                 review = nil
                 Task { await finish(t, keep: keep) }
             }
         }
+    }
+
+    /// Flip, countdown and quality, right on the camera view (no trip to another tab).
+    var cameraControls: some View {
+        HStack(spacing: 4) {
+            Button { countdownSec = [0, 3, 5, 10][(([0, 3, 5, 10].firstIndex(of: countdownSec) ?? 0) + 1) % 4] } label: {
+                HStack(spacing: 2) {
+                    Image(systemName: countdownSec == 0 ? "timer.slash" : "timer")
+                    if countdownSec > 0 { Text("\(countdownSec)s").font(.caption.weight(.semibold)).monospacedDigit() }
+                }.frame(minWidth: 40, minHeight: 40)
+            }
+            .accessibilityLabel(countdownSec == 0 ? "Countdown off" : "Countdown \(countdownSec) seconds")
+            Menu {
+                Picker("Resolution", selection: $resolution) {
+                    ForEach(["1280x720", "1920x1080", "3840x2160"], id: \.self) { Text($0 == "3840x2160" ? "4K" : $0 == "1920x1080" ? "1080p" : "720p").tag($0) }
+                }
+                Picker("Frame rate", selection: $fps) {
+                    ForEach([24.0, 25.0, 30.0, 50.0, 60.0], id: \.self) { Text("\(Int($0)) fps").tag($0) }
+                }
+            } label: {
+                Text("\(resolution == "3840x2160" ? "4K" : resolution == "1920x1080" ? "HD" : "720") · \(Int(fps))")
+                    .font(.caption.weight(.semibold)).monospacedDigit().frame(minWidth: 40, minHeight: 40)
+            }
+            .accessibilityLabel("Video quality")
+            Button { front.toggle(); prepareCamera() } label: {
+                Image(systemName: "arrow.triangle.2.circlepath.camera").font(.title3).frame(width: 40, height: 40)
+            }
+            .accessibilityLabel(front ? "Use back camera" : "Use selfie camera")
+        }
+        .tint(.primary).disabled(busy)
     }
 
     func prepareCamera() {
@@ -453,7 +515,7 @@ struct RecordView: View {
     func startAfterCountdown(calibration: Bool = false) {
         var url: URL?
         if !calibration {
-            guard let s = songId, let u = model.songAudioURL(s) else { model.lastError = "This song has no audio file yet. Add it in Songs & setups."; return }
+            guard let s = songId, let u = model.songAudioURL(s) else { model.lastError = "This song has no audio file yet. Add it with ⋯ → Edit songs & setups."; return }
             url = u
         }
         countdownTask?.cancel()
