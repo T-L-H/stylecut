@@ -11,7 +11,7 @@ struct StyleCutRemoteApp: App {
     @Environment(\.scenePhase) private var phase
     var body: some Scene {
         WindowGroup {
-            RootView().environmentObject(model).preferredColorScheme(.dark)
+            RootView().environmentObject(model).preferredColorScheme(.dark).tint(Theme.accent)
                 .onAppear { notifications.model = model; model.client?.start() }
                 // the Bridge's pairing code (scanned with the Camera app, or sent to the Simulator in debug builds)
                 .onOpenURL { url in if model.client?.pair(with: url) == true { model.client?.resume() } }
@@ -41,16 +41,30 @@ struct RootView: View {
     @EnvironmentObject var model: RemoteModel
     @State private var newName = ""
     @State private var creating = false
+    @State private var tutorial = false
+    @AppStorage("tutorialSeen") private var tutorialSeen = false
 
     var body: some View {
         NavigationStack {
             List {
                 if let c = model.client { ReviewEntrySection(client: c) }
+                if model.productions.isEmpty {
+                    Section {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Image(systemName: "film.stack").font(.largeTitle).foregroundStyle(Theme.accent)
+                            Text("Start your first production").font(.title3.weight(.semibold))
+                            Text("A production is one shoot: your songs, your camera setups and every take.")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                            Button("New production") { creating = true }.buttonStyle(PrimaryButtonStyle()).padding(.top, 4)
+                            Button("How StyleCut works") { tutorial = true }.frame(maxWidth: .infinity).font(.subheadline)
+                        }.padding(.vertical, 8)
+                    }
+                }
                 ForEach(model.productions, id: \.manifest.production.productionId) { p in
                     NavigationLink(value: p.manifest.production.productionId) {
                         VStack(alignment: .leading) {
                             Text(p.manifest.production.name).font(.headline)
-                            Text("\(p.manifest.songs.count) songs · \(p.manifest.angles.count) angles · \(p.manifest.takes.count) takes")
+                            Text("\(p.manifest.songs.count) songs · \(p.manifest.angles.count) setups · \(p.manifest.takes.count) takes")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -71,7 +85,16 @@ struct RootView: View {
             .navigationDestination(for: String.self) { id in
                 ProductionView().onAppear { model.current = model.productions.first { $0.manifest.production.productionId == id } }
             }
-            .toolbar { Button { creating = true } label: { Image(systemName: "plus") } }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { tutorial = true } label: { Image(systemName: "questionmark.circle") }.accessibilityLabel("Tutorial")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { creating = true } label: { Image(systemName: "plus") }.accessibilityLabel("New production")
+                }
+            }
+            .fullScreenCover(isPresented: $tutorial) { TutorialView() }
+            .onAppear { if !tutorialSeen { tutorial = true } }
             .alert("New production", isPresented: $creating) {
                 TextField("Name", text: $newName)
                 Button("Create") { model.createProduction(name: newName); newName = "" }
@@ -86,16 +109,37 @@ struct RootView: View {
 
 struct ProductionView: View {
     @EnvironmentObject var model: RemoteModel
+    @State private var tab = "record"
+    var ready: Bool { !(model.current?.manifest.songs.isEmpty ?? true) && !(model.current?.manifest.angles.isEmpty ?? true) }
     var body: some View {
-        TabView {
-            RecordView().tabItem { Label("Record", systemImage: "record.circle") }
-            MatrixView().tabItem { Label("Matrix", systemImage: "square.grid.3x3") }
-            SetupView().tabItem { Label("Setup", systemImage: "music.note.list") }
-            TakesView().tabItem { Label("Footage", systemImage: "film") }
-            TransfersView().tabItem { Label("Mac", systemImage: "desktopcomputer") }
+        TabView(selection: $tab) {
+            Group {
+                if ready { RecordView() } else { SetupFirstView { tab = "setup" } }
+            }.tabItem { Label("Record", systemImage: "record.circle") }.tag("record")
+            SetupView().tabItem { Label("Songs & setups", systemImage: "music.note.list") }.tag("setup")
+            MatrixView().tabItem { Label("Progress", systemImage: "square.grid.3x3") }.tag("progress")
+            TakesView().tabItem { Label("Takes", systemImage: "film") }.tag("takes")
+            TransfersView().tabItem { Label("Mac", systemImage: "desktopcomputer") }.tag("mac")
         }
+        .onAppear { if !ready { tab = "setup" } }
         .navigationTitle(model.current?.manifest.production.name ?? "")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Record tab before there is anything to record.
+struct SetupFirstView: View {
+    let go: () -> Void
+    var body: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            Image(systemName: "music.note.list").font(.system(size: 40)).foregroundStyle(Theme.accent)
+            Text("Add songs and camera setups").font(.title3.weight(.semibold))
+            Text("You need at least one song (with its audio) and one camera setup before recording.")
+                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 32)
+            Button("Go to Songs & setups", action: go).buttonStyle(PrimaryButtonStyle()).padding(.horizontal, 40)
+            Spacer()
+        }
     }
 }
 
@@ -252,55 +296,93 @@ struct RecordView: View {
         model.current?.progress(angle: angleId) ?? .empty
     }
 
+    var isRecording: Bool { if case .recording = rec.phase { return true }; return false }
+
     var body: some View {
-        VStack(spacing: 8) {
-            ZStack(alignment: .topLeading) {
+        VStack(spacing: 12) {
+            ZStack(alignment: .top) {
                 CameraPreview(session: rec.recorder.session).background(.black)
-                VStack(alignment: .leading, spacing: 4) {
-                    if let a = angle, let img = model.referenceImage(for: a) {
-                        Image(uiImage: img).resizable().scaledToFit().frame(height: 90).cornerRadius(6)   // match this setup
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                VStack(spacing: 8) {
+                    HStack(alignment: .top, spacing: 10) {
+                        if let a = angle, let img = model.referenceImage(for: a) {
+                            Image(uiImage: img).resizable().scaledToFill().frame(width: 56, height: 56)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))   // match this setup
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            if let a = angle {
+                                Text("Setup \(progress.angleIndex) of \(progress.angleCount)").font(.caption).foregroundStyle(.secondary)
+                                Text(a.name).font(.headline)
+                                if let n = a.filmingInstructions, !n.isEmpty { Text(n).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                            }
+                        }
+                        Spacer()
                     }
-                    if let a = angle {
-                        Text("Setup \(progress.angleIndex) of \(progress.angleCount) · \(a.name)").font(.headline)
-                        if let n = a.filmingInstructions, !n.isEmpty { Text(n).font(.caption) }
+                    .padding(10).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    ForEach(model.audio.warnings, id: \.self) {
+                        Label($0, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Theme.warn)
+                            .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
                     }
-                    if let s = song { Text("♪ \(s.name)") }
-                    Text("\(progress.angleSongsDone)/\(progress.angleSongsTotal) songs on this setup · \(progress.cellsRecorded)/\(progress.cellsTotal) overall")
-                        .font(.caption2).monospacedDigit()
-                    if case .recording = rec.phase { Text(String(format: "● %.1fs", rec.songPositionSec)).foregroundStyle(.red).monospacedDigit() }
-                    ForEach(model.audio.warnings, id: \.self) { Text($0).font(.caption2).foregroundStyle(.orange) }
-                    Text(model.audio.routeDescription).font(.caption2).foregroundStyle(.secondary)
-                }.padding(8).background(.black.opacity(0.4))
+                    Spacer()
+                    if isRecording {
+                        Text(String(format: "● REC  %.1fs", rec.songPositionSec)).font(.callout.weight(.semibold)).monospacedDigit()
+                            .foregroundStyle(.white).padding(.horizontal, 12).padding(.vertical, 6).background(Theme.rec, in: Capsule())
+                    }
+                }.padding(10)
             }
-            Picker("Angle", selection: $angleId) {
-                ForEach(model.current?.manifest.angles ?? []) { Text($0.name).tag(Optional($0.angleId)) }
-            }.pickerStyle(.segmented)
-            ProgressView(value: Double(progress.cellsRecorded), total: Double(max(1, progress.cellsTotal))).padding(.horizontal)
+            .padding(.horizontal, 10)
+
+            VStack(spacing: 6) {
+                HStack {
+                    Text("\(progress.angleSongsDone) of \(progress.angleSongsTotal) songs on this setup").font(.caption)
+                    Spacer()
+                    Text("\(progress.cellsRecorded)/\(progress.cellsTotal) overall").font(.caption).foregroundStyle(.secondary)
+                }.monospacedDigit()
+                ProgressView(value: Double(progress.cellsRecorded), total: Double(max(1, progress.cellsTotal))).tint(Theme.accent)
+            }.padding(.horizontal)
+
             if let m = pendingMove, let to = model.current?.manifest.angles.first(where: { $0.angleId == m.angle }) {
                 MoveCameraCard(angle: to, image: model.referenceImage(for: to)) {
                     angleId = m.angle; songId = m.song; pendingMove = nil
                 } stay: { pendingMove = nil }
             } else if allDone {
-                Label("Every song is recorded from every setup.", systemImage: "checkmark.seal.fill").font(.callout).foregroundStyle(.green)
-            } else if let p = model.current, let a = angleId {
-                let remaining = p.manifest.songs.filter { p.cellStatus(song: $0.songId, angle: a) == .notStarted }
-                Text(remaining.isEmpty ? "This setup is finished." : "\(remaining.count) song(s) left on this setup").font(.caption)
+                Label("Every song is recorded from every setup", systemImage: "checkmark.seal.fill").font(.callout).foregroundStyle(Theme.ok)
             }
-            Picker("Song", selection: $songId) {
-                ForEach(model.current?.manifest.songs ?? []) { s in
-                    Text("\(s.name) (take \(model.current?.nextTakeNumber(song: s.songId, angle: angleId ?? "") ?? 1))").tag(Optional(s.songId))
-                }
-            }
-            HStack {
-                Button("Next missing") {
-                    if let n = model.current?.nextMissing(angle: angleId) { angleId = n.angle; songId = n.song }
-                    else if let n = model.current?.nextMissing() { angleId = n.angle; songId = n.song }
-                }
-                Spacer()
+
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Menu {
+                        Picker("Song", selection: $songId) {
+                            ForEach(model.current?.manifest.songs ?? []) { s in
+                                Text("\(s.name) · take \(model.current?.nextTakeNumber(song: s.songId, angle: angleId ?? "") ?? 1)").tag(Optional(s.songId))
+                            }
+                        }
+                    } label: { chip(icon: "music.note", text: song?.name ?? "Song") }
+                    Menu {
+                        Picker("Setup", selection: $angleId) {
+                            ForEach(model.current?.manifest.angles ?? []) { Text($0.name).tag(Optional($0.angleId)) }
+                        }
+                    } label: { chip(icon: "camera", text: angle?.name ?? "Setup") }
+                }.tint(.primary).disabled(isRecording).frame(maxWidth: .infinity, alignment: .leading)
                 recordButton
+                Menu {
+                    Button { if let n = model.current?.nextMissing(angle: angleId) ?? model.current?.nextMissing() { angleId = n.angle; songId = n.song } }
+                        label: { Label("Next missing song", systemImage: "forward") }
+                    Button { rec.start(songURL: nil, fromSec: 0, audio: model.audio, calibration: true) }
+                        label: { Label("Calibration take (clap along)", systemImage: "metronome") }
+                } label: {
+                    Image(systemName: "ellipsis.circle").font(.title2).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
+                }.disabled(isRecording).accessibilityLabel("More")
             }.padding(.horizontal)
-            if case .failed(let m) = rec.phase { Text(m).foregroundStyle(.red).font(.caption) }
+
+            HStack(spacing: 6) {
+                Image(systemName: "airpodspro").font(.caption2)
+                Text(model.audio.routeDescription).font(.caption2)
+            }.foregroundStyle(.secondary)
+            if case .failed(let m) = rec.phase { Text(m).foregroundStyle(Theme.rec).font(.caption) }
         }
+        .padding(.bottom, 8)
         .onAppear {
             angleId = angleId ?? model.current?.nextMissing()?.angle ?? model.current?.manifest.angles.first?.angleId
             songId = songId ?? model.current?.nextMissing(angle: angleId)?.song ?? model.current?.manifest.songs.first?.songId
@@ -312,21 +394,28 @@ struct RecordView: View {
     var angle: CameraAngle? { model.current?.manifest.angles.first { $0.angleId == angleId } }
     var song: Song? { model.current?.manifest.songs.first { $0.songId == songId } }
 
+    func chip(icon: String, text: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon).font(.caption)
+            Text(text).font(.subheadline).lineLimit(1)
+            Image(systemName: "chevron.up.chevron.down").font(.caption2).foregroundStyle(.secondary)
+        }
+        .foregroundStyle(.primary).padding(.horizontal, 10).padding(.vertical, 6)
+        .background(Theme.surface2, in: Capsule())
+    }
+
     @ViewBuilder var recordButton: some View {
         switch rec.phase {
         case .recording:
-            Button { Task { await stop() } } label: { Image(systemName: "stop.circle.fill").font(.system(size: 56)).foregroundStyle(.red) }
+            RecordButton(recording: true) { Task { await stop() } }
         case .saving, .preparing:
-            ProgressView()
+            ProgressView().frame(width: 74, height: 74)
         default:
-            Button {
-                guard let s = songId, let url = model.songAudioURL(s) else { model.lastError = "This song has no audio file."; return }
+            RecordButton(recording: false) {
+                guard let s = songId, let url = model.songAudioURL(s) else { model.lastError = "This song has no audio file yet. Add it in Songs & setups."; return }
                 rec.start(songURL: url, fromSec: 0, audio: model.audio)
-            } label: { Image(systemName: "record.circle").font(.system(size: 56)) }
+            }
             .disabled(songId == nil || angleId == nil)
-            Button("Calibration take") { rec.start(songURL: nil, fromSec: 0, audio: model.audio, calibration: true) }
-                .font(.caption)
-                .help("Wear the AirPods and clap on every click for 20 s. On the Mac, press Calibrate on this take.")
         }
     }
 
@@ -366,7 +455,7 @@ struct MoveCameraCard: View {
                 }
             }
         }
-        .padding(10).background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 10)).padding(.horizontal)
+        .card(highlighted: true).padding(.horizontal)
     }
 }
 

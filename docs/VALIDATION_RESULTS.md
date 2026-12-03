@@ -6,6 +6,19 @@
 > **Resolved (09:18):** the Keychain prompt was answered by hand; the rebuilt Bridge started the backend with the
 > tempo fix. Section D followed.
 
+## Simple home, tutorials and "Studio dark" style (2026-12-03)
+
+| What | Where it ran | Result |
+|---|---|---|
+| Panel home: four steps (footage → teach → make the other songs → approve on the phone), one main button each; all 15 tools under "Advanced tools" | browser preview `premiere/dev/preview.html` (stubbed Premiere) + `test/guide.test.js` | looks and behaves as designed; **not yet loaded in Premiere 27.0** |
+| Panel Tutorial button + first-run walkthrough (7 pages) | browser preview | works |
+| "Make N songs" = plan + generate every other song in one press; warnings listed under "Check these" | unit (guide) only | **not yet run live** (uses the same plan/generate code as the tested buttons) |
+| Phone: first-launch tutorial (6 pages, "?" button on Productions), welcome card when there are no productions, "Songs & setups" first when a production is empty | iPhone 16 Pro simulator | works |
+| Phone Record screen: setup card over the camera, progress, big record button, song/setup pickers, "…" for next-missing and calibration | simulator (no camera) | layout checked; recording needs a real iPhone |
+
+Style tokens: `premiere/styles.css` (:root) and `apple/Remote/Theme.swift`. Keep the two tutorials
+(`premiere/src/tutorial.js`, `apple/Remote/TutorialView.swift`) telling the same story.
+
 ## Summary of this session (computer use, Premiere Pro 27.0)
 
 **Passed:** B (earlier) · reference edit "Song A Master" built (1080x1920 30p, 39 s) · Reference set · .lrc import for
