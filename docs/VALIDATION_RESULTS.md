@@ -6,6 +6,16 @@
 > **Resolved (09:18):** the Keychain prompt was answered by hand; the rebuilt Bridge started the backend with the
 > tempo fix. Section D followed.
 
+## Walkthrough steps pinned on the phone (2026-12-03)
+
+- The current walkthrough step shows as a card at the top of every StyleCut Remote screen (Productions, a production's
+  Record/Progress/Takes/Mac tabs), with Looks right / Not right (note) / Skip right on it. Hide folds it to one line;
+  a new step unfolds it again. It sits above the navigation bar, so the back button stays reachable.
+- The Bridge now resends a question when its wording changes (not only when a new one appears), so a reworded step
+  reaches the phone without restarting anything.
+- Checked in the simulator: card on Productions and on Sim Shoot's Record tab, Hide/Show, note box and Cancel. No
+  answer was sent from the simulator. Not yet on the real iPhone (needs plugging in to install).
+
 ## Bridge window fits (2026-12-03)
 
 Pair iPhone: the code was drawn at full size and the page did not scroll, so the top and bottom (Connected, Revoke)

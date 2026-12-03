@@ -251,3 +251,95 @@ struct TapPicture: View {
         .frame(maxWidth: .infinity)
     }
 }
+
+/// The real-iPhone walkthrough's current step, pinned at the top of every screen: it opens by itself when a new step
+/// arrives (instructions + answers right there) and folds into a slim bar while you do the step.
+struct WalkthroughGuide: View {
+    @ObservedObject var client: TransferClient
+    @EnvironmentObject var model: RemoteModel
+    @State private var expanded = true
+    @State private var shownId: String?
+    @State private var note = ""
+    @State private var rejecting = false
+    @State private var sending = false
+    @State private var error: String?
+
+    var step: ReviewItem? {
+        // the Bridge keeps each item's context on the Mac, so walkthrough steps are known by their id
+        client.reviewItems.filter { $0.itemId.hasPrefix("walkthrough-") && ($0.state ?? "open") == "open" }
+            .sorted { $0.createdAt < $1.createdAt }.first
+    }
+
+    var body: some View {
+        if let s = step {
+            VStack(alignment: .leading, spacing: 10) {
+                Button { withAnimation(.snappy) { expanded.toggle() } } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "list.bullet.clipboard").foregroundStyle(Theme.accent)
+                        Text(s.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Spacer()
+                        Text(expanded ? "Hide" : "Show").font(.caption).foregroundStyle(.secondary)
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(expanded ? "Hide step instructions" : "Show step instructions")
+                if expanded {
+                    detailText(s)
+                    answers(s)
+                    if let error { Text(error).font(.caption).foregroundStyle(Theme.rec) }
+                }
+            }
+            .padding(12)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.accent.opacity(0.5)))
+            .padding(.horizontal, 10).padding(.bottom, 4)
+            .onAppear { arrived(s) }
+            .onChange(of: s.itemId) { _, _ in arrived(s) }
+        }
+    }
+
+    private func detailText(_ s: ReviewItem) -> some View {
+        Text(s.detail ?? "").font(.callout).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func arrived(_ s: ReviewItem) {
+        guard shownId != s.itemId else { return }
+        shownId = s.itemId; expanded = true; note = ""; rejecting = false; error = nil
+    }
+
+    @ViewBuilder private func answers(_ s: ReviewItem) -> some View {
+        if s.kind == .confirm {
+            if rejecting {
+                TextField("What was wrong?", text: $note, axis: .vertical).lineLimit(1...3).textFieldStyle(.roundedBorder)
+                HStack {
+                    Button("Cancel") { rejecting = false; note = "" }.buttonStyle(.bordered)
+                    Button("Send “Not right”") { send(s, "reject") }.buttonStyle(.borderedProminent).tint(Theme.rec)
+                        .disabled(note.trimmingCharacters(in: .whitespaces).isEmpty)
+                }.disabled(sending)
+            } else {
+                HStack {
+                    Button("Looks right") { send(s, "approve") }.buttonStyle(.borderedProminent)
+                    Button("Not right") { rejecting = true }.buttonStyle(.bordered)
+                    Spacer()
+                    Button("Skip") { send(s, "skip") }.buttonStyle(.borderless).font(.callout)
+                }.disabled(sending)
+            }
+        } else {
+            // pictures, videos and lists need the full question screen
+            Button("Open this step") { model.openReviewItemId = s.itemId }.buttonStyle(.borderedProminent)
+        }
+    }
+
+    private func send(_ s: ReviewItem, _ choice: String) {
+        sending = true; error = nil
+        let a = ReviewAnswer(itemId: s.itemId, choice: choice, note: note.isEmpty ? nil : note,
+                             answeredAt: ISO8601DateFormatter().string(from: Date()))
+        Task {
+            let ack = await client.answer(a)
+            sending = false
+            if ack.ok { note = ""; rejecting = false; client.reviewItems.removeAll { $0.itemId == s.itemId } } else { error = ack.reason ?? "The Mac did not take the answer." }
+        }
+    }
+}

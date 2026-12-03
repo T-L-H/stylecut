@@ -49,6 +49,16 @@ struct RootView: View {
     @AppStorage("tutorialSeen") private var tutorialSeen = false
 
     var body: some View {
+        // the current walkthrough step sits above the whole navigation stack, so it stays on every screen and
+        // pushes the navigation bar (and its back button) down instead of covering it
+        VStack(spacing: 0) {
+            if let c = model.client { WalkthroughGuide(client: c) }
+            stack
+        }
+        .background(Color(.systemBackground).ignoresSafeArea())
+    }
+
+    var stack: some View {
         NavigationStack {
             List {
                 if let c = model.client { ReviewEntrySection(client: c) }

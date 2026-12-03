@@ -1,7 +1,8 @@
 # Real iPhone test: guided walkthrough
 
-The test runs on the phone itself. The Mac sends one step at a time to StyleCut Remote → **Questions from Premiere**.
-Each step says what to do; answer **Looks right** / **Not right** (with a note) or **Skip for now**. The Mac checks
+The test runs on the phone itself. The Mac sends one step at a time to StyleCut Remote. The current step pops up as a
+card pinned at the top of every screen (also under **Questions from Premiere**), so you can read it while you do it;
+**Hide** folds it into a slim bar and the next step opens it again by itself. Each step says what to do; answer **Looks right** / **Not right** (with a note) or **Skip for now**. The Mac checks
 what it can by itself (takes that arrived, their length and audio tracks, how far a tap landed from a target) and
 writes everything to `docs/IPHONE_TEST_RESULTS.md`. About 20–30 minutes, and you can stop and pick it up later.
 

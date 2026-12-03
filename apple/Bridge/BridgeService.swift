@@ -62,7 +62,9 @@ final class BridgeService: ObservableObject {
 
     func refreshReview(force: Bool = false) {
         let items = review.openItems()
-        let sig = items.map { "\($0.itemId):\($0.image ?? ""):\($0.video ?? "")" }.joined(separator: ",")
+        // wording counts too: a question rewritten under the same id (e.g. a walkthrough step) must reach the phone
+        let sig = items.map { "\($0.itemId):\($0.createdAt):\($0.title):\($0.detail ?? ""):\($0.image ?? ""):\($0.video ?? "")" }
+            .joined(separator: ",")
         guard force || sig != reviewSignature else { return }
         if items.count > openReview.count { note("Review: \(items.count) open question(s) for the phone") }
         reviewSignature = sig
