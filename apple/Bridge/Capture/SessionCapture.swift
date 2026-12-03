@@ -3,6 +3,7 @@ import AppKit
 import ScreenCaptureKit
 import AVFoundation
 import ApplicationServices
+import Vision
 
 /// Learning Session capture (docs/PLAN.md phase 19): while the editor makes the master edit, record HOW they did it,
 /// next to the panel's snapshots (WHAT changed):
@@ -231,12 +232,25 @@ final class SessionCapture: ObservableObject {
             // never log what is typed into a password field
             if e.type == .keyDown, Self.focusedIsSecure() { row["key"] = "•" } else if let c = e.characters { row["key"] = c }
         }
+        var clickId: String? = nil
         if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(e.type) {
             row["element"] = Self.element(at: pt)
             row["window"] = Self.focusedWindowTitle() ?? NSNull()
+            clickId = UUID().uuidString
+            row["cid"] = clickId
         }
         log(row)
         eventCount += 1
+        // Premiere's panels are opaque to Accessibility (live: "AXUnknown TopLevelWindow"), so read the screen around
+        // the click: the panel it is in (its tab label) and the text under/next to the pointer. Written as a separate
+        // row, joined by `cid`, so logging never waits for text recognition.
+        if let cid = clickId {
+            let seg = segment
+            Task { @MainActor in
+                guard let ctx = await Self.clickContext(at: pt) else { return }
+                self.log(["type": "click_context", "cid": cid, "panel": ctx.panel ?? NSNull(), "near": ctx.near ?? NSNull(), "ofSeg": seg])
+            }
+        }
     }
 
     // MARK: Accessibility: what is under the pointer
@@ -296,6 +310,57 @@ final class SessionCapture: ObservableObject {
         AXUIElementCopyAttributeValue(fe as! AXUIElement, kAXRoleAttribute as CFString, &role)
         AXUIElementCopyAttributeValue(fe as! AXUIElement, kAXSubroleAttribute as CFString, &sub)
         return (sub as? String) == (kAXSecureTextFieldSubrole as String) || (role as? String) == "AXSecureTextField"
+    }
+
+    // MARK: click context (on-device text recognition)
+
+    static let panelNames = ["Program", "Source", "Effect Controls", "Effects", "Project", "Media Browser", "Essential Graphics",
+                             "Properties", "History", "Lumetri Color", "Lumetri Scopes", "Audio Clip Mixer", "Audio Track Mixer",
+                             "Essential Sound", "Info", "Markers", "Graphics Templates", "Text", "Libraries", "Metadata",
+                             "Captions", "Timecode", "Productions", "Learn", "Reference Monitor"]
+
+    struct ClickContext { var panel: String?; var near: String? }
+
+    static func clickContext(at p: CGPoint) async -> ClickContext? {
+        guard let shot = await screen() else { return nil }
+        let (img, frame) = shot
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .fast
+        req.usesLanguageCorrection = false
+        guard (try? VNImageRequestHandler(cgImage: img).perform([req])) != nil else { return nil }
+        // text boxes in screen points, top-left origin
+        let lines: [(String, CGRect)] = (req.results ?? []).compactMap { o in
+            guard let s = o.topCandidates(1).first?.string else { return nil }
+            let b = o.boundingBox
+            return (s, CGRect(x: frame.minX + b.minX * frame.width, y: frame.minY + (1 - b.maxY) * frame.height,
+                              width: b.width * frame.width, height: b.height * frame.height))
+        }
+        // the text under the pointer, else the closest one within 40 pt
+        let near = lines.min { a, b in dist(p, a.1) < dist(p, b.1) }.flatMap { dist(p, $0.1) <= 40 ? String($0.0.prefix(60)) : nil }
+        // the panel: the nearest known panel tab label above the click, starting left of it (tabs sit top-left)
+        let tabs = lines.compactMap { l -> (String, CGRect)? in
+            guard let name = panelNames.first(where: { l.0.hasPrefix($0) }) else { return nil }
+            return (name, l.1)
+        }.filter { $0.1.maxY <= p.y + 4 && $0.1.minX <= p.x + 4 && p.x - $0.1.minX < 900 && p.y - $0.1.maxY < 900 }
+        let panel = tabs.min { a, b in (p.y - a.1.maxY) + (p.x - a.1.minX) * 0.3 < (p.y - b.1.maxY) + (p.x - b.1.minX) * 0.3 }?.0
+        return ClickContext(panel: panel, near: near)
+    }
+
+    static func dist(_ p: CGPoint, _ r: CGRect) -> CGFloat {
+        let dx = max(r.minX - p.x, 0, p.x - r.maxX), dy = max(r.minY - p.y, 0, p.y - r.maxY)
+        return (dx * dx + dy * dy).squareRoot()
+    }
+
+    static func screen() async -> (CGImage, CGRect)? {
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+            guard let display = content.displays.first else { return nil }
+            let cfg = SCStreamConfiguration()
+            cfg.width = display.width * 2
+            cfg.height = display.height * 2
+            let img = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(display: display, excludingWindows: []), configuration: cfg)
+            return (img, CGRect(x: 0, y: 0, width: display.width, height: display.height))
+        } catch { return nil }
     }
 
     // MARK: helpers

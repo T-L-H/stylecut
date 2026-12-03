@@ -18,7 +18,7 @@ import json
 from pathlib import Path
 
 from . import blueprint as bp
-from . import calibration, learning, lyrics, mapping, media, music, plan, sync, techniques, video
+from . import calibration, capture, learning, lyrics, mapping, media, music, plan, sync, techniques, video
 from .production import Production
 from .util import atomic_write_json, now_iso, read_json, sha256_file
 
@@ -307,6 +307,11 @@ def analyze_session(params, progress=None, cancel=None):
     bookmarks = _read_jsonl(sdir / "bookmarks.jsonl")
     _check(cancel)
     result = learning.analyze_session(session, snaps, events, bookmarks)
+    # HOW each change was made, from StyleCut Bridge's screen + input capture (phase 19), when the session has one
+    cap = capture.analyze(sdir / "capture", result["history"], snaps, events)
+    if cap:
+        result["capture"] = cap
+        result["summary"]["capture"] = cap["summary"]
     atomic_write_json(sdir / "analysis.json", result)
     return {"path": str(sdir / "analysis.json"), "summary": result["summary"], "warnings": result["warnings"]}
 

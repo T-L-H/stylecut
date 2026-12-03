@@ -713,3 +713,20 @@ runs; the panel's session starts/pauses/resumes/stops it.
 - No macOS permission prompt appeared (Screen Recording was already granted). macOS 15 may ask again monthly.
 - **Next:** run a real Learning Session from the panel (after a plugin reload) and build step 2: line each snapshot
   diff up with the clicks/keys and video frames around it.
+
+### Linking clicks to changes (phase 19 step 2, 2026-12-02 night) — built, tested offline; live run pending
+
+- Backend `stylecut/capture.py` (run by `analyze_session` when a session has `capture/`): turns the Bridge's input
+  log into named actions — menu paths ("Clip › Speed/Duration..."), Premiere tools and default shortcuts (T = Type
+  tool, Cmd+Z = Undo …), typed text, clicks/drags with the panel and nearby text, navigation (play, J/K/L) kept apart —
+  and links each snapshot change to the actions that made it: the last editing actions before the first Premiere
+  event in that snapshot window (confidence high), else before the snapshot (medium), with the video span to look at.
+  Editing actions with no change the API saw are listed as `unexplained` (UI-only work such as Object Mask, typing
+  into Type-tool text, menu dialogs). Written to `analysis.json` › `capture` and each change's `how`.
+- Bridge: at each click it reads the screen text (Vision, fast) and logs the Premiere panel (nearest known tab label
+  above-left) and the text under/next to the pointer as a `click_context` row joined by `cid`.
+- Tests: `tests/test_capture.py` (synthetic session: Effects-panel drag → effect added, Timeline drag → trim, menu,
+  Type tool + typed word unexplained, navigation ignored, torn lines, contexts joined).
+- **Live run stopped before it began:** a Premiere window titled "short2_1" (not the test copy) came to the front
+  and the UDT console had "or" typed in it, so I touched nothing. Next: run `premiere/dev/capture_session.js` on the
+  generated test sequence, make a few edits, stop, analyse.
