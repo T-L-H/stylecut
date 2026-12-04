@@ -173,8 +173,10 @@ STEPS = [
                 "on each click (the circle flashes with them); it stops by itself after 20 s. Tap Keep. Looks right = "
                 "you understood what to do and it said sent (the Mac checks the take arrived)."),
     dict(id="tabs", kind="confirm", title="8 · Progress and Takes",
-         detail="Open Progress and Takes for this production. Looks right = they show the 3 takes and where each one is. "
-                "Note anything missing or confusing."),
+         detail="Close and reopen StyleCut first (new version). Progress: how many songs are recorded from each camera "
+                "setup, with Record next to anything missing. Takes: every take you kept, whether it is on the Mac; "
+                "tap one to watch it and make it your pick. Looks right = both make sense without help. Note anything "
+                "still confusing."),
     dict(id="notify_setup", kind="confirm", title="9 · Notifications, part 1", delay_after=10,
          detail="On the Questions list tap “Notify me when Premiere asks something” and allow it. Then tap “Looks right” "
                 "here and lock your phone right away (leave StyleCut open, don't swipe it away). About 10 s later the "
