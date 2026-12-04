@@ -669,6 +669,66 @@ def approve_decision(params, progress=None, cancel=None):
     return {"decision": hit}
 
 
+def review_footage(params, progress=None, cancel=None):
+    """params: productionDir, takeIds?, force?, mediaDir? (cut phone clips), limit?. Footage review (footage.py):
+    measures every take, returns findings with timestamps and evidence. Advice only: never changes a take or a file.
+    With mediaDir, also returns `entries` for the phone's "Footage check" question, each with a short clip."""
+    from . import footage
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    ids = set(params["takeIds"]) if params.get("takeIds") else None
+    r = footage.review_production(prod_dir, prod, _stylecut_root(prod_dir), take_ids=ids, force=bool(params.get("force")),
+                                  progress=progress, cancel=cancel)
+    if params.get("mediaDir"):
+        r["entries"] = footage_entries(prod_dir, prod, r, Path(params["mediaDir"]), limit=int(params.get("limit") or 40))
+    return r
+
+
+def footage_entries(prod_dir: Path, prod: Production, review: dict, media_dir: Path, limit: int = 40) -> list[dict]:
+    """Phone entries: technical issues first, then notes, then suggestions; low priority last. One clip per finding
+    (1 s before to 1 s after, at most 8 s), cut from the take itself."""
+    from . import footage
+    takes = {t["takeId"]: t for t in review["takes"]}
+    rank = lambda f: (f.get("priority") == "low", f["nature"] != "technical", f["severity"] != "issue", f.get("startSec") or 0)
+    out = []
+    for f in sorted(footage.all_findings(review), key=rank)[:limit]:
+        t = takes.get(f.get("takeId"))
+        where = f"{t['angle']} · {t['song']} · take {t.get('takeNumber') or ''}".strip() if t else "Whole production"
+        when = f" · {footage.fmt_time(f['startSec'])}–{footage.fmt_time(f['endSec'])}" if f.get("startSec") is not None else ""
+        e = {"id": f["id"], "kind": f"{f['category']} · {'Technical' if f['nature'] == 'technical' else 'Suggestion'}",
+             "title": f["text"], "context": where + when}
+        if f.get("learnedFrom"):
+            e["hint"] = f["learnedFrom"]
+        if f.get("yourAnswer"):
+            e["approved"] = f["yourAnswer"] == "useful"
+        a = prod.asset_or_none(next((x["assetId"] for x in prod.takes if x["takeId"] == f.get("takeId")), None))
+        src = prod_dir / a["relativePath"] if a and a.get("relativePath") else None
+        if src and src.exists() and f.get("startSec") is not None:
+            start = max(0.0, f["startSec"] - 1.0)
+            dur = min(8.0, f["endSec"] - f["startSec"] + 2.0)
+            name = f"fr-{f['id'].replace(':', '-')}.mp4"
+            try:
+                if not (media_dir / name).exists():
+                    media.clip(src, media_dir / name, start, dur)
+                e["video"] = name
+            except Exception:   # a clip we could not cut leaves the finding without a preview, never blocks it
+                pass
+        out.append(e)
+    return out
+
+
+def footage_feedback(params, progress=None, cancel=None):
+    """params: productionDir, verdicts {findingId: true (useful) | false (not an issue for me)}. Only the creator's
+    answers about real findings are stored; they only change how findings are listed, never the footage."""
+    from . import footage
+    prod_dir = Path(params["productionDir"])
+    review = read_json(prod_dir / "Metadata" / "FootageReview" / "Review.json")
+    found = {f["id"]: f for f in footage.all_findings(review)}
+    verdicts = {k: bool(v) for k, v in (params.get("verdicts") or {}).items() if k in found}
+    doc = footage.record_feedback(_stylecut_root(prod_dir), verdicts, found, review.get("productionId"))
+    return {"recorded": len(verdicts), "stance": footage.check_stance(doc)}
+
+
 def _add_reframing(p: dict, blue: dict, prod: Production, prod_dir: Path) -> None:
     """When the target aspect differs from the reference frame, attach a subject-aware reframe to each
     video placement whose source dimensions are known. The panel applies it to Motion and flags it for review."""
@@ -737,4 +797,6 @@ REGISTRY = {
     "ai_status": ai_status,
     "interpret_master": interpret_master,
     "record_generation": record_generation,
+    "review_footage": review_footage,
+    "footage_feedback": footage_feedback,
 }

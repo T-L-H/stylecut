@@ -81,7 +81,7 @@ struct ReviewRow: View {
         }
     }
     var icon: String {
-        switch item.kind { case .confirm: "checkmark.seal"; case .tapSubject: "hand.tap"; case .choose: "list.bullet"; case .watchEdit: "play.rectangle"; case .reviewDecisions: "sparkles.rectangle.stack"; case .compare: "rectangle.split.2x1" }
+        switch item.kind { case .confirm: "checkmark.seal"; case .tapSubject: "hand.tap"; case .choose: "list.bullet"; case .watchEdit: "play.rectangle"; case .reviewDecisions: "sparkles.rectangle.stack"; case .compare: "rectangle.split.2x1"; case .footageReview: "eye" }
     }
 }
 
@@ -99,7 +99,7 @@ struct ReviewItemView: View {
     var item: ReviewItem? { client.reviewItems.first { $0.itemId == itemId } }
 
     var body: some View {
-        if let it = item, it.kind == .reviewDecisions {
+        if let it = item, it.kind == .reviewDecisions || it.kind == .footageReview {
             DecisionsReviewView(client: client, item: it)
         } else {
             questionBody
@@ -175,7 +175,7 @@ struct ReviewItemView: View {
             case .watchEdit:
                 answerButton("Approve export", "approve", prominent: true)
                 answerButton("Needs changes", "changes", enabled: !note.trimmingCharacters(in: .whitespaces).isEmpty)
-            case .reviewDecisions:
+            case .reviewDecisions, .footageReview:
                 EmptyView()
             case .compare:
                 ForEach(Array((it.entries ?? []).enumerated()), id: \.offset) { i, e in

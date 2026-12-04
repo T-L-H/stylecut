@@ -12,6 +12,7 @@ public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
         case watchEdit = "watch_edit"     // watch a finished edit — approve export / ask for changes (+ note)
         case reviewDecisions = "review_decisions"   // "what I learned": my style / not my style per decision, with clips
         case compare            // watch two or more previews (`entries`), pick one: option:<entry id>
+        case footageReview = "footage_review"   // footage check: per finding "useful" / "not an issue for me", with clips
     }
     public var id: String { itemId }
     public var itemId: String
@@ -52,7 +53,7 @@ public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
         case .tapSubject: return ["point", "skip"]
         case .choose: return (options ?? []).map { "option:" + $0 } + ["skip"]
         case .watchEdit: return ["approve", "changes"]
-        case .reviewDecisions: return ["save", "skip"]
+        case .reviewDecisions, .footageReview: return ["save", "skip"]
         case .compare: return (entries ?? []).map { "option:" + $0.id } + ["skip"]
         }
     }
@@ -85,6 +86,7 @@ public struct ReviewAnswer: Codable, Equatable, Sendable {
     public var answeredAt: String
     public var deviceId: String?
     /// review_decisions: decisionId → true (my style) / false (not my style). Decisions left out keep their answer.
+    /// footage_review: findingId → true (useful) / false (not an issue for me).
     public var verdicts: [String: Bool]?
     public init(itemId: String, choice: String, point: UIPoint? = nil, note: String? = nil, answeredAt: String,
                 deviceId: String? = nil, verdicts: [String: Bool]? = nil) {
@@ -103,8 +105,9 @@ public struct ReviewAnswer: Codable, Equatable, Sendable {
         if let n = note, n.count > 1000 { return "note too long" }
         if choice == "save" {
             let ids = Set((item.entries ?? []).map(\.id))
-            guard let v = verdicts, !v.isEmpty else { return "mark at least one decision" }
-            guard v.keys.allSatisfy(ids.contains) else { return "answer for a decision that is not in this question" }
+            let what = item.kind == .footageReview ? "finding" : "decision"
+            guard let v = verdicts, !v.isEmpty else { return "mark at least one \(what)" }
+            guard v.keys.allSatisfy(ids.contains) else { return "answer for a \(what) that is not in this question" }
         }
         return nil
     }

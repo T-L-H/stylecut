@@ -36,9 +36,11 @@ function steps(S) {
         secondary: [...(prod ? [{ action: "choose-cancel", label: `Keep ${prod.production.name || "this one"}` }] : []),
                     { action: "open", label: "Choose a folder…" }] }
     : { id: "footage", title: "Bring in your footage", state: imported ? "done" : "current",
-        detail: `${prod.production.name ? `${prod.production.name} · ` : ""}${prod.songs.length} songs · ${prod.angles.length} camera setups · ${prod.takes.length} takes`,
+        detail: `${prod.production.name ? `${prod.production.name} · ` : ""}${prod.songs.length} songs · ${prod.angles.length} camera setups · ${prod.takes.length} takes`
+          + (S.footageLine ? ` · Footage check: ${S.footageLine}` : ""),
         primary: imported ? null : { action: "import", label: "Import into Premiere" },
         secondary: [...(imported ? [{ action: "import", label: "Import new takes" }] : []),
+                    ...(prod.takes.length ? [{ action: "check-footage", label: S.footageLine ? "Check footage again" : "Check footage" }] : []),
                     { action: "choose-production", label: "Switch production" }] });
 
   // 2 ─ teach

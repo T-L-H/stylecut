@@ -4,6 +4,25 @@ import StyleCutKit
 /// "What I learned" on the phone: every decision StyleCut read from the master edit. Tap one to watch that moment in
 /// the master (and in a generated song, when there is one) and say whether it's your style. Answers are sent together;
 /// anything left open comes back as a new question.
+/// The same screen shows the "Footage check" (`footage_review`): what the Mac measured in the takes, each finding
+/// with a clip, answered "Useful" / "Not an issue for me". It is advice only; nothing is rejected or changed.
+struct ReviewWords {
+    let title, intro, yes, no, yesNow, noNow, clipCaption, emptyButton, what: String
+    static func of(_ item: ReviewItem) -> ReviewWords {
+        item.kind == .footageReview
+            ? ReviewWords(title: "Footage check",
+                          intro: "What the Mac measured in your takes: focus, exposure, light, blur, shake, faces and framing. “Technical” means it can be measured; “Suggestion” is taste, yours to decide. Nothing is rejected or changed: you choose your takes. Your answers only change what it points out next time.",
+                          yes: "Useful", no: "Not an issue for me", yesNow: "You said: useful", noNow: "You said: not an issue",
+                          clipCaption: "This moment in the take (a second either side).",
+                          emptyButton: "Mark findings to send", what: "finding")
+            : ReviewWords(title: "What I learned",
+                          intro: "These are choices StyleCut read from your master edit. Tap one to watch it, then say whether it's your style. Only “My style” choices are reused as your style; “Not my style” is left out of the songs StyleCut makes.",
+                          yes: "My style", no: "Not my style", yesNow: "Currently: my style", noNow: "Currently: not my style",
+                          clipCaption: "This moment in your master edit (a couple of seconds either side).",
+                          emptyButton: "Mark decisions to send", what: "decision")
+    }
+}
+
 struct DecisionsReviewView: View {
     @ObservedObject var client: TransferClient
     let item: ReviewItem
@@ -26,7 +45,7 @@ struct DecisionsReviewView: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("These are choices StyleCut read from your master edit. Tap one to watch it, then say whether it's your style. Only “My style” choices are reused as your style; “Not my style” is left out of the songs StyleCut makes.")
+                    Text(ReviewWords.of(item).intro)
                         .font(.subheadline).foregroundStyle(.secondary)
                     Text("\(verdicts.count) answered here · \(entries.filter { $0.approved == nil && verdicts[$0.id] == nil }.count) left")
                         .font(.caption).monospacedDigit()
@@ -40,11 +59,11 @@ struct DecisionsReviewView: View {
                 }
             }
         }
-        .navigationTitle("What I learned").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(ReviewWords.of(item).title).navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 6) {
                 if let error { Text(error).font(.caption).foregroundStyle(Theme.rec) }
-                Button(verdicts.isEmpty ? "Mark decisions to send" : "Send \(verdicts.count) answer\(verdicts.count == 1 ? "" : "s") to the Mac") { send() }
+                Button(verdicts.isEmpty ? ReviewWords.of(item).emptyButton : "Send \(verdicts.count) answer\(verdicts.count == 1 ? "" : "s") to the Mac") { send() }
                     .buttonStyle(PrimaryButtonStyle()).disabled(verdicts.isEmpty || sending).opacity(verdicts.isEmpty ? 0.5 : 1)
             }.padding(.horizontal).padding(.vertical, 8).background(.bar)
         }
@@ -129,16 +148,16 @@ struct DecisionDetail: View {
                     }
                 }
                 Text(showing == 1 ? "How StyleCut carried this into \(entry.targetLabel ?? "the new song")."
-                                  : "This moment in your master edit (a couple of seconds either side).")
+                                  : ReviewWords.of(item).clipCaption)
                     .font(.caption).foregroundStyle(.secondary)
                 VStack(spacing: 10) {
-                    Button { answer(true) } label: { Label("My style", systemImage: "checkmark") }
+                    Button { answer(true) } label: { Label(ReviewWords.of(item).yes, systemImage: "checkmark") }
                         .buttonStyle(PrimaryButtonStyle())
                     Button { answer(false) } label: {
-                        Label("Not my style", systemImage: "xmark").frame(maxWidth: .infinity).padding(.vertical, 8)
+                        Label(ReviewWords.of(item).no, systemImage: "xmark").frame(maxWidth: .infinity).padding(.vertical, 8)
                     }.buttonStyle(.bordered).tint(Theme.rec)
                     if let v = verdict {
-                        Text(v ? "Currently: my style" : "Currently: not my style").font(.caption).foregroundStyle(.secondary)
+                        Text(v ? ReviewWords.of(item).yesNow : ReviewWords.of(item).noNow).font(.caption).foregroundStyle(.secondary)
                     }
                 }.padding(.top, 4)
             }.padding()

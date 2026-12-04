@@ -55,6 +55,16 @@ manual editing, recording, transfer). Local-first; cloud models optional and rep
 | Creative Decision Record (observed actions, timeline change, musical/lyric/footage context, inferred objective, confidence, examples, approved?) | **partial 2026-12-03** — `Metadata/DecisionRecord.json` from the blueprint: cut/shot/look/text/mask/transition with section, beat, on-beat, evidence; `inferredObjective` empty (no AI yet); `approve_decision` job keeps approvals across re-analysis; panel "What I learned" (✓ / ✕ / approve all) **done 2026-12-03** |
 | Corrections take priority, scoped by context; only user-made or approved decisions become preferences | **partial** |
 
+## 4. Footage review (brief 4, 2026-12-04)
+
+| Requirement | Status |
+|---|---|
+| Measure focus, exposure, lighting, framing, motion blur, stability, subject visibility, shot variety | **done 2026-12-04** — `backend/stylecut/footage.py` (OpenCV, 4 samples/s): soft focus, under/over-exposed, clipped highlights, crushed shadows, backlit, flicker, shaky, motion blur, face hard to make out / cut off, head cut off, headroom, same shot size on every angle of a song |
+| Specific timestamps and observable evidence | **done** — every finding has start/end seconds, the measured numbers (`evidence`) and a 1 s-either-side clip on the phone |
+| Technical issues separated from creative suggestions | **done** — `nature: technical | suggestion`; headroom and shot variety are suggestions ("taste") |
+| Never rejects footage, decides or edits | **done** — the job only writes `Metadata/FootageReview/`; `Production.json` and Premiere are untouched (tested) |
+| Learns only from explicit feedback | **done** — phone "Useful" / "Not an issue for me" → `Profile/FootageReview.json`; a check answered "not an issue" 3+ times (more than "useful") is listed last with the reason; nothing is ever hidden |
+
 ## Suggested order (agreed priorities from brief 1 §14)
 
 1. Learning Sessions reliable (grouping, correlation, replay verification) — mostly done; finish grouping.

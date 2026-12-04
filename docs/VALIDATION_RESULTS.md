@@ -1114,3 +1114,12 @@ Asked for at the end of the iPhone walkthrough (step 15). Tapping **+** now asks
 - Once a production is open, step 1 has "Switch production", which brings the list back with a "Keep <name>" button.
 - Checked in the browser preview: the list showed 2 productions with the empty one hidden; picking one moved on to Import; Switch and Keep both worked. Premiere picked up the new version on its own through Load & Watch.
 - Tests: panel 18 (new: productions list, picker steps), backend 77, Kit 22.
+
+## Footage check (2026-12-04)
+
+- New backend job `review_footage` measures each take 4 times a second: sharpness of the face (or the whole picture), brightness, clipped and crushed areas, face position, frame-to-frame shift. It turns these into findings with a time range, the numbers, and "technical" or "suggestion".
+- Run on the real iPhone_Test_4 production (5 takes, about 15 s): 10 technical findings and 5 suggestions. I checked frames by eye: the motion-blur moments are real. Fixed false findings found on the way: a plain wall called "soft", a chair read as a face, a wide shot whose face was too small at 360 px, and dark frames counted as soft.
+- Premiere step 1 has "Check footage". It sends a "Footage check" item to the phone. Checked in the simulator: the list grouped by check, the intro, a finding with its clip, and "Useful" / "Not an issue for me". The item was left unanswered for you.
+- Answers only change the order next time. A check you called "not an issue" 3+ times is listed last with the reason, never hidden. Production.json is never changed (tested).
+- Tests: backend 86, panel 22, Kit 23.
+

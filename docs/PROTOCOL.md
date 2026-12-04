@@ -159,6 +159,14 @@ plan is saved) and renders a rough cut of the same part of the song for each str
 (`backend/stylecut/draft.py`: top visible clip per moment over the song audio; effects, text, masks and transitions are
 not drawn, and the item says so). Premiere is not used. The answer only sets which mode "Make N songs" uses.
 
+**Footage check** (`footage_review`, panel `src/footageReview.js`): the backend job `review_footage` measures every
+take of the production (calibration takes skipped; per-take cache in `Metadata/FootageReview/<takeId>.json`, summary in
+`Metadata/FootageReview/Review.json`) and, with `mediaDir`, cuts `fr-<findingId>.mp4` (1 s either side, ≤ 8 s). The
+item's `entries` are the findings (`kind` = "Category · Technical/Suggestion", `hint` = why it is listed last,
+`approved` = the earlier answer). The phone answers `save` with `verdicts: {findingId: bool}` (true = useful, false =
+not an issue for me) or `skip`; the panel runs `footage_feedback`, which only records the answers. Nothing about a
+take, the production or Premiere changes.
+
 ## 5. Take audio tracks
 
 StyleCut Remote takes (`.mov`) carry two audio tracks: **0 = "iPhone mic"** (the built-in microphone; the AirPods

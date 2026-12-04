@@ -334,6 +334,25 @@ final class UIAssistTests: XCTestCase {
         XCTAssertTrue(try store.record(ReviewAnswer(itemId: "r1", choice: "save", answeredAt: now, verdicts: ["c": true, "w": false])).ok)
     }
 
+    func testFootageReviewItem() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("fr-\(UUID().uuidString)")
+        let store = ReviewStore(root: root)
+        try store.prepare()
+        // as the panel writes it (backend job review_footage → entries)
+        try Data(#"{"itemId":"f1","kind":"footage_review","title":"Footage check","createdAt":"2026-12-04T05:00:00Z","entries":[{"id":"t1:soft_focus:3.2","kind":"Focus · Technical","title":"Soft focus 0:03.2–0:06.0","context":"Wide · Song 1 · take 1 · 0:03.2–0:06.0","video":"fr-t1-soft_focus-3.2.mp4"},{"id":"s1:same_shot_size","kind":"Shot variety · Suggestion","title":"Every angle is a medium shot","hint":"You marked framing findings like this “not an issue” 3 times."}]}"#.utf8)
+            .write(to: store.items.appendingPathComponent("f1.json"))
+        let it = try XCTUnwrap(store.item("f1"))
+        XCTAssertEqual(it.kind, .footageReview)
+        XCTAssertEqual(it.choices, ["save", "skip"])
+        XCTAssertEqual(it.mediaNames, ["fr-t1-soft_focus-3.2.mp4"])
+        let now = "2026-12-04T06:00:00Z"
+        XCTAssertEqual(try store.record(ReviewAnswer(itemId: "f1", choice: "save", answeredAt: now)).reason, "mark at least one finding")
+        XCTAssertEqual(try store.record(ReviewAnswer(itemId: "f1", choice: "save", answeredAt: now, verdicts: ["zz": true])).reason,
+                       "answer for a finding that is not in this question")
+        XCTAssertTrue(try store.record(ReviewAnswer(itemId: "f1", choice: "save", answeredAt: now,
+                                                    verdicts: ["t1:soft_focus:3.2": true, "s1:same_shot_size": false])).ok)
+    }
+
     func testCompareItem() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("cmp-\(UUID().uuidString)")
         let store = ReviewStore(root: root)

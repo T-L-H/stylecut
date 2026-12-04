@@ -133,6 +133,9 @@ async function loadProduction(dir) {
     const lp = meta("Lyrics", `${s.songId}.json`);
     if (await storage.exists(lp)) S.lyrics[s.songId] = await storage.readJson(lp);
   }
+  S.footageLine = null;
+  const fp = meta("FootageReview", "Review.json");
+  if (await storage.exists(fp)) S.footageLine = require("./src/footageReview").summaryLine(await storage.readJson(fp));
   const dp = meta("DecisionRecord.json");
   S.decisionRecord = (await storage.exists(dp)) ? await storage.readJson(dp) : null;
   S.decisionCounts = S.decisionRecord ? S.decisionRecord.counts : null;
@@ -568,6 +571,15 @@ const actions = {
     if (dir === S.dir) return render();
     return task("Open", () => loadProduction(dir));
   },
+  "check-footage": () => task("Checking footage", async (prog) => {
+    const { askFootageReview } = require("./src/footageReview");
+    prog(0.05, "Measuring every take (focus, light, blur, shake, framing)");
+    const r = await askFootageReview(S.settings.root || deriveRoot(S.dir), {
+      productionDir: S.dir, productionName: S.prod.production.name, runJob: async (name, params) => (await backend()).run(name, params),
+    });
+    S.footageLine = r.line;
+    toast(r.asked ? `${r.line}. Sent to your phone: Questions → Footage check.` : r.line);
+  }),
   "choose-production": async () => { S.choosing = true; S.view = "guide"; S.advanced = false; await refreshProductions(); render(); },
   "choose-cancel": () => { S.choosing = false; render(); },
   reload: () => task("Reload", () => loadProduction(S.dir)),

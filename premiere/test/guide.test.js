@@ -66,3 +66,12 @@ test("after learning, the teach step links to the decisions still to review", ()
   S.decisionRecord.decisions.forEach((d) => { d.approved = false; });
   assert.strictEqual(steps(S)[1].secondary[0].label, "What I learned");
 });
+
+test("step 1 offers a footage check once there are takes, and shows its last result", () => {
+  const S = { prod: { ...prod, takes: [{ takeId: "t" }] }, settings: { imported: { p: "x" } }, plans: [] };
+  assert.ok(steps(S)[0].secondary.some((b) => b.action === "check-footage" && b.label === "Check footage"));
+  S.footageLine = "2 takes checked · no technical findings";
+  assert.match(steps(S)[0].detail, /Footage check: 2 takes checked/);
+  assert.strictEqual(steps(S)[0].secondary.find((b) => b.action === "check-footage").label, "Check footage again");
+  assert.ok(!steps({ ...S, prod }).find((x) => x.id === "footage").secondary.some((b) => b.action === "check-footage"));
+});
