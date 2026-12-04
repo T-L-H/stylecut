@@ -56,6 +56,22 @@ actor Receiver {
         return true
     }
 
+    /// A clap-along take just arrived: ask the backend (through its file queue) to measure the headphone delay from it.
+    /// The result is stored per output route in Metadata/Calibration.json and applied to every later take's sync.
+    private func queueCalibration(productionDir: URL, takeId: String) {
+        let inbox = store.root.appendingPathComponent(".backend/queue/inbox", isDirectory: true)
+        let job: [String: Any] = ["jobId": "calibrate-\(takeId)", "type": "calibrate_from_take",
+                                  "params": ["productionDir": productionDir.path, "takeId": takeId]]
+        do {
+            try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+            let data = try JSONSerialization.data(withJSONObject: job)
+            let tmp = inbox.appendingPathComponent(".calibrate-\(takeId).tmp")
+            try data.write(to: tmp)
+            try? FileManager.default.removeItem(at: inbox.appendingPathComponent("calibrate-\(takeId).json"))
+            try FileManager.default.moveItem(at: tmp, to: inbox.appendingPathComponent("calibrate-\(takeId).json"))
+        } catch {}
+    }
+
     func handleComplete(_ transferId: String) async -> Verified {
         guard let entry = ledgers[transferId] else {
             return Verified(transferId: transferId, ok: false, sha256: nil, relativePath: nil, error: "unknown transfer")
@@ -88,6 +104,9 @@ actor Receiver {
             try await store.markVerified(productionId: entry.productionId, assetId: asset.assetId, relativePath: rel,
                                          sha256: sha, byteSize: entry.ledger.byteSize, media: media)
             ledgers[transferId] = nil
+            if let take = manifest.takes.first(where: { $0.assetId == asset.assetId }), take.isCalibration {
+                queueCalibration(productionDir: entry.dir, takeId: take.takeId)
+            }
             return Verified(transferId: transferId, ok: true, sha256: sha, relativePath: rel, error: nil)
         } catch {
             return Verified(transferId: transferId, ok: false, sha256: nil, relativePath: nil, error: error.localizedDescription)

@@ -120,6 +120,8 @@ public struct Take: Codable, Hashable, Identifiable, Sendable {
     public var status: String   // recording | recorded | needs_review | preferred | rejected
     public var notes: String?
     public var sync: SyncMetadata?
+    /// A clap-along recording for measuring headphone delay, not a performance of the song.
+    public var isCalibration: Bool { (notes ?? "").lowercased().contains("calibration") }
 }
 
 public struct VideoInfo: Codable, Hashable, Sendable {

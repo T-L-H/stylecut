@@ -147,6 +147,7 @@ struct ProductionView: View {
         }
         .navigationTitle(model.current?.manifest.production.name ?? "")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: model.recordJump) { _, j in if j != nil { tab = "record" } }
     }
 }
 
@@ -298,34 +299,68 @@ struct AngleRow: View {
 
 // MARK: Recording matrix
 
+/// Progress: a checklist per camera setup (the order you shoot in). Every song needs a take from every setup.
 struct MatrixView: View {
     @EnvironmentObject var model: RemoteModel
     var body: some View {
-        ScrollView([.horizontal, .vertical]) {
+        ScrollView {
             if let p = model.current {
-                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
-                    GridRow {
-                        Text("")
-                        ForEach(p.manifest.angles) { Text($0.name).font(.caption.bold()) }
+                let total = p.manifest.songs.count * p.manifest.angles.count
+                let done = p.progress(angle: nil).cellsRecorded
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(done == total && total > 0 ? "Everything is recorded" : "\(done) of \(total) recorded").font(.title2.weight(.bold))
+                        Text("Each song needs a take from each camera setup. Tap Record next to anything missing.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                        ProgressView(value: Double(done), total: Double(max(1, total))).tint(Theme.accent)
                     }
-                    ForEach(p.manifest.songs) { s in
-                        GridRow {
-                            Text(s.name).font(.caption)
-                            ForEach(p.manifest.angles) { a in
-                                let st = p.cellStatus(song: s.songId, angle: a.angleId)
-                                let n = p.manifest.takes.filter { $0.songId == s.songId && $0.angleId == a.angleId && $0.status != "rejected" }.count
-                                Text(n == 0 ? "—" : "\(n)\(st == .preferredSelected || st == .ready ? " ★" : "")")
-                                    .frame(minWidth: 44).padding(4)
-                                    .background(color(st).opacity(0.25), in: RoundedRectangle(cornerRadius: 4))
+                    ForEach(Array(p.manifest.angles.enumerated()), id: \.element.angleId) { i, a in
+                        let setupDone = p.manifest.songs.filter { p.cellStatus(song: $0.songId, angle: a.angleId) != .notStarted }.count
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("Setup \(i + 1) · \(a.name)").font(.headline)
+                                Spacer()
+                                Text("\(setupDone) of \(p.manifest.songs.count)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                             }
-                        }
+                            ForEach(p.manifest.songs) { s in
+                                ProgressRow(store: p, song: s, angle: a)
+                            }
+                        }.card()
                     }
                 }.padding()
             }
         }
     }
-    func color(_ s: ProductionStore.CellStatus) -> Color {
-        switch s { case .notStarted: return .gray; case .ready: return .green; case .needsReview: return .orange; default: return .blue }
+}
+
+/// One song from one setup: done or not, in words, with Record for the missing ones.
+struct ProgressRow: View {
+    @EnvironmentObject var model: RemoteModel
+    let store: ProductionStore
+    let song: Song
+    let angle: CameraAngle
+    var body: some View {
+        let takes = store.manifest.takes.filter { $0.songId == song.songId && $0.angleId == angle.angleId && !$0.isCalibration && $0.status != "rejected" }
+        let onMac = takes.allSatisfy { t in ["verified", "imported_manually"].contains(store.manifest.assets.first { $0.assetId == t.assetId }?.transferState ?? "") }
+        let picked = takes.contains { $0.status == "preferred" }
+        HStack(spacing: 10) {
+            Image(systemName: takes.isEmpty ? "circle" : "checkmark.circle.fill")
+                .foregroundStyle(takes.isEmpty ? Color.secondary : Theme.ok).font(.title3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(song.name).font(.body)
+                if !takes.isEmpty {
+                    Text([takes.count == 1 ? "1 take" : "\(takes.count) takes",
+                          picked ? "your pick chosen" : nil,
+                          onMac ? "on the Mac" : "waiting to send to the Mac"].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            if takes.isEmpty {
+                Button("Record") { model.recordJump = .init(song: song.songId, angle: angle.angleId) }
+                    .buttonStyle(.bordered).controlSize(.small)
+            }
+        }
     }
 }
 
@@ -487,6 +522,10 @@ struct RecordView: View {
             prepareCamera()
         }
         .onDisappear { cancelCountdown() }
+        .onChange(of: model.recordJump) { _, j in
+            guard let j else { return }
+            angleId = j.angle; songId = j.song; pendingMove = nil; model.recordJump = nil
+        }
         .onChange(of: rec.songPositionSec) { _, pos in
             // stop by itself at the end of the part picked (or the end of the song)
             guard isRecording else { return }
@@ -926,27 +965,60 @@ struct MoveCameraCard: View {
 
 // MARK: Takes — review, preferred, reject, shared
 
+/// Every take you kept, by song: whether it reached the Mac and which one is your pick. Tap one to watch it and choose.
 struct TakesView: View {
     @EnvironmentObject var model: RemoteModel
-    @State private var sharing: Take?
+    @State private var open: Take?
+    var takes: [Take] { model.current?.manifest.takes ?? [] }
     var body: some View {
         List {
+            Section {
+                Text("Every take you kept, by song. Tap one to watch it, make it your pick for that setup, or set it aside.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            if takes.filter({ !$0.isCalibration }).isEmpty {
+                Text("No takes yet. Record one on the Record tab.").foregroundStyle(.secondary)
+            }
             ForEach(model.current?.manifest.songs ?? []) { s in
-                Section(s.name) {
-                    ForEach((model.current?.manifest.takes ?? []).filter { $0.songId == s.songId }.sorted { ($0.angleId, $0.takeNumber) < ($1.angleId, $1.takeNumber) }) { t in
-                        TakeRow(take: t)
-                            .swipeActions(edge: .leading) {
-                                Button("Preferred") { model.update { try $0.setPreferred(t.takeId) } }.tint(.green)
-                                Button("Shared…") { sharing = t }.tint(.purple)
-                            }
-                            .swipeActions { Button(t.status == "rejected" ? "Restore" : "Reject") {
-                                model.update { try $0.setStatus(t.takeId, t.status == "rejected" ? "recorded" : "rejected") }
-                            }.tint(.orange) }
+                let mine = takes.filter { $0.songId == s.songId && !$0.isCalibration }
+                    .sorted { (angleIndex($0), $0.takeNumber) < (angleIndex($1), $1.takeNumber) }
+                if !mine.isEmpty {
+                    Section(s.name) {
+                        ForEach(mine) { t in Button { open = t } label: { TakeRow(take: t) }.tint(.primary) }
                     }
                 }
             }
+            let checks = takes.filter(\.isCalibration)
+            if !checks.isEmpty {
+                Section {
+                    ForEach(checks) { t in TakeRow(take: t) }
+                } header: { Text("Headphone delay checks") } footer: {
+                    Text("Clap-along recordings the Mac uses to measure your headphone delay. They are never used as footage.")
+                }
+            }
         }
-        .sheet(item: $sharing) { t in SharedSheet(take: t) }
+        .sheet(item: $open) { t in TakeDetail(takeId: t.takeId).presentationDetents([.large]) }
+    }
+    func angleIndex(_ t: Take) -> Int { model.current?.manifest.angles.firstIndex { $0.angleId == t.angleId } ?? 0 }
+}
+
+/// Plain-words state of a take.
+enum TakeWords {
+    static func status(_ t: Take) -> (String, String, Color) {
+        if t.isCalibration { return ("Clap check", "metronome", .secondary) }
+        switch t.status {
+        case "preferred": return ("Your pick", "star.fill", .yellow)
+        case "rejected": return ("Set aside, won't be used", "xmark.circle", .secondary)
+        case "needs_review": return ("Check this one", "exclamationmark.circle", Theme.warn)
+        default: return ("Kept", "checkmark.circle", Theme.ok)
+        }
+    }
+    static func transfer(_ state: String?) -> String {
+        switch state ?? "" {
+        case "verified", "imported_manually": return "On the Mac"
+        case "failed": return "Couldn't send, will retry"
+        default: return "Waiting to send to the Mac"
+        }
     }
 }
 
@@ -956,14 +1028,62 @@ struct TakeRow: View {
     var body: some View {
         let angle = model.current?.manifest.angles.first { $0.angleId == take.angleId }?.name ?? "?"
         let asset = model.current?.manifest.assets.first { $0.assetId == take.assetId }
-        HStack {
-            VStack(alignment: .leading) {
-                Text("\(angle) · take \(take.takeNumber)").strikethrough(take.status == "rejected")
-                Text(asset?.kind == "shared" ? "shared (\(asset?.category ?? ""))" : take.status).font(.caption).foregroundStyle(.secondary)
+        let (word, icon, color) = TakeWords.status(take)
+        HStack(spacing: 12) {
+            Image(systemName: icon).foregroundStyle(color).frame(width: 22)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(take.isCalibration ? "Clap check" : "\(angle) · take \(take.takeNumber)")
+                    .strikethrough(take.status == "rejected" && !take.isCalibration)
+                Text(asset?.kind == "shared" ? "Shared footage (\(asset?.category ?? ""))" : (take.isCalibration ? "" : word + " · ") + TakeWords.transfer(asset?.transferState))
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Text(asset?.transferState ?? "").font(.caption2)
-            if take.status == "preferred" { Image(systemName: "star.fill").foregroundStyle(.yellow) }
+            if !take.isCalibration { Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary) }
+        }
+    }
+}
+
+/// Watch a take and decide what happens to it.
+struct TakeDetail: View {
+    @EnvironmentObject var model: RemoteModel
+    @Environment(\.dismiss) private var dismiss
+    let takeId: String
+    @State private var sharing = false
+    var body: some View {
+        NavigationStack {
+            if let p = model.current, let t = p.manifest.takes.first(where: { $0.takeId == takeId }) {
+                let asset = p.manifest.assets.first { $0.assetId == t.assetId }
+                let angle = p.manifest.angles.first { $0.angleId == t.angleId }?.name ?? ""
+                let song = p.manifest.songs.first { $0.songId == t.songId }?.name ?? ""
+                ScrollView {
+                    VStack(spacing: 14) {
+                        if let a = asset, let u = model.fileURL(for: a, in: p) { PreviewPlayer(url: u) }
+                        else { Text("This take's video is no longer on this iPhone.").foregroundStyle(.secondary).padding() }
+                        let (word, icon, color) = TakeWords.status(t)
+                        Label(word + " · " + TakeWords.transfer(asset?.transferState), systemImage: icon)
+                            .font(.subheadline).foregroundStyle(color)
+                        VStack(spacing: 10) {
+                            if t.status != "preferred" {
+                                Button { model.update { try $0.setPreferred(t.takeId) } } label: {
+                                    Label("Make this my pick for \(angle)", systemImage: "star").frame(maxWidth: .infinity)
+                                }.buttonStyle(.borderedProminent).tint(Theme.accent)
+                            }
+                            Button { model.update { try $0.setStatus(t.takeId, t.status == "rejected" ? "recorded" : "rejected") } } label: {
+                                Label(t.status == "rejected" ? "Use it again" : "Set aside (don't use)", systemImage: t.status == "rejected" ? "arrow.uturn.backward" : "xmark")
+                                    .frame(maxWidth: .infinity)
+                            }.buttonStyle(.bordered)
+                            Button { sharing = true } label: {
+                                Label("Also use in other songs…", systemImage: "square.on.square").frame(maxWidth: .infinity)
+                            }.buttonStyle(.bordered)
+                        }.controlSize(.large)
+                        Text("Your pick is the take the Mac puts in the edit for this song and setup. Set-aside takes stay on the Mac but are not used.")
+                            .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }.padding()
+                }
+                .navigationTitle("\(song) · take \(t.takeNumber)").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+                .sheet(isPresented: $sharing) { SharedSheet(take: t) }
+            }
         }
     }
 }

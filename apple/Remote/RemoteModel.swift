@@ -16,6 +16,9 @@ final class RemoteModel: ObservableObject {
     @Published var client: TransferClient?
     /// Set by a tapped notification: the question to open.
     @Published var openReviewItemId: String?
+    /// Set by Progress → Record: the Record tab switches to this song and setup.
+    struct RecordJump: Equatable { let song: String; let angle: String }
+    @Published var recordJump: RecordJump?
     let audio = AudioSessionManager()
     let deviceId: String
 

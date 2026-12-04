@@ -98,3 +98,13 @@ def test_schema_rejects_bad_ids():
     p, *_ = make(1, 1)
     p.songs[0]["songId"] = "song-1"
     assert schema.errors("ProductionManifest", p.doc)
+
+
+def test_calibration_take_is_not_a_song_take():
+    p, songs, angles = make(1, 1)
+    s, a = songs[0]["songId"], angles[0]["angleId"]
+    t = p.add_take(s, a, asset_filename="clap.mov")
+    t["notes"] = "calibration: clap along to 1 s clicks"
+    t["status"] = "needs_review"
+    assert p.takes_for(s, a) == []
+    assert p.cell_status(s, a)["status"] == NOT_STARTED

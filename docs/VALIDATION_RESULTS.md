@@ -6,6 +6,24 @@
 > **Resolved (09:18):** the Keychain prompt was answered by hand; the rebuilt Bridge started the backend with the
 > tempo fix. Section D followed.
 
+## Progress and Takes in plain words; calibration takes kept apart and measured (2026-12-03)
+
+Walkthrough step 8: “I have no idea what I’m looking at or what it means.” Progress was a grid of “—”, numbers and
+coloured cells; Takes was a list of raw states (“recorded”, “verified”) with hidden swipe actions.
+- Progress is now “4 of 6 recorded”, one line on what that means, then a checklist per camera setup (the order
+  you shoot in): ✓ Song 1, “1 take · your pick chosen · on the Mac”, or ○ Song 2 with a Record button that jumps
+  to the Record tab on that song and setup.
+- Takes starts with one line on what it is for; each take says “Kept / Your pick / Set aside / Check this one” and
+  “On the Mac / Waiting to send”. Tapping a take opens it: watch it, “Make this my pick for <setup>”, “Set aside
+  (don't use)”, “Also use in other songs…”, with one sentence on what a pick is.
+- Found while doing this: a calibration take was filed as a take of the current song (status needs_review), so the
+  song counted as recorded and showed as “needs review”. Calibration takes (notes contain “calibration”) are now
+  left out of song progress on the phone (Kit cellStatus) and the Mac (Production.takes_for), and listed apart
+  under “Headphone delay checks”. Test: test_calibration_take_is_not_a_song_take.
+- Also found: nothing ever ran the measurement. The Bridge now queues calibrate_from_take (backend file queue)
+  when a calibration take is verified; the result goes to Metadata/Calibration.json per output route.
+Checked Progress, the Record jump, Takes and a take's screen in the simulator.
+
 ## Calibration take explained on the phone (2026-12-03)
 
 Walkthrough step 7 came back “Not right: This was so confusing, it just had clicks”. The menu item started clicks

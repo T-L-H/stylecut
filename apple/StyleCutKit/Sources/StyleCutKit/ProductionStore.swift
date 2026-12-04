@@ -184,7 +184,7 @@ public struct ProductionStore: Sendable {
     }
 
     public func cellStatus(song: String, angle: String) -> CellStatus {
-        let takes = manifest.takes.filter { $0.songId == song && $0.angleId == angle }
+        let takes = manifest.takes.filter { $0.songId == song && $0.angleId == angle && !$0.isCalibration }
         let live = takes.filter { $0.status != "rejected" }
         if takes.contains(where: { $0.status == "recording" }) { return .recording }
         if live.isEmpty { return .notStarted }

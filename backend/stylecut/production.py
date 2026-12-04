@@ -28,6 +28,11 @@ IMPORTED = "imported"
 READY = "ready_for_editing"
 
 
+
+def is_calibration(take: dict) -> bool:
+    """The phone marks clap-along takes (for measuring headphone delay) in their notes."""
+    return "calibration" in (take.get("notes") or "").lower()
+
 class ProductionError(ValueError):
     pass
 
@@ -355,8 +360,9 @@ class Production:
         self._touch()
 
     def takes_for(self, song_id: str, angle_id: str) -> list[dict]:
-        return sorted((t for t in self.takes if t["songId"] == song_id and t["angleId"] == angle_id),
-                      key=lambda t: t["takeNumber"])
+        """Performance takes of a song from a setup (clap-along calibration takes are left out: never footage)."""
+        return sorted((t for t in self.takes if t["songId"] == song_id and t["angleId"] == angle_id
+                       and not is_calibration(t)), key=lambda t: t["takeNumber"])
 
     def preferred_take(self, song_id: str, angle_id: str) -> dict | None:
         """Preferred take, else the latest non-rejected take."""
