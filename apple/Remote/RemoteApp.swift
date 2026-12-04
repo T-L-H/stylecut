@@ -351,6 +351,11 @@ struct RecordView: View {
     @State private var addingSetup = false
     @State private var editing = false
     @State private var clipping: Song?
+    /// The calibration explanation, shown before any clicks play.
+    @State private var calibrationIntro = false
+    /// Shown for a few seconds after a calibration take is kept.
+    @State private var calibrationSent = false
+    static let calibrationSec = 20.0
 
     struct PendingTake: Identifiable {
         let id = UUID()
@@ -403,6 +408,10 @@ struct RecordView: View {
                             .accessibilityLabel("Song starts in \(n)")
                         Spacer()
                     }
+                    if isRecording && rec.isCalibration {
+                        ClapGuide(position: rec.songPositionSec, total: Self.calibrationSec)
+                        Spacer()
+                    }
                     if isRecording {
                         Text(String(format: "● REC  %.1fs", rec.songPositionSec)).font(.callout.weight(.semibold)).monospacedDigit()
                             .foregroundStyle(.white).padding(.horizontal, 12).padding(.vertical, 6).background(Theme.rec, in: Capsule())
@@ -424,6 +433,9 @@ struct RecordView: View {
                 MoveCameraCard(angle: to, image: model.referenceImage(for: to)) {
                     angleId = m.angle; songId = m.song; pendingMove = nil
                 } stay: { pendingMove = nil }
+            } else if calibrationSent {
+                Label("Calibration sent: the Mac measures your headphone delay from it", systemImage: "checkmark.circle.fill")
+                    .font(.callout).foregroundStyle(Theme.ok).padding(.horizontal)
             } else if allDone {
                 Label("Every song is recorded from every setup", systemImage: "checkmark.seal.fill").font(.callout).foregroundStyle(Theme.ok)
             }
@@ -455,8 +467,8 @@ struct RecordView: View {
                     Button { if let n = model.current?.nextMissing(angle: angleId) ?? model.current?.nextMissing() { angleId = n.angle; songId = n.song } }
                         label: { Label("Next missing song", systemImage: "forward") }
                     Button { editing = true } label: { Label("Edit songs & setups", systemImage: "music.note.list") }
-                    Button { startAfterCountdown(calibration: true) }
-                        label: { Label("Calibration take (clap along)", systemImage: "metronome") }
+                    Button { calibrationIntro = true }
+                        label: { Label("Measure headphone delay…", systemImage: "metronome") }
                 } label: {
                     Image(systemName: "ellipsis.circle").font(.title2).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .trailing)
                 }.disabled(busy).accessibilityLabel("More")
@@ -477,7 +489,9 @@ struct RecordView: View {
         .onDisappear { cancelCountdown() }
         .onChange(of: rec.songPositionSec) { _, pos in
             // stop by itself at the end of the part picked (or the end of the song)
-            guard isRecording, !rec.isCalibration, let s = song, let end = s.recordEndSec ?? s.durationSec else { return }
+            guard isRecording else { return }
+            if rec.isCalibration { if pos >= Self.calibrationSec + 0.5 { Task { await stop() } }; return }   // after the last click
+            guard let s = song, let end = s.recordEndSec ?? s.durationSec else { return }
             if pos >= end + 0.3 { Task { await stop() } }
         }
         .sheet(item: $clipping) { s in
@@ -485,6 +499,11 @@ struct RecordView: View {
                 model.update { try $0.setSongClip(s.songId, start: start, end: end) }
             }
             .presentationDetents([.height(430)])
+        }
+        .sheet(isPresented: $calibrationIntro) {
+            CalibrationIntro(seconds: Int(Self.calibrationSec)) { calibrationIntro = false; startAfterCountdown(calibration: true) }
+                cancel: { calibrationIntro = false }
+                .presentationDetents([.medium])
         }
         .onChange(of: resolution) { _, _ in prepareCamera() }
         .onChange(of: fps) { _, _ in prepareCamera() }
@@ -608,7 +627,11 @@ struct RecordView: View {
         }
         await model.addRecordedTake(song: t.song, angle: t.angle, file: t.file, sync: t.sync,
                                     note: t.calibration ? "calibration: clap along to 1 s clicks" : "")
-        if t.calibration { return }
+        if t.calibration {
+            withAnimation { calibrationSent = true }
+            Task { try? await Task.sleep(for: .seconds(6)); withAnimation { calibrationSent = false } }
+            return
+        }
         // Angle-first: next song from the same setup; when the setup is finished, ask the user to move the camera.
         switch model.current?.nextStep(currentAngle: t.angle) {
         case .record(let song, let angle)?: songId = song; angleId = angle
@@ -810,6 +833,11 @@ struct TakeReviewView: View {
     var body: some View {
         VStack(spacing: 16) {
             Text(take.calibration ? "Calibration take" : "Watch your take").font(.headline).padding(.top)
+            if take.calibration {
+                Text("You should hear your claps (the clicks were only in your headphones). Keep sends it to the Mac; "
+                     + "Retake if you missed a lot of clicks.").font(.subheadline).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
             PreviewPlayer(url: take.file)
             Spacer()
             HStack(spacing: 12) {
@@ -821,6 +849,54 @@ struct TakeReviewView: View {
         }
         .padding()
         .background(Theme.surface.ignoresSafeArea())
+    }
+}
+
+/// What the calibration take is for and what to do, before any clicks play.
+struct CalibrationIntro: View {
+    let seconds: Int
+    let start: () -> Void
+    let cancel: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Measure your headphone delay").font(.title3.weight(.semibold))
+            Text("Bluetooth headphones play the song a little late. Measuring it once per pair lets the Mac line every "
+                 + "take up with the music exactly.").font(.subheadline).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 8) {
+                step(1, "Put in the headphones you'll perform with.")
+                step(2, "After the countdown you'll hear a click every second for \(seconds) seconds.")
+                step(3, "Clap right on each click, loud enough for the phone to hear. It stops by itself.")
+            }
+            Spacer(minLength: 0)
+            HStack {
+                Button("Cancel", action: cancel).buttonStyle(.bordered).controlSize(.large)
+                Button(action: start) { Text("Start").frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent).tint(Theme.accent).controlSize(.large)
+            }
+        }
+        .padding(20)
+    }
+    func step(_ n: Int, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("\(n)").font(.callout.weight(.bold)).foregroundStyle(Theme.accent).frame(width: 18)
+            Text(text).font(.callout)
+        }
+    }
+}
+
+/// During a calibration take: what to do, a circle that flashes on every click, and the seconds left.
+struct ClapGuide: View {
+    let position: Double
+    let total: Double
+    var body: some View {
+        let beat = position - position.rounded(.down) < 0.18   // a click plays at every whole second
+        VStack(spacing: 10) {
+            Text("Clap on each click").font(.title2.weight(.bold)).foregroundStyle(.white)
+            Circle().fill(beat ? Theme.accent : Color.white.opacity(0.25)).frame(width: 64, height: 64)
+                .scaleEffect(beat ? 1.15 : 1).animation(.easeOut(duration: 0.12), value: beat)
+            Text("\(max(0, Int((total - position).rounded(.up)))) s left").font(.callout.monospacedDigit()).foregroundStyle(.white)
+        }
+        .padding(18).background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 16))
     }
 }
 

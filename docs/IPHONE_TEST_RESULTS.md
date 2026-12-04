@@ -7,10 +7,10 @@ Guided walkthrough (`tools/iphone_walkthrough.py`), started 2026-12-03T13:40:33+
 | 1 · You can see this | Looks right · 19:28:05 UTC |  |  |
 | 2 · The tutorial | Looks right · 19:28:16 UTC |  |  |
 | 3 · Make the “iPhone Test” production | Looks right (try 3) · 03:08:35 UTC |  | ✓ 2 songs (2 with audio), 2 setups (0 with a reference photo) |
-| 4 · Record a take with AirPods | _waiting_ | | |
-| 5 · Send while locked | _waiting_ | | |
-| 6 · Move the camera | _waiting_ | | |
-| 7 · Calibration take | _waiting_ | | |
+| 4 · Record a take with AirPods | Looks right · 03:28:51 UTC |  | ✓ Songs/LANDR_movinoug_8_28_26_8_59_PM_Open_High/Angle_2/LANDR_movinoug_8_28_26_8_59_PM_Open_High_Angle_2_T1_7a93d89d.mov: 31.8 s, 1080x1920 hevc 191000/6367, 1 audio track(s), verified |
+| 5 · Send while locked | Looks right (try 2) · 03:32:17 UTC |  | ✓ Songs/LANDR_movinoug_8_28_26_8_59_PM_Open_High/Angle_1/LANDR_movinoug_8_28_26_8_59_PM_Open_High_Angle_1_T2_c5b60289.mov: 31.8 s, 1080x1920 hevc 572400/19081, 1 audio track(s), verified |
+| 6 · Move the camera | Looks right · 03:32:56 UTC |  |  |
+| 7 · Calibration take | Not right · 03:34:09 UTC | This was so confusing, it just had clicks | **stopped here: you answered “Not right”** ✗ no new take arrived (5 in total) |
 | 8 · Progress and Takes | _waiting_ | | |
 | 9 · Notifications, part 1 | _waiting_ | | |
 | 10 · Notifications, part 2 | _waiting_ | | |

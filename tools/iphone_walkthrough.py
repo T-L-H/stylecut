@@ -169,8 +169,9 @@ STEPS = [
          detail="Every song is now done on setup 1, so the Record tab should show the next setup's photo and notes. "
                 "Looks right = it appeared, and nothing changed until you tapped “Camera is ready”."),
     dict(id="calibration", kind="confirm", title="7 · Calibration take", check=check_newest_take,
-         detail="Record tab → “…” → calibration take. Follow the on-screen steps (clap). Looks right = the steps were "
-                "clear and it sent."),
+         detail="AirPods in. Record tab → “…” → “Measure headphone delay…”. Read the short screen, tap Start, then clap "
+                "on each click (the circle flashes with them); it stops by itself after 20 s. Tap Keep. Looks right = "
+                "you understood what to do and it said sent (the Mac checks the take arrived)."),
     dict(id="tabs", kind="confirm", title="8 · Progress and Takes",
          detail="Open Progress and Takes for this production. Looks right = they show the 3 takes and where each one is. "
                 "Note anything missing or confusing."),

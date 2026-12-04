@@ -6,6 +6,16 @@
 > **Resolved (09:18):** the Keychain prompt was answered by hand; the rebuilt Bridge started the backend with the
 > tempo fix. Section D followed.
 
+## Calibration take explained on the phone (2026-12-03)
+
+Walkthrough step 7 came back “Not right: This was so confusing, it just had clicks”. The menu item started clicks
+straight away with nothing on screen, and the take never stopped by itself, so nothing was kept or sent.
+Now “…” → “Measure headphone delay…” first shows what it is for and three steps (headphones in, a click every
+second for 20 s, clap on each click) with one Start button. While it records, a large “Clap on each click” panel
+shows a circle that flashes with each click and the seconds left; it stops by itself after the last click. The
+review screen says what to listen for, and after Keep a note says it was sent. The Mac side (calibration.py) is
+unchanged. Checked the intro screen in the simulator (no camera there); the clap panel needs the real iPhone.
+
 ## Part to record: picked like Instagram (2026-12-03)
 
 The old start/end sliders were replaced. “Part to record…” now shows the song's waveform under a fixed box:
