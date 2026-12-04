@@ -1,4 +1,5 @@
 import SwiftUI
+import Accelerate
 import UserNotifications
 import PhotosUI
 import AVKit
@@ -483,7 +484,7 @@ struct RecordView: View {
             SongClipSheet(song: s, url: model.songAudioURL(s.songId)) { start, end in
                 model.update { try $0.setSongClip(s.songId, start: start, end: end) }
             }
-            .presentationDetents([.medium])
+            .presentationDetents([.height(430)])
         }
         .onChange(of: resolution) { _, _ in prepareCamera() }
         .onChange(of: fps) { _, _ in prepareCamera() }
@@ -618,59 +619,159 @@ struct RecordView: View {
     }
 }
 
-/// The part of a song to record: start and end sliders, a listen button, "Whole song" to clear it.
+/// The part of a song to record, picked like a song sticker on Instagram: drag the song's waveform under the box, the
+/// part inside the box plays on a loop. Length buttons (15 s … whole song) and the box's right handle set how long.
 struct SongClipSheet: View {
     let song: Song
     let url: URL?
     let save: (_ start: Double?, _ end: Double?) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var start: Double = 0
-    @State private var end: Double = 0
+    @State private var length: Double = 30
+    @State private var levels: [Float] = []          // loudness, 3 bars per second
     @State private var player: AVAudioPlayer?
-    @State private var stopAt: Task<Void, Never>?
+    @State private var playing = false
+    @State private var position: Double = 0          // playhead, song seconds
+    @State private var dragFrom: Double?             // start when a waveform drag began
+    @State private var resizeFrom: Double?           // length when a handle drag began
+    @State private var ticker: Timer?
+    static let perSec = 3.0
+    static let presets: [(String, Double?)] = [("15s", 15), ("30s", 30), ("45s", 45), ("1 min", 60), ("Whole", nil)]
     var duration: Double { max(1, song.durationSec ?? 1) }
+    var end: Double { min(duration, start + length) }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    LabeledContent("Start", value: SongClip.time(start))
-                    Slider(value: $start, in: 0...duration, onEditingChanged: { if !$0 { if end - start < 1 { end = min(duration, start + 1) }; listen(restart: true) } })
-                    LabeledContent("End", value: SongClip.time(end))
-                    Slider(value: $end, in: 0...duration, onEditingChanged: { if !$0 { if end - start < 1 { start = max(0, end - 1) }; listen(fromEnd: true) } })
-                } footer: {
-                    Text("Only this part plays while you record (\(SongClip.time(end - start)) of \(SongClip.time(duration))). The Mac lines it up with the song by itself.")
+            VStack(spacing: 22) {
+                VStack(spacing: 4) {
+                    Text("\(SongClip.time(start)) – \(SongClip.time(end))").font(.title2.monospacedDigit().weight(.semibold))
+                    Text(length >= duration - 0.5 ? "Whole song" : "\(Int(length.rounded())) seconds of \(SongClip.time(duration))")
+                        .font(.subheadline).foregroundStyle(.secondary)
                 }
-                Section {
-                    Button { listen() } label: { Label(player?.isPlaying == true ? "Stop" : "Listen to this part", systemImage: player?.isPlaying == true ? "stop.fill" : "play.fill") }
-                    Button("Whole song") { start = 0; end = duration }
+                strip.frame(height: 96)
+                HStack(spacing: 8) {
+                    ForEach(Self.presets, id: \.0) { name, secs in
+                        let on = secs.map { abs(length - min($0, duration)) < 0.5 } ?? (length >= duration - 0.5)
+                        Button(name) { setLength(secs ?? duration) }
+                            .font(.subheadline.weight(.semibold)).padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(on ? Theme.accent : Color.secondary.opacity(0.18), in: Capsule())
+                            .foregroundStyle(on ? .white : .primary)
+                            .disabled(secs.map { $0 >= duration } ?? false)
+                    }
                 }
+                Button { playing ? pause() : play(from: start) } label: {
+                    Image(systemName: playing ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 52))
+                }.foregroundStyle(Theme.accent)
+                Text("Drag the song to choose where it starts.").font(.footnote).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
             }
+            .padding(.top, 8)
             .navigationTitle(song.name).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { save(start, end); dismiss() }
-                }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { save(start, end); dismiss() }.bold() }
             }
         }
-        .onAppear { start = song.recordStartSec ?? 0; end = song.recordEndSec ?? duration }
-        .onDisappear { stopAt?.cancel(); player?.stop() }
+        .onAppear {
+            start = song.recordStartSec ?? 0
+            length = max(5, (song.recordEndSec ?? duration) - start)
+            if song.recordStartSec == nil && song.recordEndSec == nil { length = min(30, duration) }   // like Instagram: start at 30 s
+            loadLevels()
+            play(from: start)
+        }
+        .onDisappear { ticker?.invalidate(); player?.stop() }
     }
 
-    /// Plays the part (or the last 3 s before the end, when the end was just moved).
-    func listen(fromEnd: Bool = false, restart: Bool = false) {
-        stopAt?.cancel()
-        if player?.isPlaying == true && !fromEnd && !restart { player?.stop(); player = nil; return }
-        player?.stop()
-        guard let url, let p = try? AVAudioPlayer(contentsOf: url) else { return }
-        let from = fromEnd ? max(start, end - 3) : start
-        p.currentTime = from
-        p.play()
-        player = p
-        stopAt = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(end - from))
-            if !Task.isCancelled { p.stop(); player = nil }
+    /// The waveform slides under a fixed box at the left; what is inside the box is the part that gets recorded.
+    var strip: some View {
+        GeometryReader { geo in
+            let inset: CGFloat = 20
+            let usable = geo.size.width - inset * 2
+            // a steady scale like Instagram (7 pt per second, so the rest of the song shows past the box); long parts
+            // zoom out so the box always fits the screen
+            let scale = min(7, usable / max(length, 1))
+            let boxW = CGFloat(length) * scale
+            ZStack(alignment: .topLeading) {
+                Canvas { ctx, size in
+                    let barW: CGFloat = max(1, scale / CGFloat(Self.perSec) * 0.55)
+                    for (i, v) in levels.enumerated() {
+                        let t = Double(i) / Self.perSec
+                        let x = inset + CGFloat(t - start) * scale
+                        guard x > -4, x < size.width + 4 else { continue }
+                        let h = max(4, CGFloat(v) * size.height * 0.9)
+                        let inside = t >= start && t < end
+                        let played = playing && t >= start && t <= position
+                        let color: Color = played ? .white : inside ? Theme.accent : Color.secondary.opacity(0.35)
+                        ctx.fill(Path(roundedRect: CGRect(x: x, y: (size.height - h) / 2, width: barW, height: h), cornerRadius: barW / 2), with: .color(color))
+                    }
+                    if levels.isEmpty {       // still reading the song (or no audio): a flat line keeps the box readable
+                        ctx.fill(Path(CGRect(x: 0, y: size.height / 2 - 1, width: size.width, height: 2)), with: .color(.secondary.opacity(0.3)))
+                    }
+                }
+                RoundedRectangle(cornerRadius: 12).stroke(Theme.accent, lineWidth: 3)
+                    .frame(width: boxW, height: geo.size.height).offset(x: inset).allowsHitTesting(false)
+                // right handle: changes how long the part is
+                Capsule().fill(Theme.accent).frame(width: 8, height: 40)
+                    .padding(.horizontal, 14).contentShape(Rectangle())
+                    .offset(x: inset + boxW - 18, y: geo.size.height / 2 - 20)
+                    .gesture(DragGesture(minimumDistance: 1)
+                        .onChanged { g in
+                            if resizeFrom == nil { resizeFrom = length; pause() }
+                            length = min(duration - start, max(5, resizeFrom! + Double(g.translation.width / scale)))
+                        }
+                        .onEnded { _ in resizeFrom = nil; play(from: max(start, end - 3)) })
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 2)
+                .onChanged { g in
+                    if dragFrom == nil { dragFrom = start; pause() }
+                    start = min(max(0, duration - length), max(0, dragFrom! - Double(g.translation.width / scale)))
+                }
+                .onEnded { _ in dragFrom = nil; play(from: start) })
+        }
+    }
+
+    func setLength(_ secs: Double) {
+        length = min(secs, duration)
+        if start + length > duration { start = max(0, duration - length) }
+        play(from: start)
+    }
+
+    func play(from t: Double) {
+        guard let url else { return }
+        if player == nil { player = try? AVAudioPlayer(contentsOf: url); player?.prepareToPlay() }
+        guard let p = player else { return }
+        p.currentTime = t; p.play(); playing = true; position = t
+        ticker?.invalidate()
+        ticker = Timer.scheduledTimer(withTimeInterval: 1 / 30, repeats: true) { _ in
+            Task { @MainActor in
+                guard let p = player, playing else { return }
+                if p.currentTime >= end || !p.isPlaying { p.currentTime = start; if !p.isPlaying { p.play() } }   // loop the part
+                position = p.currentTime
+            }
+        }
+    }
+
+    func pause() { player?.pause(); playing = false; ticker?.invalidate() }
+
+    /// Loudness per bar (a third of a second), read once in the background.
+    func loadLevels() {
+        guard let url, levels.isEmpty else { return }
+        Task.detached(priority: .userInitiated) {
+            guard let f = try? AVAudioFile(forReading: url) else { return }
+            let hop = AVAudioFrameCount(f.processingFormat.sampleRate / SongClipSheet.perSec)
+            guard hop > 0, let buf = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: hop) else { return }
+            var out: [Float] = []
+            while f.framePosition < f.length {
+                do { try f.read(into: buf, frameCount: hop) } catch { break }
+                guard let ch = buf.floatChannelData?[0], buf.frameLength > 0 else { break }
+                var rms: Float = 0
+                vDSP_rmsqv(ch, 1, &rms, vDSP_Length(buf.frameLength))
+                out.append(rms)
+            }
+            let peak = max(out.max() ?? 1, 0.0001)
+            let shaped = out.map { min(1, pow($0 / peak, 0.7)) }
+            await MainActor.run { levels = shaped }
         }
     }
 }

@@ -6,7 +6,7 @@ Guided walkthrough (`tools/iphone_walkthrough.py`), started 2026-12-03T13:40:33+
 |---|---|---|---|
 | 1 · You can see this | Looks right · 19:28:05 UTC |  |  |
 | 2 · The tutorial | Looks right · 19:28:16 UTC |  |  |
-| 3 · Make the “iPhone Test” production | Not right · 19:34:19 UTC | There needs to be a way to flip the camera to the selfie, count you down before the song plays, view the take and retake it | **stopped here: you answered “Not right”** ✓ 2 songs (2 with audio), 2 setups (0 with a reference photo) |
+| 3 · Make the “iPhone Test” production | Looks right (try 3) · 03:08:35 UTC |  | ✓ 2 songs (2 with audio), 2 setups (0 with a reference photo) |
 | 4 · Record a take with AirPods | _waiting_ | | |
 | 5 · Send while locked | _waiting_ | | |
 | 6 · Move the camera | _waiting_ | | |

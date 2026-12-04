@@ -6,6 +6,16 @@
 > **Resolved (09:18):** the Keychain prompt was answered by hand; the rebuilt Bridge started the backend with the
 > tempo fix. Section D followed.
 
+## Part to record: picked like Instagram (2026-12-03)
+
+The old start/end sliders were replaced. “Part to record…” now shows the song's waveform under a fixed box:
+drag the song left or right to choose where the part starts, tap 15s / 30s / 45s / 1 min / Whole for its length
+(or drag the box's right edge for any length from 5 s), and the part in the box loops while you choose. The time
+above reads e.g. “0:21 – 0:51, 30 seconds of 1:32”. Done saves the start and end the recorder already uses.
+
+Checked in the simulator: the waveform loads at once, dragging moved the part to 0:21–0:51 and played from there,
+15s shortened it to 0:21–0:36. Not yet tried on the real iPhone.
+
 ## Bridge ignored every click: UI Assist's always-on Esc watcher (2026-12-03, fixed)
 
 - Symptom: the Bridge window ignored all clicks, even its close button, while every other app worked. Restarting it
