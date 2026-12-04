@@ -1086,3 +1086,14 @@ Asked for at the end of the iPhone walkthrough (step 15). Tapping **+** now asks
 - **Checked in the simulator:** pages 1–4 and "Skip for now". The production opened with 3 setups and the b-roll card. Record from the b-roll card opened in b-roll mode. The test production was deleted afterward.
 - **Not checked yet:** importing songs and page 5 (the simulator has no audio files in Files).
 - **Tests:** backend 77, panel 15, Kit 22 all pass.
+
+## Tap outside closes the keyboard (2026-12-03)
+
+- The phone app now closes the keyboard when you tap anywhere outside a text box, on every screen and sheet. Before, this only worked in some places.
+- How: one app-wide tap watcher on each window. It ignores taps on text boxes, so moving between boxes still works, and it doesn't swallow the tap, so buttons and the video player still respond.
+- Simulator check, with the on-screen keyboard showing:
+  - New production → name: keyboard closed.
+  - Edit songs & setups → "New angle name": keyboard closed.
+  - Edit songs & setups → filming notes: keyboard closed.
+  - The B-roll video's full-screen button still works.
+- Tests: backend 77 passed, panel 15 passed, Kit 22 passed.

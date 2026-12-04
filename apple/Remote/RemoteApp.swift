@@ -13,12 +13,12 @@ struct StyleCutRemoteApp: App {
     var body: some Scene {
         WindowGroup {
             RootView().environmentObject(model).preferredColorScheme(.dark).tint(Theme.accent)
-                .onAppear { notifications.model = model; model.client?.start() }
+                .onAppear { notifications.model = model; model.client?.start(); Keyboard.installTapToDismiss() }
                 // the Bridge's pairing code (scanned with the Camera app, or sent to the Simulator in debug builds)
                 .onOpenURL { url in if model.client?.pair(with: url) == true { model.client?.resume() } }
         }
         .onChange(of: phase) { _, p in
-            if p == .active { model.client?.resume() }
+            if p == .active { model.client?.resume(); Keyboard.installTapToDismiss() }
             if p == .background { model.client?.enteredBackground() }
         }
     }

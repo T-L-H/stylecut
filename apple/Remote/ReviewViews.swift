@@ -228,6 +228,37 @@ struct PreviewPlayer: View {
 
 enum Keyboard {
     static func hide() { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+
+    /// App-wide: a tap anywhere that isn't a text box closes the keyboard. The tap still reaches whatever was under it
+    /// (buttons, the video player's full-screen button), because the recognizer never cancels or delays touches.
+    static func installTapToDismiss() {
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            for window in scene.windows where !(window.gestureRecognizers ?? []).contains(where: { $0.name == TapOutside.name }) {
+                let tap = UITapGestureRecognizer(target: TapOutside.shared, action: #selector(TapOutside.tapped))
+                tap.name = TapOutside.name
+                tap.cancelsTouchesInView = false
+                tap.delaysTouchesBegan = false
+                tap.delaysTouchesEnded = false
+                tap.delegate = TapOutside.shared
+                window.addGestureRecognizer(tap)
+            }
+        }
+    }
+
+    private final class TapOutside: NSObject, UIGestureRecognizerDelegate {
+        static let shared = TapOutside()
+        static let name = "stylecut.tapOutsideKeyboard"
+        @objc func tapped(_ g: UITapGestureRecognizer) { g.view?.endEditing(true) }
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            var v = touch.view          // taps on (or inside) a text box keep the keyboard
+            while let view = v {
+                if view is UITextField || view is UITextView || view is UISearchBar { return false }
+                v = view.superview
+            }
+            return true
+        }
+    }
 }
 
 extension View {
