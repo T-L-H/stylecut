@@ -255,7 +255,8 @@ STEPS = [
     dict(id="connect", title="1 · You can see this",
          detail="This is the full test: from setting up a production on the phone to the finished video on the Mac. "
                 "About 30–45 minutes; you can stop at any step and carry on later. If this card reached your iPhone, "
-                "the Mac link works: tap “Looks right”. Use the note box under any step for anything odd."),
+                "the Mac link works: tap “Looks right”. Use the note box under any step for anything odd. The same "
+                "card also shows at the top of the StyleCut panel in Premiere: for the Premiere steps, answer there."),
     dict(id="setup", title=f"2 · Set up “{PROD_NAME}”", check=check_setup,
          detail=f"Hide this card, go to Productions and tap +. Answer the questions: name it exactly “{PROD_NAME}”, "
                 "2 camera angles, b-roll: Yes, 2 songs (audio files), and pick a short part of each song (about "

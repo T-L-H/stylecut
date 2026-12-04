@@ -23,7 +23,7 @@ The Mac sends one step at a time to StyleCut Remote. Each step shows up on your 
   - **Looks right**: it worked.
   - **Not right**: something's wrong. Add a note saying what.
   - **Skip for now**: you want to move on.
-- You read the cards for the Premiere steps (8–12) on the phone, but you do the work at the Mac.
+- The same card also shows at the top of the StyleCut panel in Premiere, so you can answer at whichever one you're at. Answer in one place and the card goes away in both.
 
 The Mac checks what it can by itself:
 
