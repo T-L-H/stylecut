@@ -121,3 +121,15 @@ pre { white-space: pre-wrap; font-size: 11px; color: var(--muted); }
 .pick:hover { border-color: var(--accent); }
 .pick.on { border-color: var(--accent); background: var(--accent-soft); }
 .pick-name { font-weight: 600; }
+
+/* The guided test's current step (src/testCard.js): same card as on the phone. */
+.test-card { background: var(--accent-soft); border: 1px solid var(--accent); border-radius: var(--r); padding: 10px 12px; margin: 8px 12px 0; }
+.test-card.folded { display: flex; align-items: center; gap: 8px; padding: 6px 10px; }
+.test-head { display: flex; justify-content: space-between; align-items: center; }
+.test-tag { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); }
+.test-title { font-weight: 600; margin: 4px 0; }
+.test-card.folded .test-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.test-detail { color: var(--text); line-height: 1.4; margin-bottom: 8px; }
+.test-note { width: 100%; box-sizing: border-box; margin-bottom: 8px; }
+.test-buttons { display: flex; gap: 6px; flex-wrap: wrap; }
+.test-hint { color: var(--muted); font-size: 11px; margin-top: 6px; }

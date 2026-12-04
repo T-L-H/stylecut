@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <!-- Dev only: the real panel (index.html + main.js + src/guide.js + src/tutorial.js) in a normal browser with
      stubbed Premiere/storage, for looking at the layout. Serve the premiere/ folder and open
-     /dev/preview.html?s=empty|footage|teach|reused|replicate|approve&tour=1 -->
+     /dev/preview.html?s=empty|footage|teach|reused|replicate|approve&tour=1 (&test=1: a guided-test step card) -->
 <html>
 <head>
   <meta charset="utf-8">
@@ -16,6 +16,7 @@
     <button class="ghost small-btn" data-action="tour" title="How StyleCut works">? Tutorial</button>
   </header>
   <nav id="nav" class="hidden"></nav>
+  <div id="test-card" style="display:none"></div>
   <main id="view"></main>
   <div id="bottom"><a id="adv-toggle" data-action="toggle-advanced">More tools ›</a></div>
   <div id="tour" class="hidden"></div>
@@ -80,6 +81,12 @@ const stubs = {
   "./src/reuse": {}, "./src/util": { uuid: () => "u" }, "./src/review": { answered: async () => [] }, uxp: {},
   fs: { lstat: async () => ({ mtimeMs: 1 }) },
 };
+// &test=1: one open step of the guided test (src/testCard.js), as tools/e2e_walkthrough.py writes it
+const testItem = { itemId: "e2e-import", kind: "confirm", state: "open", createdAt: "2026-12-04T10:00:00Z", context: { for: "walkthrough" },
+  title: "8 · Into Premiere", detail: "At the Mac, in Premiere make a NEW, empty project named “Full Test” (not one of your real projects). Open the StyleCut panel, open the “Full Test” production and import it." };
+stubs["./storage"] = { join: (...p) => p.join("/"), list: async (p) => (q.get("test") && p.endsWith("/items") ? ["e2e-import.json"] : []),
+  readJson: async () => testItem, writeJson: async (p, a) => console.log("answer", p, a) };
+stubs["./review"] = { paths: (r) => ({ items: `${r}/.backend/review/items`, answers: `${r}/.backend/review/answers` }) };
 function load(path) {
   const x = new XMLHttpRequest(); x.open("GET", `../${path.replace("./", "")}.js?t=${Date.now()}`, false); x.send();
   const module = { exports: {} }; new Function("module", "exports", "require", x.responseText)(module, module.exports, require); return module.exports;

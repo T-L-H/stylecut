@@ -989,6 +989,8 @@ document.addEventListener("change", (ev) => {
   render();
   watchManifest();
   watchPhoneAnswers();
+  // the guided test's current step, same card as on the phone (tools/e2e_walkthrough.py); hidden when none is open
+  require("./src/testCard").mount(document.getElementById("test-card"), () => (S.settings && S.settings.root) || deriveRoot(S.dir));
   writeDiagnostics();
 })();
 
