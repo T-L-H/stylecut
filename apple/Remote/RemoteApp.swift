@@ -633,7 +633,11 @@ struct SongClipSheet: View {
     @State private var playing = false
     @State private var position: Double = 0          // playhead, song seconds
     @State private var dragFrom: Double?             // start when a waveform drag began
-    @State private var resizeFrom: Double?           // length when a handle drag began
+    @State private var resizeFrom: Double?           // length (right handle) or start (left handle) when a handle drag began
+    @State private var endHold: Double = 0           // the end that stays put while the left handle moves the start
+    @State private var pinLeft: CGFloat?             // box edge held still under the other handle while one is dragged
+    @State private var pinRight: CGFloat?
+    @State private var pinScale: CGFloat?            // zoom held still while a handle is dragged
     @State private var ticker: Timer?
     static let perSec = 3.0
     static let presets: [(String, Double?)] = [("15s", 15), ("30s", 30), ("45s", 45), ("1 min", 60), ("Whole", nil)]
@@ -662,7 +666,7 @@ struct SongClipSheet: View {
                 Button { playing ? pause() : play(from: start) } label: {
                     Image(systemName: playing ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 52))
                 }.foregroundStyle(Theme.accent)
-                Text("Drag the song to choose where it starts.").font(.footnote).foregroundStyle(.secondary)
+                Text("Drag the song under the box, or the tabs on its edges.").font(.footnote).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
             }
             .padding(.top, 8)
@@ -682,21 +686,23 @@ struct SongClipSheet: View {
         .onDisappear { ticker?.invalidate(); player?.stop() }
     }
 
-    /// The waveform slides under a fixed box at the left; what is inside the box is the part that gets recorded.
+    /// The waveform slides under a fixed box in the middle (song shows on both sides, so it can be dragged either way);
+    /// what is inside the box is the part that gets recorded.
     var strip: some View {
         GeometryReader { geo in
             let inset: CGFloat = 20
             let usable = geo.size.width - inset * 2
             // a steady scale like Instagram (7 pt per second, so the rest of the song shows past the box); long parts
             // zoom out so the box always fits the screen
-            let scale = min(7, usable / max(length, 1))
+            let scale = pinScale ?? min(7, usable / max(length, 1))
             let boxW = CGFloat(length) * scale
+            let boxX = pinLeft ?? pinRight.map { $0 - boxW } ?? (geo.size.width - boxW) / 2
             ZStack(alignment: .topLeading) {
                 Canvas { ctx, size in
                     let barW: CGFloat = max(1, scale / CGFloat(Self.perSec) * 0.55)
                     for (i, v) in levels.enumerated() {
                         let t = Double(i) / Self.perSec
-                        let x = inset + CGFloat(t - start) * scale
+                        let x = boxX + CGFloat(t - start) * scale
                         guard x > -4, x < size.width + 4 else { continue }
                         let h = max(4, CGFloat(v) * size.height * 0.9)
                         let inside = t >= start && t < end
@@ -709,17 +715,24 @@ struct SongClipSheet: View {
                     }
                 }
                 RoundedRectangle(cornerRadius: 12).stroke(Theme.accent, lineWidth: 3)
-                    .frame(width: boxW, height: geo.size.height).offset(x: inset).allowsHitTesting(false)
-                // right handle: changes how long the part is
-                Capsule().fill(Theme.accent).frame(width: 8, height: 40)
-                    .padding(.horizontal, 14).contentShape(Rectangle())
-                    .offset(x: inset + boxW - 18, y: geo.size.height / 2 - 20)
+                    .frame(width: boxW, height: geo.size.height).offset(x: boxX).allowsHitTesting(false)
+                // left handle: moves where the part starts (its end stays put)
+                handle.offset(x: boxX - 18, y: geo.size.height / 2 - 20)
                     .gesture(DragGesture(minimumDistance: 1)
                         .onChanged { g in
-                            if resizeFrom == nil { resizeFrom = length; pause() }
-                            length = min(duration - start, max(5, resizeFrom! + Double(g.translation.width / scale)))
+                            if resizeFrom == nil { resizeFrom = start; endHold = end; pinRight = boxX + boxW; pinScale = scale; pause() }
+                            start = min(endHold - 5, max(0, resizeFrom! + Double(g.translation.width / (pinScale ?? scale))))
+                            length = endHold - start
                         }
-                        .onEnded { _ in resizeFrom = nil; play(from: max(start, end - 3)) })
+                        .onEnded { _ in resizeFrom = nil; pinRight = nil; pinScale = nil; play(from: start) })
+                // right handle: moves where the part ends
+                handle.offset(x: boxX + boxW - 18, y: geo.size.height / 2 - 20)
+                    .gesture(DragGesture(minimumDistance: 1)
+                        .onChanged { g in
+                            if resizeFrom == nil { resizeFrom = length; pinLeft = boxX; pinScale = scale; pause() }
+                            length = min(duration - start, max(5, resizeFrom! + Double(g.translation.width / (pinScale ?? scale))))
+                        }
+                        .onEnded { _ in resizeFrom = nil; pinLeft = nil; pinScale = nil; play(from: max(start, end - 3)) })
             }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 2)
@@ -729,6 +742,11 @@ struct SongClipSheet: View {
                 }
                 .onEnded { _ in dragFrom = nil; play(from: start) })
         }
+    }
+
+    /// A grab tab on an edge of the box (wide touch area around a thin bar).
+    var handle: some View {
+        Capsule().fill(Theme.accent).frame(width: 8, height: 40).padding(.horizontal, 14).contentShape(Rectangle())
     }
 
     func setLength(_ secs: Double) {

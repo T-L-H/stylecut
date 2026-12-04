@@ -9,12 +9,14 @@
 ## Part to record: picked like Instagram (2026-12-03)
 
 The old start/end sliders were replaced. “Part to record…” now shows the song's waveform under a fixed box:
-drag the song left or right to choose where the part starts, tap 15s / 30s / 45s / 1 min / Whole for its length
-(or drag the box's right edge for any length from 5 s), and the part in the box loops while you choose. The time
+drag the song left or right to choose where the part starts, tap 15s / 30s / 45s / 1 min / Whole for its length,
+or drag the tabs on the box's edges: the left tab moves the start (the end stays), the right tab moves the end.
+The box sits in the middle so the song shows on both sides, and the part in the box loops while you choose. The time
 above reads e.g. “0:21 – 0:51, 30 seconds of 1:32”. Done saves the start and end the recorder already uses.
 
 Checked in the simulator: the waveform loads at once, dragging moved the part to 0:21–0:51 and played from there,
-15s shortened it to 0:21–0:36. Not yet tried on the real iPhone.
+15s shortened it to 0:21–0:36. Not yet tried on the real iPhone. After the user's first try: added the left tab (it only had a right one); checked
+in the simulator that dragging it moved the part to 0:05–0:30 with the end held.
 
 ## Bridge ignored every click: UI Assist's always-on Esc watcher (2026-12-03, fixed)
 
