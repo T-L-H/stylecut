@@ -96,6 +96,22 @@ def test_decide_rules():
     assert d["appliedSource"] == "manual" and d["appliedOffsetSec"] == -1.0
 
 
+def test_remote_takes_without_a_song_track_are_placed_from_the_scheduled_song_start():
+    """New Remote takes carry only camera + mic (what goes to Photos); the song started exactly at its scheduled
+    host time, so the clocks are applied directly, even with uncalibrated AirPods and a mic that hears the room."""
+    meta = {"playbackScheduledHostTime": 100.0, "recordingStartHostTime": 99.0, "playbackStartSongPositionSec": 30.0,
+            "audioRoute": {"outputLatencySec": 0.2, "isBluetooth": True}, "scheduledPlayback": True}
+    d = sync.decide(meta, None)
+    assert d["appliedSource"] == "metadata" and d["confidence"] == "high" and not d["needsReview"], d
+    assert abs(d["appliedOffsetSec"] - 28.8) < 1e-9          # part of the song: starts at 30 s, heard 1.2 s in
+    d = sync.decide(meta, {"offsetSec": 28.5, "confidence": "medium"})   # mic picked up something else
+    assert d["appliedOffsetSec"] == 28.8 and any("differs" in r for r in d["reasons"])
+    d = sync.decide({**meta, "interruptions": [{"kind": "route_change"}]}, None)
+    assert d["needsReview"] and d["confidence"] == "medium"
+    d = sync.decide({**meta, "manualOffsetSec": 29.0}, None)
+    assert d["appliedSource"] == "manual"
+
+
 def test_correcting_one_label_keeps_other_sources():
     from stylecut.music import apply_corrections, refine_tempo
     import numpy as np

@@ -10,7 +10,11 @@ Two independent estimates are combined, never silently:
      digital song and the take's microphone audio. With AirPods the mic usually
      hears the performer, not the music, so this may be weak; confidence says so.
 
-  3. song_track_offset(): StyleCut Remote takes carry a second audio track with the app's own playback (copied
+  New StyleCut Remote takes carry only camera and mic audio (that copy goes to Photos too) and set
+  scheduledPlayback: the song starts sample-exactly at playbackScheduledHostTime, so metadata_offset() is
+  applied directly, as precisely as the song track below.
+
+  3. song_track_offset(): older StyleCut Remote takes carry a second audio track with the app's own playback (copied
      digitally, placed at the reported output latency). Correlating it with the song is near-exact; the only
      correction left is the measured (calibration) part of the headphone delay.
 
@@ -230,6 +234,22 @@ def decide(sync: dict, estimate: dict | None, *, agree_tolerance: float = 0.06, 
         if interrupted:
             reasons.append("recording had an interruption or route change")
         return {"appliedOffsetSec": round(off, 4), "appliedSource": "song_track",
+                "confidence": "high" if not interrupted else "medium", "needsReview": interrupted,
+                "metadataOffsetSec": meta, "reasons": reasons}
+    if sync.get("manualOffsetSec") is None and meta is not None and sync.get("scheduledPlayback"):
+        # Remote takes without a song track: the song started sample-exactly at its scheduled host time, so the
+        # clocks are as exact as the song track was; only the unmeasured part of the headphone delay is left.
+        interrupted = any(i.get("kind") in ("interruption_began", "route_change", "media_services_reset")
+                          for i in sync.get("interruptions") or [])
+        reasons = ["placed from the iPhone's scheduled song start"]
+        if estimate is not None and estimate["confidence"] in ("high", "medium"):
+            reasons.append(f"the mic's audio differs by {abs(estimate['offsetSec'] - meta) * 1000:.0f} ms")
+        r = sync.get("audioRoute") or {}
+        if r.get("isBluetooth") and sync.get("calibrationLatencySec") is None:
+            reasons.append("Bluetooth delay as iPhone reports it (no clap calibration yet)")
+        if interrupted:
+            reasons.append("recording had an interruption or route change")
+        return {"appliedOffsetSec": round(meta, 4), "appliedSource": "metadata",
                 "confidence": "high" if not interrupted else "medium", "needsReview": interrupted,
                 "metadataOffsetSec": meta, "reasons": reasons}
     route = sync.get("audioRoute") or {}

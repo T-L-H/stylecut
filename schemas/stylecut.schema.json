@@ -178,6 +178,7 @@
         "songTrackShiftSec": { "type": ["number", "null"], "description": "Seconds the Remote placed its song track after the buffers left the engine (reported output latency)." },
         "songTrackFirstHostTime": { "type": ["number", "null"] },
         "songTrackBuffers": { "type": ["integer", "null"] },
+        "scheduledPlayback": { "type": ["boolean", "null"], "description": "The Remote started the song exactly at playbackScheduledHostTime, so the clocks place it; the take file has camera and mic audio only." },
         "manualOffsetSec": { "type": ["number", "null"], "description": "User override; when present it wins and is labelled manual." },
         "appliedOffsetSec": { "type": ["number", "null"] },
         "appliedSource": { "enum": ["none", "metadata", "signal_analysis", "song_track", "manual"] }

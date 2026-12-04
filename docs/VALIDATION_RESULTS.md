@@ -6,6 +6,20 @@
 > **Resolved (09:18):** the Keychain prompt was answered by hand; the rebuilt Bridge started the backend with the
 > tempo fix. Section D followed.
 
+## Takes hold only your footage; the song is placed from the phone's clock (2026-12-03)
+
+- You saw takes in Photos playing the song: each take had a second audio track with the app's own song playback.
+  New takes hold only the camera and the iPhone mic. That is what goes to Photos and to the Mac.
+- Sync data travels with each take (in the production's metadata, not inside the video): the song starts exactly
+  at a scheduled time on the iPhone's clock, and the phone records that time, the first video frame's time, the
+  part of the song it started from and the headphone delay iPhone reports. The Mac places the song from these
+  (`scheduledPlayback`), just as precisely as the song track did. Manual offsets still win; interruptions are
+  flagged. Older takes with a song track still sync from it.
+- If the song plays through the iPhone speaker instead of AirPods, the mic still hears it in the room; use AirPods
+  for clean footage audio.
+- Tests: backend 76 (new: placing from the scheduled song start), panel 15, Kit 22. Installed on the iPhone; not
+  yet recorded with it.
+
 ## Walkthrough steps pinned on the phone (2026-12-03)
 
 - The current walkthrough step shows as a card at the top of every StyleCut Remote screen (Productions, a production's

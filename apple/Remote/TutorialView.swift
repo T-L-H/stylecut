@@ -10,7 +10,7 @@ struct TutorialView: View {
         Page(icon: "music.note.list", title: "Add songs and setups",
              body: "Everything happens on the Record tab: add each song's audio and each camera setup there. A reference photo per setup (⋯ → Edit songs & setups) helps you put the camera back in the same place."),
         Page(icon: "record.circle", title: "Record setup by setup",
-             body: "The Record tab picks the next song for the setup you're on. Flip to the selfie camera at the top right; a countdown gives you time to get in place. Wear your AirPods to hear the song; the iPhone's own mic records you, and the song is saved alongside so the Mac can line takes up exactly. Only need part of a song? Tap the song → Part to record. Watch each take, then keep it or retake it."),
+             body: "The Record tab picks the next song for the setup you're on. Flip to the selfie camera at the top right; a countdown gives you time to get in place. Wear your AirPods to hear the song; the iPhone's own mic records you. Takes hold only your footage; the phone notes exactly when the song started, so the Mac lines every take up with the music. Only need part of a song? Tap the song → Part to record. Watch each take, then keep it or retake it."),
         Page(icon: "camera.rotate", title: "Move the camera when asked",
              body: "When every song is done from one setup, StyleCut shows the next setup's photo and notes. Nothing changes until you tap “Camera is ready”."),
         Page(icon: "desktopcomputer", title: "Send to your Mac",

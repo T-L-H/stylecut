@@ -96,6 +96,9 @@ public struct SyncMetadata: Codable, Hashable, Sendable {
     public var songTrackShiftSec: Double?
     public var songTrackFirstHostTime: Double?
     public var songTrackBuffers: Int?
+    /// true: the app started the song exactly at `playbackScheduledHostTime` (sample-accurate scheduled playback), so
+    /// the clocks alone place the song in the take; the file carries only camera and mic (no song track).
+    public var scheduledPlayback: Bool?
     public var audioRoute: AudioRouteInfo?
     public var frameRate: Double?
     public var interruptions: [SyncInterruption]?
