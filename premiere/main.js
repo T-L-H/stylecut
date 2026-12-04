@@ -20,12 +20,15 @@ const S = {
   music: {}, busy: null, progress: 0, historyFilter: "all", mappingSong: null, caps: null, log: [],
 };
 
-const SECTIONS = [
-  ["guide", "Home"], ["production", "Production"], ["import", "Import"], ["media", "Media"], ["reference", "Reference"],
-  ["learning", "Learning"], ["history", "History"], ["analyze", "Analyze"], ["profile", "Style"],
-  ["decisions", "What I learned"], ["techniques", "Techniques"], ["mapping", "Mapping"], ["sync", "Sync"], ["music", "Music"],
-  ["generate", "Replicate"], ["generated", "Generated"], ["diagnostics", "Diagnostics"],
+// "More tools": every fine-tuning screen, in one small menu (grouped) instead of a wall of tabs.
+const TOOL_GROUPS = [
+  ["Footage", [["production", "Songs and takes"], ["import", "Import"], ["media", "Media"]]],
+  ["Your master", [["reference", "Master and reused clips"], ["learning", "Edit recording"], ["history", "History"]]],
+  ["What it learned", [["decisions", "What I learned"], ["analyze", "Analysis"], ["profile", "Style"], ["techniques", "Techniques"]]],
+  ["Other songs", [["generate", "Make songs"], ["generated", "Made songs"], ["mapping", "Takes per song"], ["sync", "Sync"], ["music", "Music"]]],
+  ["Help", [["diagnostics", "Diagnostics"]]],
 ];
+const SECTIONS = [["guide", "Home"], ...TOOL_GROUPS.flatMap(([, items]) => items)];
 
 // ---------------------------------------------------------------- helpers
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -152,7 +155,7 @@ function modePicker() {
   return `<select id="rep-mode" class="wide">${MODES.map(([v, l]) => `<option value="${v}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
 }
 
-// Home: four steps, one main button each (src/guide.js). Tools for fine-tuning are under "Advanced tools".
+// Home: four steps, one main button each (src/guide.js). Tools for fine-tuning are under "More tools".
 views.guide = () => {
   const steps = guide.steps(S);
   const mark = (st, i) => st.state === "done" ? "✓" : String(i + 1);
@@ -295,7 +298,7 @@ views.history = () => {
 
 views.analyze = () => `<div class="card"><p>Analysis combines the final reference sequence (what survived) with the
   Learning Session (how you got there). Abandoned experiments are never reproduced.</p>
-  ${S.reference && !S.reference.reusedConfirmed ? `<div class="warn">Step 1: on the Reference tab, mark the clips reused in every song (intro, overlays), or confirm that nothing is.</div>` : ""}
+  ${S.reference && !S.reference.reusedConfirmed ? `<div class="warn">First, on Home (step 2), mark the clips reused in every song (intro, overlays), or confirm that nothing is.</div>` : ""}
   <div class="row"><button class="primary" data-action="analyze" ${S.reference ? "" : "disabled"}>Analyze Reference</button></div>
   ${S.busy === "Analyze" ? `<div class="progress"><div style="width:${S.progress * 100}%"></div></div>` : ""}</div>
   ${S.blueprint ? `<div class="card"><b>Editing Blueprint v${S.blueprint.version}</b> · ${S.blueprint.slots.length} clips ·
@@ -605,7 +608,7 @@ const actions = {
   analyze: () => task("Analyze", async (prog) => {
     if (!S.reference.reusedConfirmed) {
       S.view = "reference";
-      throw new Error("First mark the clips that are reused in every song (or confirm that nothing is) on the Reference tab.");
+      throw new Error("First mark the clips that are reused in every song (or confirm that nothing is) on Home, step 2.");
     }
     const proj = await P.project();
     const seq = await P.sequenceById(proj, S.reference.sequenceId);
@@ -703,7 +706,7 @@ const actions = {
   "tour-back": () => { S.tour = Math.max(0, S.tour - 1); render(); },
   "tour-close": () => { S.tour = null; tourDone(); render(); },
   tour: () => { S.tour = 0; render(); },
-  "toggle-advanced": () => { S.advanced = !S.advanced; if (!S.advanced) S.view = "guide"; storage.saveSettings({ advanced: S.advanced }); render(); },
+  "toggle-advanced": () => { S.advanced = !S.advanced; if (!S.advanced) S.view = "guide"; render(); },
 };
 
 async function tourDone() { S.settings = await storage.saveSettings({ tutorialSeen: true }); }
@@ -865,10 +868,14 @@ function setFieldValue(el, v) {
   } else el.value = v;
 }
 function render() {
-  $("#nav").innerHTML = S.advanced ? SECTIONS.map(([id, label]) => `<a data-view="${id}" class="${id === S.view ? "active" : ""}">${label}</a>`).join("") : "";
+  if (S.advanced && S.view === "guide") S.view = "production";
+  $("#nav").innerHTML = S.advanced ? `<a data-action="toggle-advanced" class="back">‹ Home</a>
+    <select id="tool-pick">${TOOL_GROUPS.map(([g, items]) => `<optgroup label="${esc(g)}">${items.map(([id, label]) =>
+      `<option value="${id}" ${id === S.view ? "selected" : ""}>${esc(label)}</option>`).join("")}</optgroup>`).join("")}</select>` : "";
   $("#nav").classList.toggle("hidden", !S.advanced);
+  $("#bottom").classList.toggle("hidden", S.advanced);
   $("#status-line").textContent = S.busy ? `${S.busy}…` : S.prod ? S.prod.production.name : "No production open";
-  $("#adv-toggle").textContent = S.advanced ? "‹ Back to the simple view" : "Advanced tools ›";
+  $("#adv-toggle").textContent = "More tools ›";
   renderTour();
   const kept = new Map();
   if (S.renderedView === S.view) {
@@ -915,6 +922,7 @@ document.addEventListener("click", (ev) => {
 
 document.addEventListener("change", (ev) => {
   const el = ev.target;
+  if (el.id === "tool-pick") { S.view = fieldValue(el); return render(); }
   if (el.id === "dec-filter") { S.decisionFilter = fieldValue(el); render(); }
   if (el.id === "rep-mode") { storage.saveSettings({ replicationMode: fieldValue(el) }).then((x) => { S.settings = x; render(); }); }
   if (el.id === "hist-filter") { S.historyFilter = fieldValue(el); render(); }
@@ -946,10 +954,10 @@ document.addEventListener("change", (ev) => {
     S.session = new LearningSession(S.dir, S.prod.production.productionId, { onChange: () => onSessionChange() });
     try {
       await S.session.recover(S.settings.activeSession.dir);
-      toast("Recovered an interrupted Learning Session. Resume it from the Learning tab.");
+      toast("Recovered an interrupted Learning Session. Resume it on Home, step 2.");
     } catch (e) { S.session = null; }
   }
-  S.advanced = Boolean(S.settings.advanced);
+  S.advanced = false;   // always open on Home: the four steps, one button each
   if (!S.settings.tutorialSeen) S.tour = 0;
   render();
   watchManifest();

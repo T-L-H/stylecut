@@ -17,7 +17,9 @@ header { display: flex; align-items: center; padding: 10px 12px; border-bottom: 
 #status-line { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #session-indicator { margin-right: 8px; }
 .rec { color: var(--rec); font-weight: 700; }
-nav { display: flex; flex-wrap: wrap; padding: 6px 8px 0; border-bottom: 1px solid var(--line); }
+nav { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+nav .back { color: var(--accent, #6aa8ff); cursor: pointer; white-space: nowrap; }
+nav select { flex: 1; min-width: 0; }
 nav a { padding: 4px 8px; margin: 0 2px 6px 0; border-radius: var(--r-sm); color: var(--muted); cursor: pointer; }
 nav a.active { background: var(--surface-2); color: var(--text); }
 main { padding: 12px; }

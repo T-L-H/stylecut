@@ -17,7 +17,7 @@
   </header>
   <nav id="nav" class="hidden"></nav>
   <main id="view"></main>
-  <div id="bottom"><a id="adv-toggle" data-action="toggle-advanced">Advanced tools ›</a></div>
+  <div id="bottom"><a id="adv-toggle" data-action="toggle-advanced">More tools ›</a></div>
   <div id="tour" class="hidden"></div>
   <footer id="toast" class="hidden"></footer>
 <script>
@@ -75,7 +75,7 @@ const stubs = {
   fs: { lstat: async () => ({ mtimeMs: 1 }) },
 };
 function load(path) {
-  const x = new XMLHttpRequest(); x.open("GET", `../${path.replace("./", "")}.js`, false); x.send();
+  const x = new XMLHttpRequest(); x.open("GET", `../${path.replace("./", "")}.js?t=${Date.now()}`, false); x.send();
   const module = { exports: {} }; new Function("module", "exports", "require", x.responseText)(module, module.exports, require); return module.exports;
 }
 const real = {};
@@ -85,7 +85,7 @@ window.__previewPlans = at("approve") ? songs.slice(1).map((s, i) => ({ songId: 
   result: { sequenceName: `${s.name} · StyleCut`, failed: [] }, approval: i < 2 ? "Approved · exported" : i < 4 ? "Waiting on your phone" : "" })) : [];
 </script>
 <script>
-  const x = new XMLHttpRequest(); x.open("GET", "../main.js", false); x.send();
+  const x = new XMLHttpRequest(); x.open("GET", "../main.js" + "?t=" + Date.now(), false); x.send();
   new Function("require", x.responseText.replace('const S = {', 'const S = window.__S = {') + "\nwindow.__render = render;")(window.require);
   setTimeout(() => { window.__S.plans = window.__previewPlans; window.__render(); }, 80);
 </script>

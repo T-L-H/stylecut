@@ -1097,3 +1097,11 @@ Asked for at the end of the iPhone walkthrough (step 15). Tapping **+** now asks
   - Edit songs & setups → filming notes: keyboard closed.
   - The B-roll video's full-screen button still works.
 - Tests: backend 77 passed, panel 15 passed, Kit 22 passed.
+
+## Premiere panel: no more tab wall (2026-12-03)
+
+- The panel always opens on Home: four steps, with only the current step's button showing.
+- The 17 "Advanced tools" tabs are now one small "More tools" menu at the bottom, grouped into Footage, Your master, What it learned, Other songs and Help, with "‹ Home" beside it.
+- Text that pointed at tabs ("the Reference tab", "the Learning tab") now points at Home. The tutorial page says "More tools".
+- Premiere was still running an older load of the panel (tabs, no Home). It was reloaded with UXP Developer Tools "Load & Watch", so later edits show up by themselves.
+- Checked in the browser preview: switching tools and going back to Home both work. Tests: backend 77, panel 15, Kit 22, all passing.

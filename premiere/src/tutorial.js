@@ -13,8 +13,8 @@ const PAGES = [
     body: "One button builds a new, editable sequence for every other song, on the beat and with the same look. Adaptive (default) follows each song's own sections and beats; Strict keeps your master's exact cut times. Not sure? “Compare on phone” shows a rough cut of each first. Your master is never touched, and anything StyleCut wasn't sure about is listed for you." },
   { title: "4 · Approve on your phone", icon: "4",
     body: "Each new edit goes to your phone as a short preview. “Approve export” saves the full video into the production's Exports folder. “Needs changes” sends your note back here." },
-  { title: "Advanced tools", icon: "⋯",
-    body: "Sync, music, mapping, techniques and diagnostics live under “Advanced tools” at the bottom. You only need them to fine-tune. Press Tutorial at the top any time to see this again." },
+  { title: "More tools", icon: "⋯",
+    body: "Everything else (sync, music, takes per song, diagnostics) is under “More tools” at the bottom, in one menu. You only need it to fine-tune. Press Tutorial at the top any time to see this again." },
 ];
 
 module.exports = { PAGES };
