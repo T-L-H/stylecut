@@ -19,6 +19,14 @@ final class RemoteModel: ObservableObject {
     /// Set by Progress → Record: the Record tab switches to this song and setup.
     struct RecordJump: Equatable { let song: String; let angle: String }
     @Published var recordJump: RecordJump?
+    /// Set to open Record in b-roll mode (from the Progress tab).
+    @Published var brollJump = false
+
+    /// Whether the user said this production will have b-roll (asked when it was created; phone-only).
+    func plansBroll(_ productionId: String) -> Bool { UserDefaults.standard.bool(forKey: "plansBroll." + productionId) }
+    func setPlansBroll(_ on: Bool, productionId: String) {
+        UserDefaults.standard.set(on, forKey: "plansBroll." + productionId); objectWillChange.send()
+    }
     let audio = AudioSessionManager()
     let deviceId: String
 

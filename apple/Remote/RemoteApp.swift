@@ -47,7 +47,8 @@ final class NotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotific
 
 struct RootView: View {
     @EnvironmentObject var model: RemoteModel
-    @State private var newName = ""
+    @State private var path = NavigationPath()
+    @State private var openingId: String?
     @State private var creating = false
     @State private var tutorial = false
     @State private var deleting: ProductionStore?
@@ -64,7 +65,7 @@ struct RootView: View {
     }
 
     var stack: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 if let c = model.client { ReviewEntrySection(client: c) }
                 if model.productions.isEmpty {
@@ -124,10 +125,11 @@ struct RootView: View {
             }
             .fullScreenCover(isPresented: $tutorial) { TutorialView() }
             .onAppear { if !tutorialSeen { tutorial = true } }
-            .alert("New production", isPresented: $creating) {
-                TextField("Name", text: $newName)
-                Button("Create") { model.createProduction(name: newName); newName = "" }
-                Button("Cancel", role: .cancel) {}
+            .sheet(isPresented: $creating) {
+                NewProductionFlow { id in openingId = id }
+            }
+            .onChange(of: creating) { _, open in
+                if !open, let id = openingId { openingId = nil; path.append(id) }
             }
             .alert("Error", isPresented: Binding(get: { model.lastError != nil }, set: { if !$0 { model.lastError = nil } })) {
                 Button("OK") { model.lastError = nil }
@@ -139,7 +141,11 @@ struct RootView: View {
 struct ProductionView: View {
     @EnvironmentObject var model: RemoteModel
     @State private var tab = "record"
-    var ready: Bool { !(model.current?.manifest.songs.isEmpty ?? true) && !(model.current?.manifest.angles.isEmpty ?? true) }
+    /// Record opens once there are setups and something to record: songs, or b-roll the user said they'd film.
+    var ready: Bool {
+        guard let p = model.current, !p.manifest.angles.isEmpty else { return false }
+        return !p.manifest.songs.isEmpty || model.plansBroll(p.manifest.production.productionId)
+    }
     var body: some View {
         TabView(selection: $tab) {
             Group {
@@ -152,6 +158,7 @@ struct ProductionView: View {
         .navigationTitle(model.current?.manifest.production.name ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: model.recordJump) { _, j in if j != nil { tab = "record" } }
+        .onChange(of: model.brollJump) { _, j in if j { tab = "record" } }
     }
 }
 
@@ -318,6 +325,18 @@ struct MatrixView: View {
                             .font(.subheadline).foregroundStyle(.secondary)
                         ProgressView(value: Double(done), total: Double(max(1, total))).tint(Theme.accent)
                     }
+                    let brollClips = p.manifest.assets.filter { $0.kind == "shared" && $0.category == "broll" }.count
+                    if model.plansBroll(p.manifest.production.productionId) || brollClips > 0 {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("B-roll").font(.headline)
+                                Text(brollClips == 0 ? "None yet · extra footage with no music" : "\(plural(brollClips, "clip")) · record as many as you like")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Record") { model.brollJump = true }.buttonStyle(.bordered)
+                        }.card()
+                    }
                     ForEach(Array(p.manifest.angles.enumerated()), id: \.element.angleId) { i, a in
                         let setupDone = p.manifest.songs.filter { p.cellStatus(song: $0.songId, angle: a.angleId) != .notStarted }.count
                         VStack(alignment: .leading, spacing: 10) {
@@ -463,14 +482,14 @@ struct RecordView: View {
             }
             .padding(.horizontal, 10)
 
-            VStack(spacing: 6) {
+            if progress.cellsTotal > 0 { VStack(spacing: 6) {
                 HStack {
                     Text("\(progress.angleSongsDone) of \(progress.angleSongsTotal) songs on this setup").font(.caption)
                     Spacer()
                     Text("\(progress.cellsRecorded)/\(progress.cellsTotal) overall").font(.caption).foregroundStyle(.secondary)
                 }.monospacedDigit()
                 ProgressView(value: Double(progress.cellsRecorded), total: Double(max(1, progress.cellsTotal))).tint(Theme.accent)
-            }.padding(.horizontal)
+            }.padding(.horizontal) }
 
             if let m = pendingMove, let to = model.current?.manifest.angles.first(where: { $0.angleId == m.angle }) {
                 MoveCameraCard(angle: to, image: model.referenceImage(for: to)) {
@@ -533,11 +552,13 @@ struct RecordView: View {
         .padding(.bottom, 8)
         .onAppear {
             if let j = model.recordJump { angleId = j.angle; songId = j.song; broll = false; model.recordJump = nil }
+            if model.brollJump { broll = true; model.brollJump = false }
             angleId = angleId ?? model.current?.nextMissing()?.angle ?? model.current?.manifest.angles.first?.angleId
             songId = songId ?? model.current?.nextMissing(angle: angleId)?.song ?? model.current?.manifest.songs.first?.songId
             prepareCamera()
         }
         .onDisappear { cancelCountdown() }
+        .onChange(of: model.brollJump) { _, j in if j { broll = true; model.brollJump = false } }
         .onChange(of: model.recordJump) { _, j in
             guard let j else { return }
             angleId = j.angle; songId = j.song; broll = false; pendingMove = nil; model.recordJump = nil

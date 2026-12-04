@@ -1069,3 +1069,20 @@ record…" is hidden for songs with no audio; "1 setups" → "1 setup"; the firs
 - **Keyboard:** note boxes now close with Return (it no longer adds a new line), with a Done button above the keyboard, or by scrolling.
   - "Tap outside to close" was tried and dropped, because it blocked the player's full-screen button.
 - **Notifications while the app is open (2026-12-03):** no banner or sound. The question shows in the app instead (the walkthrough card or the Questions badge). With the phone locked or the app in the background, notifications still show as before.
+
+## New-production questions (2026-12-03)
+
+Asked for at the end of the iPhone walkthrough (step 15). Tapping **+** now asks one question per page, then sets the production up from the answers. It only asks; it never decides anything for you.
+
+1. Project name.
+2. How many camera angles (1–8), with a name for each. Suggested names are Wide, Close, Side…
+3. Will this have b-roll? Yes or No.
+   - Yes adds a "B-roll" card on Progress, with a Record button that opens the camera in b-roll mode.
+   - The Record tab opens even before any songs are added.
+4. Which songs: pick audio files from Files.
+5. Which part of each song: whole song, or "Pick part" (the same part picker as on Record).
+
+- **Leaving early:** "Finish later" keeps whatever has been answered so far.
+- **Checked in the simulator:** pages 1–4 and "Skip for now". The production opened with 3 setups and the b-roll card. Record from the b-roll card opened in b-roll mode. The test production was deleted afterward.
+- **Not checked yet:** importing songs and page 5 (the simulator has no audio files in Files).
+- **Tests:** backend 77, panel 15, Kit 22 all pass.

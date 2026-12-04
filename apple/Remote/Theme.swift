@@ -36,10 +36,16 @@ extension View {
 
 /// The one filled button on a screen.
 struct PrimaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.body.weight(.semibold)).foregroundStyle(.white)
-            .padding(.vertical, 12).padding(.horizontal, 18).frame(maxWidth: .infinity)
-            .background(Theme.accent.opacity(configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    func makeBody(configuration: Configuration) -> some View { Filled(configuration: configuration) }
+    private struct Filled: View {
+        let configuration: Configuration
+        @Environment(\.isEnabled) private var enabled
+        var body: some View {
+            configuration.label.font(.body.weight(.semibold)).foregroundStyle(.white)
+                .padding(.vertical, 12).padding(.horizontal, 18).frame(maxWidth: .infinity)
+                .background(Theme.accent.opacity(configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .opacity(enabled ? 1 : 0.4)
+        }
     }
 }
 
