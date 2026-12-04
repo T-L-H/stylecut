@@ -36,7 +36,7 @@ final class NotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotific
         OrientationLock.fullScreenVideo ? .allButUpsideDown : .portrait
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .sound, .list]
+        []   // StyleCut is open: the question already shows in the app (card / Questions badge), so no banner or sound
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         if let id = response.notification.request.content.userInfo["reviewItemId"] as? String {

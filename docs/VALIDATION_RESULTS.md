@@ -1068,3 +1068,4 @@ record…" is hidden for songs with no audio; "1 setups" → "1 setup"; the firs
   - Checked in the simulator on step 12: full screen opens and turns to landscape.
 - **Keyboard:** note boxes now close with Return (it no longer adds a new line), with a Done button above the keyboard, or by scrolling.
   - "Tap outside to close" was tried and dropped, because it blocked the player's full-screen button.
+- **Notifications while the app is open (2026-12-03):** no banner or sound. The question shows in the app instead (the walkthrough card or the Questions badge). With the phone locked or the app in the background, notifications still show as before.
