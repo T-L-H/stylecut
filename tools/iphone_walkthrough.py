@@ -48,15 +48,20 @@ def ffprobe(path: Path) -> dict:
 # ------------------------------------------------------------------ Mac-side checks
 
 def production() -> tuple[Path, dict] | tuple[None, None]:
-    # newest first: after deleting it on the phone and starting over, the Mac still has the old copy
+    # newest first: after deleting it on the phone and starting over, the Mac still has the old copy. An empty one
+    # made by accident right after the real one (live: two "iPhone Test" 23 s apart) must not hide it.
+    found = []
     for pj in sorted((ROOT / "Productions").glob("*/Production.json"), key=lambda q: q.stat().st_mtime, reverse=True):
         try:
             doc = json.loads(pj.read_text())
         except (OSError, json.JSONDecodeError):
             continue
         if doc.get("production", {}).get("name", "").strip().lower() == PROD_NAME.lower():
-            return pj.parent, doc
-    return None, None
+            found.append((pj.parent, doc))
+    for d, doc in found:
+        if doc.get("songs") or doc.get("angles") or doc.get("takes"):
+            return d, doc
+    return found[0] if found else (None, None)
 
 
 def check_production(_s):
