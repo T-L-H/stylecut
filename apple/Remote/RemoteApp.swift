@@ -390,6 +390,9 @@ struct RecordView: View {
     @State private var calibrationIntro = false
     /// Shown for a few seconds after a calibration take is kept.
     @State private var calibrationSent = false
+    /// Recording b-roll: plain video with no music (picked in the song menu).
+    @State private var broll = false
+    @State private var brollSaved = false
     static let calibrationSec = 20.0
 
     struct PendingTake: Identifiable {
@@ -397,6 +400,7 @@ struct RecordView: View {
         let file: URL
         let sync: SyncMetadata
         let calibration: Bool
+        var broll = false
         let song: String
         let angle: String
     }
@@ -430,7 +434,7 @@ struct RecordView: View {
                         cameraControls
                     }
                     .padding(10).background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    ForEach(model.audio.warnings, id: \.self) {
+                    ForEach(broll ? [] : model.audio.warnings, id: \.self) {
                         Label($0, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Theme.warn)
                             .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
@@ -440,7 +444,7 @@ struct RecordView: View {
                         Text("\(n)").font(.system(size: 120, weight: .bold, design: .rounded)).monospacedDigit()
                             .foregroundStyle(.white).shadow(radius: 8)
                             .contentTransition(.numericText(countsDown: true))
-                            .accessibilityLabel("Song starts in \(n)")
+                            .accessibilityLabel(broll ? "Recording starts in \(n)" : "Song starts in \(n)")
                         Spacer()
                     }
                     if isRecording && rec.isCalibration {
@@ -468,6 +472,9 @@ struct RecordView: View {
                 MoveCameraCard(angle: to, image: model.referenceImage(for: to)) {
                     angleId = m.angle; songId = m.song; pendingMove = nil
                 } stay: { pendingMove = nil }
+            } else if brollSaved {
+                Label("B-roll saved: it goes to the Mac with your takes", systemImage: "checkmark.circle.fill")
+                    .font(.callout).foregroundStyle(Theme.ok).padding(.horizontal)
             } else if calibrationSent {
                 Label("Calibration sent: the Mac measures your headphone delay from it", systemImage: "checkmark.circle.fill")
                     .font(.callout).foregroundStyle(Theme.ok).padding(.horizontal)
@@ -478,17 +485,21 @@ struct RecordView: View {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 6) {
                     Menu {
-                        Picker("Song", selection: $songId) {
+                        Picker("Song", selection: Binding(get: { broll ? nil : songId }, set: { songId = $0; broll = false })) {
                             ForEach(model.current?.manifest.songs ?? []) { s in
                                 Text("\(s.name) · take \(model.current?.nextTakeNumber(song: s.songId, angle: angleId ?? "") ?? 1)").tag(Optional(s.songId))
                             }
                         }
                         Divider()
-                        if let s = song, s.audioAssetId != nil, s.durationSec != nil {
+                        Button { broll = true } label: { Label(broll ? "B-roll (no music) ✓" : "B-roll (no music)", systemImage: "video") }
+                        if !broll, let s = song, s.audioAssetId != nil, s.durationSec != nil {
                             Button { clipping = s } label: { Label("Part to record…", systemImage: "scissors") }
                         }
                         Button { importing = true } label: { Label("Add songs…", systemImage: "plus") }
-                    } label: { chip(icon: "music.note", text: song.map { $0.name + (SongClip.label($0).map { " · " + $0 } ?? "") } ?? "Song") }
+                    } label: {
+                        if broll { chip(icon: "video", text: "B-roll") }
+                        else { chip(icon: "music.note", text: song.map { $0.name + (SongClip.label($0).map { " · " + $0 } ?? "") } ?? "Song") }
+                    }
                     Menu {
                         Picker("Setup", selection: $angleId) {
                             ForEach(model.current?.manifest.angles ?? []) { Text($0.name).tag(Optional($0.angleId)) }
@@ -517,6 +528,7 @@ struct RecordView: View {
         }
         .padding(.bottom, 8)
         .onAppear {
+            if let j = model.recordJump { angleId = j.angle; songId = j.song; broll = false; model.recordJump = nil }
             angleId = angleId ?? model.current?.nextMissing()?.angle ?? model.current?.manifest.angles.first?.angleId
             songId = songId ?? model.current?.nextMissing(angle: angleId)?.song ?? model.current?.manifest.songs.first?.songId
             prepareCamera()
@@ -524,12 +536,13 @@ struct RecordView: View {
         .onDisappear { cancelCountdown() }
         .onChange(of: model.recordJump) { _, j in
             guard let j else { return }
-            angleId = j.angle; songId = j.song; pendingMove = nil; model.recordJump = nil
+            angleId = j.angle; songId = j.song; broll = false; pendingMove = nil; model.recordJump = nil
         }
         .onChange(of: rec.songPositionSec) { _, pos in
             // stop by itself at the end of the part picked (or the end of the song)
             guard isRecording else { return }
             if rec.isCalibration { if pos >= Self.calibrationSec + 0.5 { Task { await stop() } }; return }   // after the last click
+            if rec.isBroll { return }   // b-roll runs until you stop it
             guard let s = song, let end = s.recordEndSec ?? s.durationSec else { return }
             if pos >= end + 0.3 { Task { await stop() } }
         }
@@ -599,9 +612,9 @@ struct RecordView: View {
     }
 
     /// Counts down (with a tap on the phone each second) so the performer can get into place, then starts the take.
-    func startAfterCountdown(calibration: Bool = false) {
+    func startAfterCountdown(calibration: Bool = false, broll: Bool = false) {
         var url: URL?
-        if !calibration {
+        if !calibration && !broll {
             guard let s = songId, let u = model.songAudioURL(s) else { model.lastError = "This song has no audio file yet. Add it with ⋯ → Edit songs & setups."; return }
             url = u
         }
@@ -615,7 +628,8 @@ struct RecordView: View {
                 if Task.isCancelled { return }
             }
             countdown = nil
-            rec.start(songURL: url, fromSec: calibration ? 0 : (song?.recordStartSec ?? 0), audio: model.audio, calibration: calibration)
+            rec.start(songURL: url, fromSec: calibration || broll ? 0 : (song?.recordStartSec ?? 0), audio: model.audio,
+                      calibration: calibration, broll: broll)
         }
     }
 
@@ -644,24 +658,33 @@ struct RecordView: View {
             if countdown != nil {
                 RecordButton(recording: true) { cancelCountdown() }.accessibilityLabel("Cancel countdown")
             } else {
-                RecordButton(recording: false) { startAfterCountdown() }
-                    .disabled(songId == nil || angleId == nil)
+                RecordButton(recording: false) { startAfterCountdown(broll: broll) }
+                    .disabled(!broll && (songId == nil || angleId == nil))
             }
         }
     }
 
     /// Stops the take and shows it for review; nothing is saved or sent until the user keeps it.
     func stop() async {
-        let calibration = rec.isCalibration
-        guard let result = await rec.stop(audio: model.audio), let s = songId, let a = angleId else { return }
+        let calibration = rec.isCalibration, isBroll = rec.isBroll
+        guard let result = await rec.stop(audio: model.audio) else { return }
+        if isBroll { review = PendingTake(file: result.0, sync: result.1, calibration: false, broll: true, song: "", angle: angleId ?? ""); return }
+        guard let s = songId, let a = angleId else { return }
         review = PendingTake(file: result.0, sync: result.1, calibration: calibration, song: s, angle: a)
     }
 
     func finish(_ t: PendingTake, keep: Bool) async {
         guard keep else {
             try? FileManager.default.removeItem(at: t.file)   // retake: same song and setup, countdown again
+            if t.broll { startAfterCountdown(broll: true); return }
             songId = t.song; angleId = t.angle
             startAfterCountdown(calibration: t.calibration)
+            return
+        }
+        if t.broll {
+            await model.addBroll(file: t.file)
+            withAnimation { brollSaved = true }
+            Task { try? await Task.sleep(for: .seconds(6)); withAnimation { brollSaved = false } }
             return
         }
         await model.addRecordedTake(song: t.song, angle: t.angle, file: t.file, sync: t.sync,
@@ -871,7 +894,7 @@ struct TakeReviewView: View {
     let done: (_ keep: Bool) -> Void
     var body: some View {
         VStack(spacing: 16) {
-            Text(take.calibration ? "Calibration take" : "Watch your take").font(.headline).padding(.top)
+            Text(take.calibration ? "Calibration take" : take.broll ? "Your b-roll" : "Watch your take").font(.headline).padding(.top)
             if take.calibration {
                 Text("You should hear your claps (the clicks were only in your headphones). Keep sends it to the Mac; "
                      + "Retake if you missed a lot of clicks.").font(.subheadline).foregroundStyle(.secondary)
@@ -969,11 +992,12 @@ struct MoveCameraCard: View {
 struct TakesView: View {
     @EnvironmentObject var model: RemoteModel
     @State private var open: Take?
+    @State private var openBroll: MediaAsset?
     var takes: [Take] { model.current?.manifest.takes ?? [] }
     var body: some View {
         List {
             Section {
-                Text("Every take you kept, by song. Tap one to watch it, make it your pick for that setup, or set it aside.")
+                Text("Every take you kept, by song, then your b-roll. Tap one to watch it, make it your pick for that setup, or set it aside.")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             if takes.filter({ !$0.isCalibration }).isEmpty {
@@ -988,6 +1012,26 @@ struct TakesView: View {
                     }
                 }
             }
+            let broll = (model.current?.manifest.assets ?? []).filter { $0.kind == "shared" && $0.category == "broll" }
+            if !broll.isEmpty {
+                Section {
+                    ForEach(Array(broll.enumerated()), id: \.element.assetId) { i, a in
+                        Button { openBroll = a } label: {
+                            HStack {
+                                Image(systemName: "video").foregroundStyle(.secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("B-roll \(i + 1)")
+                                    Text(TakeWords.transfer(a.transferState)).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                            }
+                        }.tint(.primary)
+                    }
+                } header: { Text("B-roll") } footer: {
+                    Text("Extra footage with no music. On the Mac it goes in Shared/broll, for any song.")
+                }
+            }
             let checks = takes.filter(\.isCalibration)
             if !checks.isEmpty {
                 Section {
@@ -998,6 +1042,15 @@ struct TakesView: View {
             }
         }
         .sheet(item: $open) { t in TakeDetail(takeId: t.takeId).presentationDetents([.large]) }
+        .sheet(item: $openBroll) { a in
+            VStack(spacing: 16) {
+                Text("B-roll").font(.headline).padding(.top)
+                if let p = model.current, let u = model.fileURL(for: a, in: p) { PreviewPlayer(url: u) }
+                else { Text("This clip is no longer on this iPhone (it is on the Mac).").foregroundStyle(.secondary) }
+                Text(TakeWords.transfer(a.transferState)).font(.subheadline).foregroundStyle(.secondary)
+                Spacer()
+            }.padding().presentationDetents([.large])
+        }
     }
     func angleIndex(_ t: Take) -> Int { model.current?.manifest.angles.firstIndex { $0.angleId == t.angleId } ?? 0 }
 }
@@ -1072,11 +1125,17 @@ struct TakeDetail: View {
                                 Label(t.status == "rejected" ? "Use it again" : "Set aside (don't use)", systemImage: t.status == "rejected" ? "arrow.uturn.backward" : "xmark")
                                     .frame(maxWidth: .infinity)
                             }.buttonStyle(.bordered)
+                            if !t.isCalibration {
+                                Button { dismiss(); model.recordJump = .init(song: t.songId, angle: t.angleId) } label: {
+                                    Label("Re-record", systemImage: "record.circle").frame(maxWidth: .infinity)
+                                }.buttonStyle(.bordered)
+                            }
                             Button { sharing = true } label: {
                                 Label("Also use in other songs…", systemImage: "square.on.square").frame(maxWidth: .infinity)
                             }.buttonStyle(.bordered)
                         }.controlSize(.large)
-                        Text("Your pick is the take the Mac puts in the edit for this song and setup. Set-aside takes stay on the Mac but are not used.")
+                        Text("Your pick is the take the Mac puts in the edit for this song and setup. Set-aside takes stay on the Mac but are not used. "
+                             + "Re-record opens the camera on this song and setup for a new take; this one stays until you set it aside.")
                             .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }.padding()
                 }

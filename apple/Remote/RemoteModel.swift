@@ -163,6 +163,28 @@ final class RemoteModel: ObservableObject {
     }
 }
 
+extension RemoteModel {
+    /// Saves a b-roll clip (no music, no song): shared footage in category "broll", for any song. It goes to the
+    /// Camera Roll and the Mac like a take and lands in Shared/broll there.
+    func addBroll(file: URL) async {
+        guard var p = current else { return }
+        do {
+            let n = p.manifest.assets.filter { $0.kind == "shared" && $0.category == "broll" }.count + 1
+            let asset = p.addAsset(kind: "shared", filename: "B-roll_\(n).mov", category: "broll")
+            let dest = mediaURL(asset.assetId, ext: "mov", in: p)
+            try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: file, to: dest)
+            if let i = p.manifest.assets.firstIndex(where: { $0.assetId == asset.assetId }) {
+                p.manifest.assets[i].byteSize = (try? FileManager.default.attributesOfItem(atPath: dest.path)[.size] as? Int) ?? nil
+                p.manifest.assets[i].sourceDeviceId = deviceId
+                p.manifest.assets[i].photosLocalIdentifier = await PhotosSaver.save(dest)
+                p.manifest.assets[i].transferState = "queued"
+            }
+            save(p)
+        } catch { lastError = "Could not save b-roll: \(error.localizedDescription)" }
+    }
+}
+
 enum PhotosSaver {
     /// Adds a copy to the Camera Roll (add-only permission). Returns the Photos local identifier.
     static func save(_ url: URL) async -> String? {

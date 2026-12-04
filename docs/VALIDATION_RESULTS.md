@@ -1051,3 +1051,13 @@ Phone, checked on the simulator: the first-run Record page adds a setup in place
 card; "Part to record…" opens the sheet. Fixed: songs without a saved length (older imports) now get it from the audio
 file when productions load (otherwise the sliders spanned 1 s and takes never stopped at the song's end); "Part to
 record…" is hidden for songs with no audio; "1 setups" → "1 setup"; the first-run rows read as plain text once done.
+
+## B-roll (no music) and Re-record (2026-12-03)
+
+- **B-roll:** the song menu on Record has "B-roll (no music)". The chip then reads "B-roll" and the headphone warning is hidden. Record counts down and films with no music until you stop it. Keep saves the clip as shared footage, category `broll`, for any song. It goes to the Camera Roll and the Mac like a take, and the Organizer files it in `Shared/broll`. B-roll never counts toward song progress. Picking a song leaves b-roll mode.
+- **Takes:** a "B-roll" section lists each clip and whether it is on the Mac. Tap one to watch it.
+- **Re-record:** the take screen has "Re-record". It opens Record with that take's song and setup for a new take; the old take stays until you set it aside.
+- **Checked:**
+  - Simulator: the menu, the chip, the warning hidden in b-roll, and Re-record jumping to Song 3 / Front Wide.
+  - Tests: backend 77, panel 15, Kit 22 all pass.
+  - Not yet checked on the real phone: filming b-roll (the simulator has no camera).
