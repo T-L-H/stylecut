@@ -1105,3 +1105,12 @@ Asked for at the end of the iPhone walkthrough (step 15). Tapping **+** now asks
 - Text that pointed at tabs ("the Reference tab", "the Learning tab") now points at Home. The tutorial page says "More tools".
 - Premiere was still running an older load of the panel (tabs, no Home). It was reloaded with UXP Developer Tools "Load & Watch", so later edits show up by themselves.
 - Checked in the browser preview: switching tools and going back to Home both work. Tests: backend 77, panel 15, Kit 22, all passing.
+
+## Premiere panel asks which production (2026-12-03)
+
+- Step 1 starts by asking "Which production?". It lists every production StyleCut Bridge has received from the phone, newest first. Each row shows the name, the counts (songs, camera angles, takes, b-roll) and the date, so productions with the same name can be told apart. Empty ones aren't listed.
+- The list refreshes every 5 seconds while it's showing, so a production you just made on the phone appears without reopening the panel.
+- Tap a row to open that production. "Choose a folder…" is still there as a fallback.
+- Once a production is open, step 1 has "Switch production", which brings the list back with a "Keep <name>" button.
+- Checked in the browser preview: the list showed 2 productions with the empty one hidden; picking one moved on to Import; Switch and Keep both worked. Premiere picked up the new version on its own through Load & Watch.
+- Tests: panel 18 (new: productions list, picker steps), backend 77, Kit 22.

@@ -31,9 +31,15 @@ const prod = { production: { productionId: "p1", name: "Ep.2 Live Session" }, so
   angles: ["Wide", "Side close-up", "Overhead", "Handheld"].map((name, i) => ({ angleId: `a${i}`, name })),
   takes: Array.from({ length: 32 }, (_, i) => ({ takeId: `t${i}`, songId: `s${i % 8}`, angleId: `a${i >> 3}`, takeNumber: 1, status: "ok" })),
   assets: [] };
-const settings = { tutorialSeen: !q.get("tour"), productionDir: at("footage") ? "/demo/Productions/Ep2" : null,
+const settings = { root: "/demo", tutorialSeen: !q.get("tour"), productionDir: at("footage") ? "/demo/Productions/Ep2" : null,
   imported: at("teach") ? { p1: "x" } : {} };
+const phoneProds = {
+  "Ep2": { production: { name: "Ep.2 Live Session", updatedAt: "2026-12-03T21:40:00Z" }, songs, angles: prod.angles, takes: prod.takes, assets: [{ category: "broll" }] },
+  "Rehearsal": { production: { name: "Rehearsal", updatedAt: "2026-12-02T18:05:00Z" }, songs: songs.slice(0, 2), angles: prod.angles.slice(0, 2), takes: prod.takes.slice(0, 4), assets: [] },
+  "Empty": { production: { name: "Test prod", updatedAt: "2026-12-03T10:00:00Z" }, songs: [], angles: [], takes: [], assets: [] },
+};
 const files = {
+  ...Object.fromEntries(Object.entries(phoneProds).map(([k, v]) => [`/demo/Productions/${k}/Production.json`, v])),
   "/demo/Productions/Ep2/Metadata/Reference.json": at("reused") ? { sequenceId: "r", sequenceName: "Midnight Drive — master", songId: "s0", reusedConfirmed: true, sessionId: "x",
     blueprintPath: at("replicate") ? "/bp.json" : undefined } : null,
   "/demo/Productions/Ep2/Metadata/Interpretation.json": at("replicate") ? { aiUsed: true, status: "2 unconfirmed reading(s) from local model llama3.1",
@@ -56,7 +62,7 @@ const files = {
     ] } : null,
 };
 const stubs = {
-  "./src/storage": { join: (...p) => p.join("/"), exists: async (p) => !!files[p], readJson: async (p) => files[p],
+  "./src/storage": { join: (...p) => p.join("/"), list: async (p) => (p === "/demo/Productions" ? Object.keys(phoneProds) : []), exists: async (p) => !!files[p], readJson: async (p) => files[p],
     loadSettings: async () => settings, saveSettings: async (x) => Object.assign(settings, x), writeJson: async () => {} },
   "./src/importer": { loadProduction: async () => prod },
   "./src/ppro": {}, "./src/backend": { Backend: class { async connect() {} async run(name) {

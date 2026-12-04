@@ -9,8 +9,20 @@ const prod = { production: { productionId: "p" }, songs, angles: [{ angleId: "a"
 const base = () => ({ prod, settings: { imported: { p: "x" } }, plans: [] });
 const cur = (S) => steps(S).filter((s) => s.state === "current").map((s) => [s.id, s.primary && s.primary.action]);
 
-test("no production: only 'open' is offered", () => {
-  assert.deepStrictEqual(cur({ prod: null, settings: {}, plans: [] }), [["footage", "open"]]);
+test("no production: asks which production from the phone first", () => {
+  const st = steps({ prod: null, settings: {}, plans: [], productions: [{ dir: "/x" }] })[0];
+  assert.strictEqual(st.title, "Which production?");
+  assert.ok(st.picker && st.state === "current" && !st.primary);
+  assert.deepStrictEqual(st.secondary.map((b) => b.action), ["open"]);
+  assert.match(steps({ prod: null, settings: {}, plans: [], productions: [] })[0].detail, /Nothing from your phone yet/);
+});
+test("an open production can be switched, and switching can be cancelled", () => {
+  const S = { prod: { ...prod, production: { productionId: "p", name: "Shoot" } }, settings: { imported: { p: "x" } }, plans: [] };
+  assert.ok(steps(S)[0].secondary.some((b) => b.action === "choose-production"));
+  S.choosing = true;
+  const st = steps(S)[0];
+  assert.ok(st.picker && st.state === "current");
+  assert.deepStrictEqual(st.secondary[0], { action: "choose-cancel", label: "Keep Shoot" });
 });
 test("production not imported: import first", () => {
   assert.deepStrictEqual(cur({ prod, settings: {}, plans: [] }), [["footage", "import"]]);

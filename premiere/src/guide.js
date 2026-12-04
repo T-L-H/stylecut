@@ -1,6 +1,6 @@
 // The panel's home screen: four steps, each with one main button. Pure (state in, steps out) so it is tested in
 // node; main.js renders it. Everything the steps do is also reachable under "Advanced tools".
-//   1 Bring in footage   2 Teach your style   3 Make the other songs   4 Approve on your phone
+//   1 Pick the production and bring in its footage   2 Teach your style   3 Make the other songs   4 Approve on your phone
 
 function targetSongs(S) {
   if (!S.prod) return [];
@@ -27,15 +27,19 @@ function steps(S) {
 
   const out = [];
 
-  // 1 ─ footage
-  out.push(!prod
-    ? { id: "footage", title: "Bring in your footage", state: "current",
-        detail: "Open the production folder StyleCut Bridge made on this Mac.",
-        primary: { action: "open", label: "Open production" } }
+  // 1 ─ footage: first ask which production from the phone (also when switching)
+  out.push(!prod || S.choosing
+    ? { id: "footage", title: "Which production?", state: "current", picker: true,
+        detail: (S.productions || []).length ? "Pick the shoot you recorded on your phone."
+          : "Nothing from your phone yet. Record on the phone with StyleCut Bridge running on this Mac, and it shows up here.",
+        primary: null,
+        secondary: [...(prod ? [{ action: "choose-cancel", label: `Keep ${prod.production.name || "this one"}` }] : []),
+                    { action: "open", label: "Choose a folder…" }] }
     : { id: "footage", title: "Bring in your footage", state: imported ? "done" : "current",
-        detail: `${prod.songs.length} songs · ${prod.angles.length} camera setups · ${prod.takes.length} takes`,
+        detail: `${prod.production.name ? `${prod.production.name} · ` : ""}${prod.songs.length} songs · ${prod.angles.length} camera setups · ${prod.takes.length} takes`,
         primary: imported ? null : { action: "import", label: "Import into Premiere" },
-        secondary: imported ? [{ action: "import", label: "Import new takes" }] : [] });
+        secondary: [...(imported ? [{ action: "import", label: "Import new takes" }] : []),
+                    { action: "choose-production", label: "Switch production" }] });
 
   // 2 ─ teach
   const teach = { id: "teach", title: "Teach your style" };

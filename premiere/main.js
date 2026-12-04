@@ -12,10 +12,11 @@ const lyricsMod = require("./src/lyrics");
 const reuse = require("./src/reuse");
 const { uuid } = require("./src/util");
 const guide = require("./src/guide");
+const productions = require("./src/productions");
 const { PAGES: TOUR } = require("./src/tutorial");
 
 const S = {
-  view: "guide", tour: null, settings: {}, prod: null, dir: null, backend: null, session: null,
+  view: "guide", tour: null, productions: [], choosing: false, settings: {}, prod: null, dir: null, backend: null, session: null,
   analysis: null, reference: null, blueprint: null, profile: null, techniques: [], plans: [],
   music: {}, busy: null, progress: 0, historyFilter: "all", mappingSong: null, caps: null, log: [],
 };
@@ -104,6 +105,19 @@ function deriveRoot(dir) {
   try { return `${require("os").homedir()}/StyleCut`; } catch (e) { return ""; }
 }
 
+// The phone's productions for step 1 (src/productions.js). Re-read every few seconds while the picker is showing, so a
+// production made on the phone appears without reopening the panel.
+async function refreshProductions() {
+  const root = (S.settings && S.settings.root) || deriveRoot(S.dir);
+  try { S.productions = await productions.scan(storage, root); } catch (e) { S.productions = []; }
+}
+setInterval(async () => {
+  if (S.view !== "guide" || S.busy || (S.prod && !S.choosing)) return;
+  const before = JSON.stringify(S.productions.map((r) => [r.dir, r.updatedAt, r.takes]));
+  await refreshProductions();
+  if (JSON.stringify(S.productions.map((r) => [r.dir, r.updatedAt, r.takes])) !== before) render();
+}, 5000);
+
 // ---------------------------------------------------------------- data loading
 async function loadProduction(dir) {
   S.dir = dir;
@@ -169,6 +183,9 @@ views.guide = () => {
       ${st.state === "done" ? `<div class="step-done"><span class="muted small grow">${esc(st.detail || "")}</span>${(st.secondary || []).map((b) => `<a ${b.advanced ? `data-advanced="${esc(b.advanced)}"` : `data-action="${esc(b.action)}"`}>${esc(b.label)}</a>`).join("")}</div>` : ""}
       ${st.state !== "current" ? "" : `<div class="step-body">
         <div class="muted">${esc(st.detail || "")}</div>
+        ${st.picker ? `<div class="picks">${S.productions.map((r) => `<div class="pick${r.dir === S.dir ? " on" : ""}" role="button" data-action="pick-production" data-dir="${esc(r.dir)}">
+          <span class="pick-name">${esc(r.name)}${r.dir === S.dir ? ' <span class="muted small">· open now</span>' : ""}</span>
+          <span class="muted small">${esc(r.detail)}${r.when ? ` · ${esc(r.when)}` : ""}</span></div>`).join("")}</div>` : ""}
         ${st.modePicker ? modePicker() : ""}
         ${st.songPicker && S.prod ? `<select id="ref-song" class="wide">${S.prod.songs.map((s) => `<option value="${s.songId}">${esc(s.name)}</option>`).join("")}</select>` : ""}
         ${st.list && st.list.length ? `<div class="list">${st.list.map((x) => `<div class="list-row"><span class="grow">${esc(x.name)}</span><span class="muted small">${esc(x.status)}</span></div>`).join("")}</div>` : ""}
@@ -542,8 +559,17 @@ const actions = {
     const dir = await storage.pickFolder();
     if (!dir) return;
     if (!(await storage.exists(storage.join(dir, "Production.json")))) return toast("That folder has no Production.json", true);
+    S.choosing = false;
     await task("Open", () => loadProduction(dir));
   },
+  "pick-production": (btn) => {
+    const dir = btn.dataset.dir;
+    S.choosing = false;
+    if (dir === S.dir) return render();
+    return task("Open", () => loadProduction(dir));
+  },
+  "choose-production": async () => { S.choosing = true; S.view = "guide"; S.advanced = false; await refreshProductions(); render(); },
+  "choose-cancel": () => { S.choosing = false; render(); },
   reload: () => task("Reload", () => loadProduction(S.dir)),
   import: () => task("Import", async (prog) => {
     S.lastImport = await importer.importProduction(S.dir, { onProgress: prog });
@@ -957,6 +983,7 @@ document.addEventListener("change", (ev) => {
       toast("Recovered an interrupted Learning Session. Resume it on Home, step 2.");
     } catch (e) { S.session = null; }
   }
+  await refreshProductions();
   S.advanced = false;   // always open on Home: the four steps, one button each
   if (!S.settings.tutorialSeen) S.tour = 0;
   render();
