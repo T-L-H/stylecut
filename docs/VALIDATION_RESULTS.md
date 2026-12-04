@@ -6,6 +6,21 @@
 > **Resolved (09:18):** the Keychain prompt was answered by hand; the rebuilt Bridge started the backend with the
 > tempo fix. Section D followed.
 
+## Bridge ignored every click: UI Assist's always-on Esc watcher (2026-12-03, fixed)
+
+- Symptom: the Bridge window ignored all clicks, even its close button, while every other app worked. Restarting it
+  did not help, and neither did opening it from Finder.
+- Measured: a click logger inside the Bridge showed no mouse events at all, and the app never saw itself become
+  inactive. Its main thread was idle. A one-button test app built the same way counted clicks, both the user's and
+  synthetic ones.
+- Bisected by starting the Bridge with one part off at a time and posting a click: only UI Assist mattered, and
+  within it only the global Esc key monitor installed at launch. With it on, macOS delivered no input to the
+  Bridge's window.
+- Fix: the Esc watcher is on only while the Bridge is acting in Premiere (`UIAssistRunner.handle`). Esc still stops
+  UI Assist during those steps. Checked: with every part on, a click reaches the Bridge.
+- Session capture adds a global input monitor while a learning session records. Watch for the same symptom there.
+- Earlier the same day, the lunch-time "can't click" was partly the computer-use overlay; this was the remaining cause.
+
 ## Takes hold only your footage; the song is placed from the phone's clock (2026-12-03)
 
 - You saw takes in Photos playing the song: each take had a second audio track with the app's own song playback.

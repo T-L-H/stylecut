@@ -55,14 +55,20 @@ final class UIAssistRunner: ObservableObject {
     }
 
     private var escMonitor: Any?
+    /// Esc anywhere aborts: the assist is switched off until the user enables it again. Watched only while the Bridge
+    /// is acting in Premiere: a global key monitor left on all the time stopped macOS from delivering any clicks or
+    /// key presses to the Bridge's own window (live 2026-12-03: the whole window, even its close button, ignored clicks).
+    private func watchEsc(_ on: Bool) {
+        if let m = escMonitor { NSEvent.removeMonitor(m); escMonitor = nil }
+        guard on else { return }
+        escMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            if e.keyCode == 53 { Task { @MainActor in self?.enabled = false; self?.status = "Stopped (Esc)" } }
+        }
+    }
     /// True while the Bridge itself clicks/types in Premiere: the session capture must not log those as the editor's.
     static var acting = false
 
     func start() {
-        // Esc anywhere aborts: the assist is switched off until the user enables it again.
-        escMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            if e.keyCode == 53 { Task { @MainActor in self?.enabled = false; self?.status = "Stopped (Esc)" } }
-        }
         try? FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: outbox, withIntermediateDirectories: true)
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in Task { @MainActor in await self?.poll() } }
@@ -134,7 +140,8 @@ final class UIAssistRunner: ObservableObject {
 
     private func handle(_ req: UIAssistRequest) async -> UIAssistResult {
         Self.acting = true
-        defer { Self.acting = false }
+        watchEsc(true)
+        defer { Self.acting = false; watchEsc(false) }
         if let why = req.refusalReason() { return .init(requestId: req.requestId, status: .refused, detail: why) }
         guard hasAccessibility else {
             return .init(requestId: req.requestId, status: .needsUser, detail: "Grant Accessibility permission to StyleCut Bridge")
