@@ -30,7 +30,7 @@ targets:
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "StyleCut records your performance audio for lip-sync alignment."
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "StyleCut saves each take to your Camera Roll."
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "StyleCut sends your footage to StyleCut Bridge on your Mac over your local network."
-        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
     info:
       path: Remote/Info.plist
       properties:

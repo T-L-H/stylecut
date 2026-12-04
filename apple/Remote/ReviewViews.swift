@@ -115,7 +115,7 @@ struct ReviewItemView: View {
                     media(it)
                     if it.kind == .confirm || it.kind == .watchEdit {
                         TextField(it.kind == .watchEdit ? "What should change? (needed for Needs changes)" : "Note (optional)", text: $note, axis: .vertical)
-                            .textFieldStyle(.roundedBorder).lineLimit(1...4)
+                            .textFieldStyle(.roundedBorder).lineLimit(1...4).dismissableKeyboard(text: $note)
                     }
                     buttons(it)
                     if let e = error { Text(e).foregroundStyle(.red).font(.callout) }
@@ -210,7 +210,7 @@ struct PreviewPlayer: View {
     @State private var player: AVPlayer?
     @State private var aspect: CGFloat = 9 / 16
     var body: some View {
-        VideoPlayer(player: player)
+        FullScreenCapablePlayer(player: player)
             .aspectRatio(aspect, contentMode: .fit)
             .frame(maxWidth: .infinity, maxHeight: UIScreen.main.bounds.height * 0.45)
             .task(id: url) {
@@ -223,6 +223,53 @@ struct PreviewPlayer: View {
                 player = AVPlayer(url: url)
             }
             .onDisappear { player?.pause() }
+    }
+}
+
+enum Keyboard {
+    static func hide() { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+}
+
+extension View {
+    /// A note box you can always get out of: Return closes the keyboard (no new lines), and a Done button sits above it.
+    func dismissableKeyboard(text: Binding<String>) -> some View {
+        self.submitLabel(.done)
+            .onChange(of: text.wrappedValue) { _, v in
+                if v.contains("\n") { text.wrappedValue = v.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces); Keyboard.hide() }
+            }
+            .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { Keyboard.hide() }.bold() } }
+    }
+}
+
+enum OrientationLock { static var fullScreenVideo = false }
+
+/// Apple's standard player inline, with its full-screen button; full screen may rotate to landscape.
+struct FullScreenCapablePlayer: UIViewControllerRepresentable {
+    let player: AVPlayer?
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let vc = AVPlayerViewController()
+        vc.delegate = context.coordinator
+        vc.allowsPictureInPicturePlayback = false
+        vc.player = player
+        return vc
+    }
+    func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
+        if vc.player !== player { vc.player = player }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
+        func playerViewController(_ vc: AVPlayerViewController,
+                                  willBeginFullScreenPresentationWithAnimationCoordinator c: UIViewControllerTransitionCoordinator) {
+            OrientationLock.fullScreenVideo = true
+        }
+        func playerViewController(_ vc: AVPlayerViewController,
+                                  willEndFullScreenPresentationWithAnimationCoordinator c: UIViewControllerTransitionCoordinator) {
+            c.animate(alongsideTransition: nil) { _ in
+                OrientationLock.fullScreenVideo = false
+                vc.view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
+                UIViewController.attemptRotationToDeviceOrientation()
+            }
+        }
     }
 }
 
@@ -313,6 +360,7 @@ struct WalkthroughGuide: View {
         if s.kind == .confirm {
             if rejecting {
                 TextField("What was wrong?", text: $note, axis: .vertical).lineLimit(1...3).textFieldStyle(.roundedBorder)
+                    .dismissableKeyboard(text: $note)
                 HStack {
                     Button("Cancel") { rejecting = false; note = "" }.buttonStyle(.bordered)
                     Button("Send “Not right”") { send(s, "reject") }.buttonStyle(.borderedProminent).tint(Theme.rec)

@@ -1061,3 +1061,10 @@ record…" is hidden for songs with no audio; "1 setups" → "1 setup"; the firs
   - Simulator: the menu, the chip, the warning hidden in b-roll, and Re-record jumping to Song 3 / Front Wide.
   - Tests: backend 77, panel 15, Kit 22 all pass.
   - Not yet checked on the real phone: filming b-roll (the simulator has no camera).
+
+## Full-screen video and the note keyboard (2026-12-03)
+
+- **Full screen:** the video preview (walkthrough steps, Takes, take review) now uses Apple's standard player, which has a full-screen button. In full screen the video can turn sideways; the rest of the app stays portrait.
+  - Checked in the simulator on step 12: full screen opens and turns to landscape.
+- **Keyboard:** note boxes now close with Return (it no longer adds a new line), with a Done button above the keyboard, or by scrolling.
+  - "Tap outside to close" was tried and dropped, because it blocked the player's full-screen button.
