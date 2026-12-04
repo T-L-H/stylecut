@@ -178,7 +178,9 @@ STEPS = [
                 "tap one to watch it and make it your pick. Looks right = both make sense without help. Note anything "
                 "still confusing."),
     dict(id="notify_setup", kind="confirm", title="9 · Notifications, part 1", delay_after=10,
-         detail="On the Questions list tap “Notify me when Premiere asks something” and allow it. Then tap “Looks right” "
+         detail="Hide this card, tap “‹ Productions” at the top left, then “Questions from Premiere” (the first row). "
+                "Tap “Notify me when Premiere asks something” and allow it (if that button isn't there, notifications are "
+                "already on). Come back to this card (Show), tap “Looks right” "
                 "here and lock your phone right away (leave StyleCut open, don't swipe it away). About 10 s later the "
                 "Mac sends the next question."),
     dict(id="notify_seen", kind="confirm", title="10 · Notifications, part 2",
