@@ -63,9 +63,28 @@ async function textScaleParams(item) {
     for (let k = 0; k < c.getParamCount(); k++) ps.push(c.getParam(k));
     const scale = ps.find((p) => p.displayName === "Scale");
     const hscale = ps.find((p) => p.displayName === "Horizontal Scale");
-    return scale ? { scale, hscale } : null;
+    const position = ps.find((p) => p.displayName === "Position");
+    return scale ? { scale, hscale, position } : null;
   }
   return null;
+}
+
+// A point param's value as [x, y] (PointF, {value: PointF} or an array), or null.
+async function paramPoint(param) {
+  let v = await safe(() => param.getStartValue(), null);
+  for (let k = 0; k < 3 && v && !Array.isArray(v) && !("x" in v) && v.value !== undefined; k++) v = v.value;
+  if (Array.isArray(v) && v.length >= 2 && v.every((n) => typeof n === "number")) return [v[0], v[1]];
+  if (v && typeof v.x === "number" && typeof v.y === "number") return [v.x, v.y];
+  return null;
+}
+
+// How far to move a word so its centre lands on the editor's word centre, as a change of its Text › Position.
+// gain: screen points per position unit on each axis, measured by a small probe move (the word sits inside a
+// graphic and a clip that are both scaled, so the ratio is not known in advance). Pure, for tests.
+function centreMove(ref, now, gain) {
+  const cx = (b) => b.x + b.width / 2, cy = (b) => b.y + b.height / 2;
+  const dx = cx(ref) - cx(now), dy = cy(ref) - cy(now);
+  return { dx, dy, ux: gain && Math.abs(gain.x) > 1e-9 ? dx / gain.x : 0, uy: gain && Math.abs(gain.y) > 1e-9 ? dy / gain.y : 0 };
 }
 
 async function paramNumber(param) {
@@ -258,14 +277,57 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
         }
       }
     }
+    // Live short2 (the editor, 2026-12-10): shrinking a word to fit pulled it off centre. The creator's Type-tool words
+    // have their anchor at the text's origin (Anchor Point 0,0), so Scale shrinks them towards that corner. The word
+    // is moved so its centre is where the centre of the editor's word was.
+    let moved = null;
+    if (tp && tp.position && box && plausible(box) && plausible(u.refBox)) {
+      const animatedPos = await safe(() => tp.position.isTimeVarying(), false);
+      let p = await paramPoint(tp.position);
+      const setPos = (q) => P.transactWith(proj, "StyleCut: centre word", () => [
+        tp.position.createSetValueAction(tp.position.createKeyframe(new ppro.PointF(q[0], q[1])), true)]);
+      const off = () => { const m = centreMove(u.refBox, box, null); return Math.max(Math.abs(m.dx), Math.abs(m.dy)); };
+      if (animatedPos || !p) {
+        if (off() > 3) u.detail = `${u.detail || typed.detail}; the word is ${off().toFixed(0)} pt off the editor's centre and its position is animated: centre it by hand`;
+      } else if (off() > 1.5) {
+        const start = p.slice();
+        // probe: a small move, to learn how far one unit of Position moves the word on screen
+        const unit = Math.max(Math.abs(p[0]), Math.abs(p[1])) <= 1.5 ? 0.01 : 10;
+        const probe = [p[0] + unit, p[1] + unit];
+        await setPos(probe);
+        const after = await measure();
+        const cx = (b) => b.x + b.width / 2, cy = (b) => b.y + b.height / 2;
+        const gain = after && plausible(after) ? { x: (cx(after) - cx(box)) / unit, y: (cy(after) - cy(box)) / unit } : null;
+        if (!gain || Math.abs(gain.x) < 0.05 || Math.abs(gain.y) < 0.05) {
+          await setPos(start);
+          box = await measure();
+          u.detail = `${u.detail || typed.detail}; could not tell how the word moves, so it was not centred`;
+        } else {
+          p = probe; box = after;
+          for (let round = 0; round < 3; round++) {
+            const m = centreMove(u.refBox, box, gain);
+            if (Math.max(Math.abs(m.dx), Math.abs(m.dy)) <= 1.5) break;
+            const next = [p[0] + m.ux, p[1] + m.uy];
+            await setPos(next);
+            const b = await measure();
+            if (!b || !plausible(b)) { await setPos(p); box = await measure(); break; }
+            p = next; box = b;
+          }
+          moved = { from: start, to: p };
+        }
+      }
+    }
     // Fitted: the new word's letters are as tall as the master word's (±4 %).
     const rw = boxW(box) / boxW(u.refBox), rh = boxH(box) / boxH(u.refBox);
     const capped = maxW && box && boxW(box) >= maxW * 0.9 && boxW(box) <= maxW * 1.02 && rh < 0.96;
     const fits = box && ((rh <= 1.04 && rh >= 0.96) || capped) && !(u.monitor && boxW(box) >= 0.97 * u.monitor.width);
-    u.fit = { reference: u.refBox, now: box, factor: fit, scale: scaled };
-    u.status = typed.textSeen && fits ? "verified" : "unverified";
+    u.fit = { reference: u.refBox, now: box, factor: fit, scale: scaled, moved };
+    const miss = box ? centreMove(u.refBox, box, null) : null;
+    const centred = !miss || Math.max(Math.abs(miss.dx), Math.abs(miss.dy)) <= 3;
+    u.status = typed.textSeen && fits && centred ? "verified" : "unverified";
     u.detail = `${u.detail || typed.detail}; size ${box ? `${(rw * 100).toFixed(0)} % × ${(rh * 100).toFixed(0)} %` : "not measured"} of the reference word` +
-      (scaled != null ? ` (text scale set to ${scaled.toFixed(1)})` : "");
+      (scaled != null ? ` (text scale set to ${scaled.toFixed(1)})` : "") +
+      (miss ? (centred ? (moved ? "; centred on the editor's word" : "") : `; ${Math.max(Math.abs(miss.dx), Math.abs(miss.dy)).toFixed(0)} pt off the editor's centre`) : "");
   } finally {
     await restoreBlend();
     await restore();
@@ -665,4 +727,4 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
   return lines;
 }
 
-module.exports = { runUIAssist, handleAnswers, maskAtPoint };
+module.exports = { runUIAssist, handleAnswers, maskAtPoint, _internal: { centreMove } };

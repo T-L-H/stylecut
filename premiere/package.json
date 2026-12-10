@@ -4,7 +4,7 @@
   "private": true,
   "description": "StyleCut Premiere Pro UXP panel",
   "scripts": {
-    "test": "node --test test/panel.test.js test/guide.test.js test/scale.test.js test/exporter.test.js test/productions.test.js test/testCard.test.js test/warp.test.js test/anchorQuestions.test.js test/lyricQuestions.test.js",
+    "test": "node --test test/panel.test.js test/guide.test.js test/scale.test.js test/exporter.test.js test/productions.test.js test/testCard.test.js test/warp.test.js test/anchorQuestions.test.js test/lyricQuestions.test.js test/wordCentre.test.js",
     "check": "for f in main.js src/*.js; do node --check $f || exit 1; done"
   },
   "devDependencies": {

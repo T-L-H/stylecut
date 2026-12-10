@@ -1,0 +1,20 @@
+// A word shrunk to fit is moved back so its centre is where the editor's word was (its anchor is the text's origin,
+// so Scale alone pulls it towards a corner).
+require("./shims");
+const test = require("node:test");
+const assert = require("node:assert");
+const { _internal: { centreMove } } = require("../src/uiassist");
+
+test("the move to the editor's centre follows the measured gain on each axis", () => {
+  const ref = { x: 680, y: 220, width: 113, height: 111 };          // centre 736.5, 275.5
+  const now = { x: 650, y: 250, width: 80, height: 40 };            // centre 690, 270
+  const m = centreMove(ref, now, { x: 500, y: -250 });             // y axis runs the other way on screen
+  assert.ok(Math.abs(m.dx - 46.5) < 1e-9 && Math.abs(m.dy - 5.5) < 1e-9);
+  assert.ok(Math.abs(m.ux - 0.093) < 1e-9 && Math.abs(m.uy + 0.022) < 1e-9);
+});
+
+test("without a gain nothing is moved", () => {
+  const m = centreMove({ x: 0, y: 0, width: 10, height: 10 }, { x: 5, y: 5, width: 10, height: 10 }, null);
+  assert.strictEqual(m.ux, 0);
+  assert.strictEqual(m.uy, 0);
+});
