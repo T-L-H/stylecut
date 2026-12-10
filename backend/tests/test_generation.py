@@ -587,3 +587,24 @@ def test_anchor_previews_show_your_master_and_both_readings(world, tmp_path):
         {"src": str(src), "startSec": 1.0, "durationSec": 2.0, "name": "a.mp4"},
         {"src": str(tmp_path / "missing.mp4"), "startSec": 0, "durationSec": 1, "name": "b.mp4"}]})
     assert t["made"] == ["a.mp4"] and "b.mp4" in t["failed"]
+
+
+def test_new_song_starts_where_the_creator_chose(world):
+    """Song startAtSec: the master's song time moves over to start there (not by sections), in Adaptive and Strict."""
+    p, songs, angles, takes, intro = world
+    s1, s2, _ = songs
+    seq = reference_sequence(p, songs, angles, intro)
+    ref_music = music_analysis(120, [("verse", 4), ("chorus", 4), ("verse", 4)])
+    blue = bp.build_blueprint(seq, p, s1["songId"], ref_music)
+    perf = [s for s in blue["slots"] if s["role"] == "performance"]
+    tgt_music = music_analysis(150, [("intro", 8), ("verse", 6), ("chorus", 4), ("verse", 6)])
+    m = mapping.auto_map(blue, p, s2["songId"])
+    p.song(s2["songId"])["startAtSec"] = 16.0
+    for mode in ("adaptive", "strict"):
+        pl = plan.build_plan(blue, m, p, s2["songId"], ref_music, tgt_music, mode=mode, fill_unmatched_sections=True)
+        by = {x["slotId"]: x for x in pl["placements"]}
+        ch = by[perf[1]["slotId"]]
+        lead = blue["songStartSec"]
+        assert abs(ch["startSec"] - (perf[1]["start"]["songSec"] + 16.0 - (blue["songInSec"] or 0) + lead)) < 1 / 30 + 1e-6, mode
+        assert not any("~" in x["slotId"] for x in pl["placements"])
+    del p.song(s2["songId"])["startAtSec"]

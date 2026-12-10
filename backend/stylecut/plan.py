@@ -77,13 +77,30 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
     fps = fps or blueprint.get("fps")
     entries = {e["slotId"]: e for e in mapping["entries"]}
     lead = blueprint.get("songStartSec", 0.0)
+    # The creator chose where this song starts (song "startAtSec"): the master's song time moves over by the same
+    # offset (the master's own song in-point lands there) instead of following sections; Adaptive still lands each
+    # cut and word on this song's own hits and beats (anchors) from there.
+    start_at = target.get("startAtSec")
+    if start_at is not None:
+        fill_unmatched_sections = False
+        shift = float(start_at) - float(blueprint.get("songInSec") or 0.0)
+
+        def map_time(ref, tgt, anchor):
+            s_ = anchor["songSec"]
+            if s_ < 0:
+                return s_, "absolute_lead_in", "high"
+            return s_ + shift, "song_start_offset", "high"
+    else:
+        map_time = map_song_time
     warnings: list[str] = []
     placements = []
 
     def _map_end(start_anchor, end_anchor):
         """A clip that ends on the first beat of a later section ends where its own section ends in this song, even
         when the song continues with a different section (or has no such section)."""
-        te = map_song_time(ref_music, tgt_music, end_anchor)
+        te = map_time(ref_music, tgt_music, end_anchor)
+        if start_at is not None:
+            return te
         sl, so = start_anchor.get("sectionLabel"), start_anchor.get("sectionOccurrence")
         crosses = (end_anchor.get("sectionLabel"), end_anchor.get("sectionOccurrence")) != (sl, so)
         at_start = end_anchor.get("beatInSection") is not None and abs(end_anchor["beatInSection"]) < 1e-3
@@ -101,7 +118,7 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             if e and e["status"] == "missing":
                 warnings.append(f"Slot {slot.get('name') or slot['slotId']}: {e['reason']}")
             return None
-        ts, m1, c1 = map_song_time(ref_music, tgt_music, start_anchor) if not forced else forced[0]
+        ts, m1, c1 = map_time(ref_music, tgt_music, start_anchor) if not forced else forced[0]
         label = slot.get("name") or slot["slotId"]
         if ts is None:
             sec = start_anchor.get("sectionLabel")
@@ -226,6 +243,8 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
         elif strict_cuts:
             # Strict: the master's own song times; trimmed (never stretched) at the end of the target song.
             s0, s1 = slot["start"]["songSec"], slot["end"]["songSec"]
+            if start_at is not None and s0 >= 0:
+                s0, s1 = s0 + shift, s1 + shift
             if tgt_len is not None and s0 >= tgt_len:
                 warnings.append(f"Slot {slot.get('name') or slot['slotId']} is after the end of this song (strict mode); left out.")
                 p = None
@@ -284,7 +303,7 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             else:
                 warnings.append(f"Target section {i} ({label or sec.get('cluster')}, "
                                 f"{sec['startSec']:.1f}-{sec['endSec']:.1f}s) has no reference counterpart and is not covered.")
-    transitions = _transitions(blueprint, ref_music, tgt_music, lead, fps)
+    transitions = _transitions(blueprint, ref_music, tgt_music, lead, fps, map_time)
     rej_tr = (rejected or {}).get("transitions") or []
     if rej_tr:
         keep = []
@@ -422,13 +441,13 @@ def _apply_rejections(p: dict, kinds: set, warnings: list) -> dict | None:
     return p
 
 
-def _transitions(blueprint, ref_music, tgt_music, lead, fps) -> list[dict]:
+def _transitions(blueprint, ref_music, tgt_music, lead, fps, map_time=map_song_time) -> list[dict]:
     """Each transition follows its cut (the edit point between the two clips) to the target song and keeps its length
     and alignment. atSec is the cut in top-sequence time; nest transitions are converted with the placements."""
     out = []
     for t in blueprint.get("transitions") or []:
         anchor_t = t.get("cut") or t["start"]
-        ts, m, c = map_song_time(ref_music, tgt_music, anchor_t)
+        ts, m, c = map_time(ref_music, tgt_music, anchor_t)
         if ts is None:   # its section is not in this song: the clips there were left out, so is the transition
             continue
         out.append({"trackKind": t["trackKind"], "trackIndex": t["trackIndex"], "matchName": t.get("matchName"),

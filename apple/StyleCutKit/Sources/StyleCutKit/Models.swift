@@ -37,6 +37,8 @@ public struct Song: Codable, Hashable, Identifiable, Sendable {
     /// The part of the song to record (seconds in the song file); nil = from the start / to the end.
     public var recordStartSec: Double? = nil
     public var recordEndSec: Double? = nil
+    /// Where a made song starts in this song (seconds); nil = follow the song's sections. Kept when the phone saves.
+    public var startAtSec: Double? = nil
 }
 
 public struct CameraSettings: Codable, Hashable, Sendable {
