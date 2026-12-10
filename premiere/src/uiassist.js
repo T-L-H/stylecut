@@ -491,7 +491,9 @@ async function replayStep(root, seq, u, req, signal) {
 function goalOf(u) {
   const where = `on the clip "${u.name || u.slotId}" at ${Number(u.atSec || 0).toFixed(2)} s (video track ${u.trackIndex + 1})`;
   if (u.action === "set_speed") return `set the speed ${where} to ${Math.round(u.speed * 100)} % in Clip › Speed/Duration`;
-  if (u.action === "object_mask") return `add an Object Mask on the performer ${where} (a red overlay on the person and an "Object Mask" entry in Effect Controls)`;
+  if (u.action === "object_mask") return u.maskImage
+    ? `add an Object Mask on the performer ${where}: the picture is the Program Monitor after the mask was made and tracked; done when a dotted outline (with a red tint) surrounds the performer, who may stand partly outside the frame, and not something else such as the couch`
+    : `add an Object Mask on the performer ${where} (an "Object Mask" entry in Effect Controls and, in the Program Monitor, a dotted outline around the performer, who may stand partly outside the frame; the red tint shows only while the mask is being made, not after tracking)`;
   if (u.action === "set_text") return u.text ? `replace the word shown ${where} with "${u.text}", same font and style, alone in the Program Monitor`
     : `show the word ${where} alone in the Program Monitor so it can be read`;
   return `replay the editor's recorded steps ${where}`;
@@ -509,14 +511,20 @@ async function runUIAssist(root, result, plan, referenceSequenceId, opts = {}) {
     const id = u.slotId + ":" + u.action + ":" + u.atSec;
     let r;
     try {
+      // Run 7: in a picture of the whole window the Program Monitor was too small to see the mask on a performer half
+      // out of frame ("a small purple object"); the Bridge's close-up of the monitor shows it.
       r = await opts.watch([{ id, goal: goalOf(u), bridgeDetail: u.detail, frontApp: u.frontApp, status: u.status,
-                              image: u.capture, before: u.action === "set_text" ? u.refCapture : undefined }]);
+                              image: u.maskImage || u.capture, before: u.action === "set_text" ? u.refCapture : undefined }]);
     } catch (e) { return false; }
     const w = r && r.available ? (r.results || {})[id] : null;
     if (!w || !w.aiUsed) return false;
     u.watcher = { verdict: w.verdict, seen: w.seen, cause: w.cause, recovery: w.recovery, sizeLooks: w.sizeLooks, tellUser: w.tellUser };
     if (w.verdict !== "done" && u.status === "verified") u.status = "unverified";   // e.g. a word clearly too small
-    if (w.verdict !== "done" && w.recovery === "retry" && !u.retried) {
+    // A tracked mask whose outline the watcher sees around the performer (Vision found only a "foreground object":
+    // a dark performer half out of frame) is verified by that look; no phone question needed.
+    if (w.verdict === "done" && u.action === "object_mask" && u.tracked && u.maskImage) { u.status = "verified"; u.review = false; }
+    // never for a mask already made: running the step again would add a second mask on the clip
+    if (w.verdict !== "done" && w.recovery === "retry" && !u.retried && !(u.action === "object_mask" && u.maskImage)) {
       u.retried = true;
       u.status = "pending";
       if (u.action === "set_text" && !u.text) u.readFirst = true;
@@ -675,6 +683,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
     if (restoreTracks) await safe(restoreTracks, null);
     u.bridgeStatus = res.status;
     u.detail = res.detail;
+    if (u.action === "object_mask" && res.maskSeen && res.frameImage) u.maskImage = storage.join(root, ".backend", "review", "media", res.frameImage);
     if (u.action === "set_speed" && res.status === "done") {
       // Verified through the API: the clip at this spot now plays at the requested speed and has its planned length.
       await new Promise((r) => setTimeout(r, 800));

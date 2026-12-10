@@ -124,9 +124,13 @@ class Anthropic:
         client = anthropic.Anthropic()   # credentials from `ant auth login` or ANTHROPIC_API_KEY
         content: list | str = user
         if images:
-            content = [{"type": "image", "source": {"type": "base64", "media_type": "image/png",
-                                                    "data": base64.standard_b64encode(Path(i).read_bytes()).decode()}}
-                       for i in images] + [{"type": "text", "text": user}]
+            def part(i):
+                data = Path(i).read_bytes()
+                # the Bridge's Program Monitor close-ups are JPEG; its window captures PNG
+                kind = "image/jpeg" if data[:3] == b"\xff\xd8\xff" else "image/png"
+                return {"type": "image", "source": {"type": "base64", "media_type": kind,
+                                                    "data": base64.standard_b64encode(data).decode()}}
+            content = [part(i) for i in images] + [{"type": "text", "text": user}]
         with client.messages.stream(
             model=self.model, max_tokens=16000, system=system,
             messages=[{"role": "user", "content": content}],
