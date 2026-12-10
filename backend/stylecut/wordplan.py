@@ -85,9 +85,11 @@ def _role(w: dict) -> str:
     return "line_last" if w["last"] else ("line_first" if w["first"] else "inside")
 
 
-def learn(layers: list[dict], sung: list[dict], music: dict | None, edit_start: float) -> dict:
+def learn(layers: list[dict], sung: list[dict], music: dict | None, edit_start: float,
+          transitions: list[dict] | None = None) -> dict:
     """layers: every text layer of the master: {id, track, start, end, text (None when unreadable)}, song seconds.
-    sung: sung_words() over the edit. Returns the creator's word rules (with the evidence), or rule "ask"."""
+    sung: sung_words() over the edit. transitions: the master's transitions {track, at (song s of the cut), name,
+    matchName, durationSec, alignment, singleSided}. Returns the creator's word rules (with the evidence), or "ask"."""
     for ly in layers:
         ly["_m"] = _match(ly, sung)
     by_track = Counter(ly["track"] for ly in layers if ly["_m"] is not None)
@@ -154,9 +156,54 @@ def learn(layers: list[dict], sung: list[dict], music: dict | None, edit_start: 
         "emphasis": {r: patterns[r] for r in emph_roles if r in patterns},
         "emphasisEvidence": dict(roles),
         "fixed": _fixed(layers, used, edit_start),
+        "transitions": _learn_transitions(main, sung, [t for t in transitions or [] if t.get("track") == main_track]),
     }
     for ly in layers:
         ly.pop("_m", None)
+    return rules
+
+
+def _line_keys(idx: int, n: int) -> list[tuple]:
+    """Where a word sits among the words shown for its line: counted from the end and from the start."""
+    return [("end", n - 1 - idx), ("start", idx)]
+
+
+def _learn_transitions(main: list[dict], sung: list[dict], transitions: list[dict]) -> dict:
+    """Which cuts between words get a transition, by the incoming word's place in its line (short2: Spherical Blur
+    into a line's last word, Mobius Zoom after the first word and into the second to last). A place counts when the
+    creator used it in at least half the lines that have it (and at least twice)."""
+    lines: dict[int, list[dict]] = {}
+    for ly in main:
+        if ly["_m"] is not None:
+            lines.setdefault(sung[ly["_m"]]["line"], []).append(ly)
+    pos = {}
+    for ws in lines.values():
+        ws.sort(key=lambda l: l["start"])
+        for i, ly in enumerate(ws):
+            pos[ly["id"]] = (i, len(ws))
+    keyed = []   # (transition, its keys)
+    for t in transitions:
+        inc = min(main, key=lambda l: abs(l["start"] - t["at"]), default=None)
+        if inc is None or abs(inc["start"] - t["at"]) > 2 * FRAME or inc["id"] not in pos:
+            continue
+        keyed.append((t, set(_line_keys(*pos[inc["id"]]))))
+    # Greedy: the place that explains the most transitions first, then what is left (short2's lines all had 5 words,
+    # so "into the last word" also read as "fifth word"; that mirror explains nothing more and is dropped).
+    rules = {}
+    left = list(keyed)
+    while left:
+        counts = Counter(k for _, ks in left for k in ks)
+        # ties: the place nearer an edge of the line (the 2nd word rather than the 4th from the end), then the end
+        k, c = max(counts.items(), key=lambda kv: (kv[1], -kv[0][1], kv[0][0] == "end"))
+        eligible = sum(1 for ws in lines.values() if len(ws) >= 2 and k[1] < len(ws) and (len(ws) - 1 - k[1] if k[0] == "end" else k[1]) >= 1)
+        if c < 2 or c < 0.5 * max(1, eligible):
+            break
+        ts = [t for t, ks in left if k in ks]
+        look = Counter((t.get("name"), t.get("matchName"), round(t.get("durationSec") or 0, 3), t.get("alignment"),
+                        bool(t.get("singleSided"))) for t in ts).most_common(1)[0][0]
+        rules[f"{k[0]}{k[1]}"] = {"name": look[0], "matchName": look[1], "durationSec": look[2], "alignment": look[3],
+                                  "singleSided": look[4], "count": c, "lines": eligible, "rank": len(rules)}
+        left = [(t, ks) for t, ks in left if k not in ks]
     return rules
 
 
@@ -168,7 +215,7 @@ def _fixed(layers: list[dict], used: set, edit_start: float) -> list[dict]:
 
 def plan(rules: dict, sung: list[dict], music: dict | None, edit_start: float, edit_end: float) -> dict:
     """The new song's words: {events: [{text, start, end, template, track, kind}], questions}. Song seconds."""
-    events, questions, skipped = [], [], []
+    events, questions, skipped, transitions_out = [], [], [], []
     if rules.get("rule") != "sung_words":
         questions.append({"topic": "words", "text": "How do you pick the words you put on screen?", "why": rules.get("why")})
     else:
@@ -224,13 +271,32 @@ def plan(rules: dict, sung: list[dict], music: dict | None, edit_start: float, e
                     events.append({"kind": "emphasis", "text": text, "start": round(s0, 4),
                                    "end": round(min(edit_end, s0 + e["dur"]), 4), "template": e["id"], "track": e["track"],
                                    "sung": i, "anchoredTo": st0["kind"] or "word"})
+    # transitions between the new words, by the same places in each line
+    tr_rules = rules.get("transitions") or {}
+    if tr_rules:
+        order = sorted(tr_rules, key=lambda k: tr_rules[k].get("rank", 0))
+        words_ev = [e for e in events if e["kind"] == "word"]
+        by_line: dict[int, list[dict]] = {}
+        for e in words_ev:
+            by_line.setdefault(sung[e["sung"]]["line"], []).append(e)
+        for ws in by_line.values():
+            ws.sort(key=lambda e: e["start"])
+            for i, e in enumerate(ws):
+                if i == 0:
+                    continue
+                keys = {f"{a}{b}" for a, b in _line_keys(i, len(ws))}
+                k = next((k for k in order if k in keys), None)
+                if k:
+                    r = tr_rules[k]
+                    transitions_out.append({"at": e["start"], "track": rules["mainTrack"], "place": k,
+                                            **{x: r[x] for x in ("name", "matchName", "durationSec", "alignment", "singleSided")}})
     for f in rules.get("fixed") or []:
         s0 = edit_start + f["fromEditStart"]
         if s0 < edit_end:
             events.append({"kind": "fixed", "text": f.get("text"), "start": round(s0, 4),
                            "end": round(min(edit_end, s0 + f["dur"]), 4), "template": f["id"], "track": f["track"]})
     events.sort(key=lambda e: (e["start"], e["track"]))
-    return {"events": events, "questions": questions, "skipped": skipped,
+    return {"events": events, "questions": questions, "skipped": skipped, "transitions": transitions_out,
             "summary": {"words": sum(1 for e in events if e["kind"] == "word"),
                         "emphasis": sum(1 for e in events if e["kind"] == "emphasis"),
                         "fixed": sum(1 for e in events if e["kind"] == "fixed")}}

@@ -530,9 +530,12 @@ def words_from_scratch(p: dict, blueprint: dict, words: dict) -> dict:
     before = len(p.get("transitions") or [])
     p["transitions"] = [t for t in p.get("transitions") or []
                         if not (t.get("trackKind") == "video" and (t.get("sequenceId") or top, t.get("trackIndex")) in word_tracks)]
-    if len(p["transitions"]) < before:
-        p["warnings"].append(f"{before - len(p['transitions'])} transition(s) between the master's words left out: "
-                             "the new song's words fall at other cuts.")
+    for t in words.get("transitions") or []:
+        p["transitions"].append({"trackKind": "video", "trackIndex": t["track"], "matchName": t.get("matchName"),
+                                 "name": t.get("name"), "sequenceId": top, "atSec": round(snap(t["seqSec"], fps), 6),
+                                 "isCut": True, "alignment": t.get("alignment"), "singleSided": bool(t.get("singleSided")),
+                                 "durationSec": t["durationSec"], "mappingMethod": f"words_from_scratch:{t['place']}",
+                                 "confidence": "medium"})
     for sk in words.get("skipped") or []:
         p["warnings"].append(f"Word {sk['text']}: no emphasis copies ({sk['why']}).")
     sm = words.get("summary") or {}

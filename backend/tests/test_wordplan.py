@@ -70,3 +70,17 @@ def test_the_plan_gets_one_layer_per_new_word():
     assert all(q["text"]["original"] == "OK" for q in texts if q["trackIndex"] == 1)
     assert [q["text"]["text"] for q in texts if q["trackIndex"] == 2] == ["MAMA"]
     assert any(q["role"] == "performance" for q in out["placements"])
+
+
+def test_word_transitions_follow_the_place_in_the_line():
+    # the creator puts a blur into each line's last word (and a zoom nowhere in particular): the new song gets the
+    # blur into its own lines' last words, the one-off zoom is not a rule
+    tr = [{"track": 1, "at": 11.4, "name": "Blur", "matchName": "B", "durationSec": 0.3, "alignment": 0.5},
+          {"track": 1, "at": 13.9, "name": "Blur", "matchName": "B", "durationSec": 0.3, "alignment": 0.5},
+          {"track": 1, "at": 10.6, "name": "Zoom", "matchName": "Z", "durationSec": 0.2, "alignment": 0.5}]
+    r = wordplan.learn(_layers(), wordplan.sung_words(MASTER, 10, 16), MUSIC, 10.0, tr)
+    assert list(r["transitions"]) == ["end0"] and r["transitions"]["end0"]["name"] == "Blur"
+    new = _lyr([[("Calling", 20.0), ("you", 20.4), ("dumb", 20.8)], [("Eating", 22.0), ("off", 22.4), ("streets", 22.8)]])
+    out = wordplan.plan(r, wordplan.sung_words(new, 20, 26), None, 20.0, 26.0)
+    words = {e["start"]: e["text"] for e in out["events"] if e["kind"] == "word"}
+    assert sorted(words[t["at"]] for t in out["transitions"]) == ["DUMB", "STREETS"]

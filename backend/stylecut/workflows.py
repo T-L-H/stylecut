@@ -1333,8 +1333,14 @@ def _word_events(prod_dir: Path, prod: Production, blue: dict, song_id: str) -> 
         t = s.get("text") or {}
         layers.append({"id": s["slotId"], "track": s["trackIndex"], "start": s["start"]["songSec"],
                        "end": s["end"]["songSec"], "text": t.get("original") if t.get("readable", True) else None})
+    top = blue.get("referenceSequenceId")
+    trans = [{"track": t["trackIndex"], "at": (t.get("cut") or t["start"])["songSec"], "name": t.get("name"),
+              "matchName": t.get("matchName"), "durationSec": t.get("durationSec"), "alignment": t.get("alignment"),
+              "singleSided": t.get("singleSided")}
+             for t in blue.get("transitions") or []
+             if t.get("trackKind") == "video" and (t.get("sequenceId") or top) == top and (t.get("cut") or t["start"]).get("songSec") is not None]
     ref_sung = wordplan.sung_words(load_lyrics(prod_dir, ref_id), song_in, song_in + length - lead)
-    rules = wordplan.learn(layers, ref_sung, load_music(prod_dir, ref_id), song_in)
+    rules = wordplan.learn(layers, ref_sung, load_music(prod_dir, ref_id), song_in, trans)
     song = prod.song(song_id)
     start = float(song.get("startAtSec") if song.get("startAtSec") is not None else song_in)
     end = start + length - lead
@@ -1343,6 +1349,8 @@ def _word_events(prod_dir: Path, prod: Production, blue: dict, song_id: str) -> 
     seq0 = lead - start
     for e in out["events"]:
         e["seqStart"], e["seqEnd"] = round(e["start"] + seq0, 4), round(e["end"] + seq0, 4)
+    for t in out["transitions"]:
+        t["seqSec"] = round(t["at"] + seq0, 4)
     return {"rules": rules, **out, "layers": [l["id"] for l in layers], "masterWords": len(ref_sung), "songWords": len(tgt_sung)}
 
 
