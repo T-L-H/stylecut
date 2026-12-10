@@ -71,3 +71,17 @@ def test_annotate_record_and_questions():
     assert rec2["anchorRules"]["cut"] == {**rec2["anchorRules"]["cut"], "rule": "hit", "source": "you"}
     assert anchors.open_questions(rec2) == []
     assert anchors.slot_anchors(rec2)["s0"]["start"]["type"] == "hit"
+
+
+def test_the_start_and_end_of_the_edit_are_not_anchored():
+    from stylecut import anchors
+    bp = {"fps": 30.0, "slots": [
+        {"slotId": "a", "role": "performance", "trackKind": "video", "start": {"absSec": 0.0, "songSec": 16.0},
+         "end": {"absSec": 13.0, "songSec": 29.0}},
+        {"slotId": "b", "role": "performance", "trackKind": "video", "start": {"absSec": 4.1, "songSec": 20.1},
+         "end": {"absSec": 13.0, "songSec": 29.0}},
+        {"slotId": "t", "role": "text", "trackKind": "video", "start": {"absSec": 0.0, "songSec": 16.0},
+         "end": {"absSec": 0.4, "songSec": 16.4}}]}
+    ev = {(s["slotId"], e) for _, s, e, _ in anchors._events(bp)}
+    assert ev == {("b", "start"), ("t", "end")}
+

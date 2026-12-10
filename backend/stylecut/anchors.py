@@ -128,6 +128,15 @@ def describe(a: dict, fps: float | None = None) -> str:
 
 def _events(blueprint: dict) -> list[tuple[str, dict, str, dict]]:
     """(decision kind, slot, "start" | "end", anchor) for every cut and text edge in the master."""
+    # Live finding (2026-12-09, short2): an edge at the very start or end of the master is not a cut or a timed word,
+    # it is where the edit begins or ends; anchoring it to a beat left a gap at 0:00 in the made song.
+    frame = 1.0 / (blueprint.get("fps") or 30.0)
+    seq_end = max((x["end"]["absSec"] for x in blueprint["slots"] if (x.get("end") or {}).get("absSec") is not None), default=None)
+
+    def edge(a):
+        t = a.get("absSec")
+        return t is not None and (t <= frame or (seq_end is not None and t >= seq_end - frame))
+
     out = []
     for s in blueprint["slots"]:
         if s["role"] == "song_audio" or s["start"].get("songSec") is None or s["start"]["songSec"] < 0:
@@ -135,8 +144,9 @@ def _events(blueprint: dict) -> list[tuple[str, dict, str, dict]]:
         kind = "text" if s["role"] == "text" else ("cut" if s["trackKind"] == "video" else None)
         if not kind:
             continue
-        out.append((kind, s, "start", s["start"]))
-        if kind == "text" and s.get("end"):
+        if not edge(s["start"]):
+            out.append((kind, s, "start", s["start"]))
+        if kind == "text" and s.get("end") and not edge(s["end"]):
             out.append((kind, s, "end", s["end"]))
     return out
 
@@ -177,6 +187,8 @@ def annotate(record: dict, blueprint: dict, ref_music: dict | None, previous_rul
                 a[edge]["says"] = describe(a[edge], fps)
         if a:
             d["anchor"] = a
+        else:
+            d.pop("anchor", None)   # e.g. an edge that turned out to be the start of the edit
     return record
 
 

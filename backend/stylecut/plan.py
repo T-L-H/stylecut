@@ -138,11 +138,15 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
                 w.append(note)
             if slot["role"] == "text" and anc.get("end"):
                 te2, how2, note2 = anc_mod.place(te, anc.get("end"), tgt_music)
-                if how2 and te2 > ts:
+                # live (short2): a 0.23 s word whose start follows a kick and end a beat collapsed to one frame in
+                # movinoug (no kick there, so both edges found the same beat). An end that leaves less than half the
+                # master's length is not used: the word keeps the master's length from its start.
+                ref_len_ = end_anchor["absSec"] - start_anchor["absSec"]
+                if how2 and te2 - ts >= max(1.0 / fps if fps else 0.01, 0.5 * ref_len_):
                     te, m2 = te2, how2
                 if note2 and note2 != note:
                     w.append(note2)
-            if te <= ts:
+            if te - ts < (1.0 / fps if fps else 0.01):
                 te = ts + (end_anchor["absSec"] - start_anchor["absSec"])
         seq_s, seq_e = snap(ts + seq0, fps), snap(te + seq0, fps)
         if tgt_music and te > tgt_music["durationSec"] + 0.5 and slot["role"] != "song_audio":
