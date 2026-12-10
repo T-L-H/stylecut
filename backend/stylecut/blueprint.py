@@ -276,6 +276,25 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
                                 "alignment": round((cut - s) / dur, 4) if cut is not None and dur > 0 else None,
                                 "singleSided": (not t.get("hasIncomingClip", True)) or (not t.get("hasOutgoingClip", True)),
                                 "durationSec": dur, "source": "project_file" if from_file is not None else "api"})
+    # Learning again takes a new snapshot, whose clip refs are new: a clip that is still there (same sequence, track,
+    # times and name) keeps its previous slot id, so what is keyed by it survives (the words StyleCut Bridge read on
+    # screen in MasterWords.json, phone answers). Live (short2, 2026-12-10): "Learn again" lost all 32 read words.
+    if previous:
+        def slot_key(x: dict) -> tuple:
+            return (x.get("sequenceId"), x["trackKind"], x["trackIndex"], round(x["start"]["absSec"], 3),
+                    round(x["end"]["absSec"], 3), x.get("name"))
+        old_ids: dict[tuple, list[str]] = defaultdict(list)
+        for x in previous.get("slots") or []:
+            try:
+                old_ids[slot_key(x)].append(x["slotId"])
+            except (KeyError, TypeError):
+                continue
+        taken = set()
+        for x in slots:
+            ids = old_ids.get(slot_key(x))
+            if ids and ids[0] not in taken:
+                x["slotId"] = ids.pop(0)
+                taken.add(x["slotId"])
     if pf:
         warnings.append("Transitions and Object Masks were read from the saved project file; save the project before "
                         "analysing so changes since the last save are included.")

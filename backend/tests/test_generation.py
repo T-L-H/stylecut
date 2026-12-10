@@ -625,3 +625,28 @@ def test_new_song_starts_where_the_creator_chose(world):
         assert not any("not covered" in w for w in pl["warnings"]), mode
         assert not any("~" in x["slotId"] for x in pl["placements"])
     del p.song(s2["songId"])["startAtSec"]
+
+
+def test_learning_again_keeps_slot_ids(world):
+    """A new snapshot gives every clip a new ref. Learning again must keep each clip's slot id (same sequence, track,
+    times and name), or the words StyleCut Bridge read on screen (MasterWords.json, keyed by slot id) are lost
+    (live short2, 2026-12-10: "no on-screen word could be matched to a sung word" after Learn again)."""
+    import copy
+    p, songs, angles, takes, intro = world
+    s1 = songs[0]
+    seq = reference_sequence(p, songs, angles, intro)
+    music = music_analysis(120, [("verse", 4), ("chorus", 4), ("verse", 4)])
+    first = bp.build_blueprint(seq, p, s1["songId"], music)
+    again = copy.deepcopy(seq)
+    n = 0
+    for t in again.get("videoTracks", []) + again.get("audioTracks", []):
+        for c in t.get("items") or t.get("clips") or []:
+            if c.get("ref"):
+                c["ref"] = f"clip-new{n}"
+                n += 1
+    assert n
+    second = bp.build_blueprint(again, p, s1["songId"], music, previous=first)
+    assert [s["slotId"] for s in second["slots"]] == [s["slotId"] for s in first["slots"]]
+    assert second["version"] == first["version"] + 1
+    fresh = bp.build_blueprint(again, p, s1["songId"], music)   # no previous: the new refs
+    assert any(s["slotId"].startswith("clip-new") for s in fresh["slots"])
