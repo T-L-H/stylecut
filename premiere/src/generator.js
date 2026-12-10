@@ -1262,7 +1262,7 @@ async function buildSequence(live, plan, mine, ctx) {
 
 // opts.retryDelaysSec: back-off for steps Premiere refuses (tests shorten it).
 // onProgress(fraction, label): label names the phase that just finished.
-async function generate(productionDir, plan, blueprint, { onProgress, signal, retryDelaysSec, fileSubclips = true } = {}) {
+async function generate(productionDir, plan, blueprint, { onProgress, signal, retryDelaysSec, fileSubclips = true, open = false } = {}) {
   const report = new Report(plan);
   let at = 0;
   const progress = (x, label) => { at = x; if (onProgress) onProgress(x, label); };
@@ -1325,8 +1325,8 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal, re
     }
   }
   // Show the made sequence in the Timeline (live: several made sequences share a name; the editor and the checks
-  // must look at the right one).
-  await soft(async () => new Live(seqId, report, liveOpts).run("opening the made sequence", async ({ proj, seq }) => {
+  // must look at the right one). Only for the editor's Make: the phone previews are built here too.
+  if (open) await soft(async () => new Live(seqId, report, liveOpts).run("opening the made sequence", async ({ proj, seq }) => {
     if (typeof proj.openSequence === "function") await proj.openSequence(seq);
     await proj.setActiveSequence(seq);
   }), null);

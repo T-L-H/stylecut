@@ -767,7 +767,7 @@ async function generateAll(prog) {
     const ready = S.plans.filter((p) => p.plan);
     let i = 0;
     for (const p of ready) {
-      const res = await generate(S.dir, p.plan, S.blueprint, {
+      const res = await generate(S.dir, p.plan, S.blueprint, { open: true,
         onProgress: (x, step) => prog((i + x) / ready.length, step ? `${songName(p.songId)}: ${step}` : undefined) });
       p.result = res;
       const b = await backend();
