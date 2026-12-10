@@ -445,6 +445,11 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
       if (signal && signal.aborted) break;
       continue;
     }
+    // Live short2 (2026-12-10): in Nested Sequence 05 the clip to mask was on V1 and the layer on V2 covered all of
+    // it, so the Object Mask tool was clicking a picture that was not the selected clip's. Only the clip's own track is
+    // shown while the Bridge masks it (the way set_text shows only the word); every track is put back afterwards.
+    const restoreTracks = u.action === "object_mask" ? await safe(() => soloTrack(seq, u.trackIndex), null) : null;
+    if (restoreTracks) await new Promise((r) => setTimeout(r, 800));
     await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${requestId}.json`), req);
     let res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), waitMs, signal);
     if (res.status === "needs_user" && /not available/i.test(res.detail || "")) {
@@ -475,6 +480,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
         if (!retryFrame(res)) break;
       }
     }
+    if (restoreTracks) await safe(restoreTracks, null);
     u.bridgeStatus = res.status;
     u.detail = res.detail;
     if (u.action === "set_speed" && res.status === "done") {
