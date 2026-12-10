@@ -240,7 +240,8 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             "text": text,
             "uiAssist": ([{"action": "object_mask", "clipConfidence": slot["objectMask"]["confidence"],
                            "evidence": slot["objectMask"]["evidence"],
-                           **({"tracking": slot["objectMask"]["tracking"]} if slot["objectMask"].get("tracking") else {})}]
+                           **({"tracking": slot["objectMask"]["tracking"]} if slot["objectMask"].get("tracking") else {}),
+                           **({"assignTo": slot["objectMask"]["assignTo"]} if slot["objectMask"].get("assignTo") else {})}]
                          if slot.get("objectMask") else [])
                         + [{"action": "replay", "recipeId": r["recipeId"], "label": r["label"], "steps": r["steps"],
                             "expect": r["expect"]} for r in slot.get("recipes") or []],

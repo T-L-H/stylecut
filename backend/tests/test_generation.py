@@ -298,7 +298,7 @@ def test_project_file_transitions_and_object_masks(world, tmp_path):
     pf = read_project(path)
     s = pf["sequences"]["ref-seq"]
     assert s["objectMaskClips"] == [{"trackKind": "video", "trackIndex": 0, "startTicks": str(10 * T), "endTicks": str(18 * T),
-                                     "maskComponents": 1, "tracked": False, "trackDataBytes": None}]
+                                     "maskComponents": 1, "tracked": False, "trackDataBytes": None, "assignedTo": []}]
     t = s["transitions"][0]
     assert t["matchName"] == "AE.ADBE Cross Dissolve New" and t["cutTicks"] == str(10 * T)
 
@@ -340,6 +340,19 @@ def test_project_file_transitions_and_object_masks(world, tmp_path):
     assert [a["tracking"] for x in pl["placements"] for a in x["uiAssist"] if a["action"] == "object_mask"] == ["forward"]
     (masks / f"{ids[2]}.prmf").write_bytes(b"p" * 100_000)   # not much more than the seed: not tracking data
     assert not read_project(path)["sequences"]["ref-seq"]["objectMaskClips"][0]["tracked"]
+
+    # short2 (live 27.0): the editor dragged the mask onto Opacity, so it also sits under the Opacity effect, which
+    # cuts the clip out to the performer. The remake's mask step asks the Bridge to do the same; a mask left under
+    # Unassigned Masks (it masks nothing) is left there.
+    assert not any(a.get("assignTo") for x in pl["placements"] for a in x["uiAssist"])
+    onto = xml.replace('<Component Index="1" ObjectRef="15"/>', '<Component Index="1" ObjectRef="15"/><Component Index="2" ObjectRef="30"/>').replace(
+        "</PremiereData>", '<VideoFilterComponent ObjectID="30"><Component><Params/></Component><SubComponents><SubComponent ObjectRef="12"/>'
+        "</SubComponents><MatchName>AE.ADBE Opacity</MatchName></VideoFilterComponent></PremiereData>")
+    path.write_bytes(gzip.compress(onto.encode()))
+    assert read_project(path)["sequences"]["ref-seq"]["objectMaskClips"][0]["assignedTo"] == ["AE.ADBE Opacity"]
+    blue = bp.build_blueprint(seq, p, s1["songId"], ref_music, project_file=read_project(path))
+    pl = plan.build_plan(blue, mapping.auto_map(blue, p, s2["songId"]), p, s2["songId"], ref_music, tgt_music)
+    assert [a.get("assignTo") for x in pl["placements"] for a in x["uiAssist"] if a["action"] == "object_mask"] == ["opacity"]
 
 
 

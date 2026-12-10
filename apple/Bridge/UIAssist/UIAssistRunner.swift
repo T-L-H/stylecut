@@ -363,17 +363,59 @@ final class UIAssistRunner: ObservableObject {
                          clickedAt: point, maskSeen: false, frameImage: cleanFrame)
         }
         guard let direction = req.tracking else {
-            return .init(requestId: req.requestId, status: .needsUser,
-                         detail: "Object Mask created at the \(how) after \(clicks) click(s) (seen in Effect Controls); start tracking with the ▶ button on the Tracker row",
+            let a = req.assignTo == "opacity" ? await assignNewestMaskToOpacity(app: app) : nil
+            var r = UIAssistResult(requestId: req.requestId, status: .needsUser,
+                         detail: "Object Mask created at the \(how) after \(clicks) click(s) (seen in Effect Controls); start tracking with the ▶ button on the Tracker row" + (a.map { "; " + $0.detail } ?? ""),
                          clickedAt: point, maskSeen: true)
+            r.maskAssigned = a?.ok
+            return r
         }
         let t = await trackNewestMask(req, direction: direction, app: app, view: view)
+        // The editor's mask acts on Opacity (cuts the clip out to the performer, so the copies below show through):
+        // move it there from Unassigned Masks, where a new mask lands and masks nothing.
+        let a = req.assignTo == "opacity" ? await assignNewestMaskToOpacity(app: app) : nil
         let made = "Object Mask created at the \(how) after \(clicks) click(s); "
         // the mask as it sits now (red tint + outline), for the user to judge on the phone
         let maskFrame = await captureScreen().flatMap { saveMonitorJPEG($0, view: view, name: "mask-" + req.requestId) }
-        return .init(requestId: req.requestId, status: t.tracked ? .done : .needsUser, detail: made + t.detail,
+        var r = UIAssistResult(requestId: req.requestId, status: t.tracked && a?.ok != false ? .done : .needsUser,
+                     detail: made + t.detail + (a.map { "; " + $0.detail } ?? ""),
                      clickedAt: point, maskSeen: true, tracked: t.tracked, trackSec: t.sec, trackDataBytes: t.bytes, onPersonShare: t.share,
                      onPersonDetected: t.byPerson, frameImage: maskFrame)
+        r.maskAssigned = a?.ok
+        return r
+    }
+
+    /// Drags the newest "Object Mask (NN)" row in Effect Controls onto the clip's Opacity effect row (live 27.0,
+    /// 2026-12-10: the mask then sits under "fx Opacity" and the clip is cut out to it, as in the editor's short2).
+    /// Rows are found by their text; the Opacity effect row is the "Opacity" label in line with the "Motion" effect
+    /// row (the mask's and the effect's own Opacity parameters are indented further). Checked after the drop.
+    private func assignNewestMaskToOpacity(app: NSRunningApplication) async -> (ok: Bool, detail: String) {
+        func rows(_ shot: Shot) -> (mask: CGRect, opacity: CGRect)? {
+            let lines = Self.allText(in: shot)
+            func label(_ t: String) -> String {
+                t.replacingOccurrences(of: "fx", with: "").trimmingCharacters(in: .whitespaces)
+            }
+            guard let mask = lines.compactMap({ l -> (n: Int, rect: CGRect)? in
+                      guard let r = l.text.range(of: #"Object Mask \((\d+)\)"#, options: .regularExpression) else { return nil }
+                      return (Int(l.text[r].filter(\.isNumber)) ?? 0, l.rect) }).max(by: { $0.n < $1.n })?.rect,
+                  let motion = lines.first(where: { label($0.text) == "Motion" })?.rect else { return nil }
+            let opacity = lines.filter { label($0.text) == "Opacity" && $0.rect.minY > motion.minY && abs($0.rect.minX - motion.minX) < 8 }
+                .min(by: { $0.rect.minY < $1.rect.minY })?.rect
+            return opacity.map { (mask, $0) }
+        }
+        for attempt in 1...2 {
+            guard let shot = await captureScreen(), let r = rows(shot) else {
+                return (false, "could not find the mask and the Opacity effect in Effect Controls; drag the mask onto Opacity by hand")
+            }
+            if r.mask.minY > r.opacity.minY { return (true, "mask on Opacity" + (attempt > 1 ? " (dragged)" : " already")) }
+            guard Input.isFrontmost(app) else { return (false, "Premiere lost focus, so the mask was not moved onto Opacity") }
+            Input.drag(from: UIPoint(x: r.mask.midX, y: r.mask.midY), to: UIPoint(x: r.opacity.midX, y: r.opacity.midY))
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if let s = await captureScreen(), let after = rows(s), after.mask.minY > after.opacity.minY {
+                return (true, "mask dragged onto Opacity in Effect Controls (as in the master)")
+            }
+        }
+        return (false, "dragged the mask onto Opacity twice but it stayed under Unassigned Masks; drag it by hand")
     }
 
     /// Tracks the newest Object Mask with its Tracker row button and waits for Premiere to finish. Never presses Stop
@@ -1099,6 +1141,29 @@ enum Input {
             }
             usleep(60_000)
         }
+    }
+
+    /// Press, hold, move in small steps with the button down, rest over the target, release (a drag-and-drop between
+    /// rows of Effect Controls).
+    static func drag(from a: UIPoint, to b: UIPoint) {
+        let src = CGEventSource(stateID: .combinedSessionState)
+        func post(_ type: CGEventType, _ x: Double, _ y: Double) {
+            let e = CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)
+            e?.flags = []
+            if type == .leftMouseDown || type == .leftMouseUp { e?.setIntegerValueField(.mouseEventClickState, value: 1) }
+            if type != .leftMouseUp { e?.setDoubleValueField(.mouseEventPressure, value: 1.0) }
+            e?.post(tap: .cghidEventTap)
+        }
+        post(.mouseMoved, a.x, a.y); usleep(150_000)
+        post(.leftMouseDown, a.x, a.y); usleep(300_000)
+        let steps = 20
+        for i in 1...steps {
+            let f = Double(i) / Double(steps)
+            post(.leftMouseDragged, a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
+            usleep(30_000)
+        }
+        usleep(400_000)
+        post(.leftMouseUp, b.x, b.y); usleep(100_000)
     }
 
     /// Approach the point with small moves and rest there (the Object Mask tool previews the object under a hovering

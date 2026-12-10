@@ -322,7 +322,7 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
   const item = (id) => JSON.parse(fs.readFileSync(path.join(reviewDir, "items", `${id}.json`), "utf-8"));
   try {
     const one = { ...res, uiAssist: res.uiAssist.filter((u) => u.action === "object_mask").slice(0, 1)
-                                   .map((u) => ({ ...u, status: "pending", tracking: "both" })) };
+                                   .map((u) => ({ ...u, status: "pending", tracking: "both", assignTo: "opacity" })) };
     const ua2 = await runUIAssist(root, one, plan, ref.guid.toString());
     const u = ua2[0];
     assert.strictEqual(u.status, "unverified");
@@ -337,6 +337,8 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
     const tapReq = requests2[requests2.length - 1];
     assert.deepStrictEqual(tapReq.clickNorm, { x: 0.8, y: 0.6 });
     assert.strictEqual(tapReq.tracking, "both");
+    assert.strictEqual(requests2[0].assignTo, "opacity");   // the master's mask was on Opacity: the Bridge moves it there
+    assert.strictEqual(tapReq.assignTo, "opacity");
     assert.notStrictEqual(tapReq.sequenceId, ref.guid.toString());
     assert.strictEqual(item(u.reviewItemId).state, "handled");
     const confirmId = fs.readdirSync(path.join(reviewDir, "items")).map((f) => f.slice(0, -5))

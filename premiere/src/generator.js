@@ -1287,6 +1287,7 @@ async function buildSequence(live, plan, mine, ctx) {
                              trackIndex: pl.trackIndex, subject: a.subject || null, sourceSize: a.sourceSize || null,
                              sequenceId: live.seqId, status: "pending",
                              ...(a.action === "object_mask" && a.tracking ? { tracking: a.tracking } : {}),
+                             ...(a.action === "object_mask" && a.assignTo ? { assignTo: a.assignTo } : {}),
                              ...(a.action === "replay" ? { recipeId: a.recipeId, label: a.label, steps: a.steps, expect: a.expect,
                                                            trackKind: pl.trackKind } : {}) });
     }

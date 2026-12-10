@@ -492,7 +492,7 @@ function goalOf(u) {
   const where = `on the clip "${u.name || u.slotId}" at ${Number(u.atSec || 0).toFixed(2)} s (video track ${u.trackIndex + 1})`;
   if (u.action === "set_speed") return `set the speed ${where} to ${Math.round(u.speed * 100)} % in Clip › Speed/Duration`;
   if (u.action === "object_mask") return u.maskImage
-    ? `add an Object Mask on the performer ${where}: the picture is the Program Monitor after the mask was made and tracked; done when a dotted outline (with a red tint) surrounds the performer, who may stand partly outside the frame, and not something else such as the couch`
+    ? `add an Object Mask on the performer ${where}: the picture is the Program Monitor after the mask was made and tracked${u.assignTo ? " and attached to Opacity (so only the performer of this layer shows over the layers below)" : ""}; done when a dotted outline (with a red tint) surrounds the performer, who may stand partly outside the frame, and not something else such as the couch`
     : `add an Object Mask on the performer ${where} (an "Object Mask" entry in Effect Controls and, in the Program Monitor, a dotted outline around the performer, who may stand partly outside the frame; the red tint shows only while the mask is being made, not after tracking)`;
   if (u.action === "set_text") return u.text ? `replace the word shown ${where} with "${u.text}", same font and style, alone in the Program Monitor`
     : `show the word ${where} alone in the Program Monitor so it can be read`;
@@ -522,7 +522,7 @@ async function runUIAssist(root, result, plan, referenceSequenceId, opts = {}) {
     if (w.verdict !== "done" && u.status === "verified") u.status = "unverified";   // e.g. a word clearly too small
     // A tracked mask whose outline the watcher sees around the performer (Vision found only a "foreground object":
     // a dark performer half out of frame) is verified by that look; no phone question needed.
-    if (w.verdict === "done" && u.action === "object_mask" && u.tracked && u.maskImage) { u.status = "verified"; u.review = false; }
+    if (w.verdict === "done" && u.action === "object_mask" && u.tracked && u.maskImage && (!u.assignTo || u.assigned)) { u.status = "verified"; u.review = false; }
     // never for a mask already made: running the step again would add a second mask on the clip
     if (w.verdict !== "done" && w.recovery === "retry" && !u.retried && !(u.action === "object_mask" && u.maskImage)) {
       u.retried = true;
@@ -592,6 +592,8 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
       req.projectPath = proj.path;
       req.clipSec = u.endSec - u.atSec;
     }
+    // The master's mask was attached to Opacity (cuts the clip out to the person): the Bridge drags it there too.
+    if (u.action === "object_mask" && u.assignTo) req.assignTo = u.assignTo;
     // Tracking runs ~10–12× the clip length (live: 13 s clip in ~150 s); give the Bridge time to finish.
     const waitMs = req.tracking ? Math.min(1800, Math.max(180, req.clipSec * 25)) * 1000 + 120000 : 120000;
     lastBridge = null;
@@ -720,6 +722,14 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
         if (u.status === "verified" && !(u.tracked && onPerson && u.onPersonDetected)) u.status = "unverified";
         if (u.tracked && !(onPerson && u.onPersonDetected)) u.review = true;
       }
+      if (u.assignTo) {
+        // Without the move onto Opacity the mask masks nothing and this copy of the performer hides the layers below.
+        u.assigned = res.maskAssigned === true;
+        if (!u.assigned) {
+          u.status = "unverified";
+          u.detail = (u.detail || "") + "; the mask is still under Unassigned Masks: drag it onto Opacity in Effect Controls";
+        }
+      }
     } else if (u.action === "object_mask" && !res.clickedAt && res.status !== "done") {
       u.status = "unverified";  // the Bridge clicked nothing (no person found, Premiere not in front, …)
     } else if (res.status === "done" || res.status === "needs_user") {
@@ -768,7 +778,7 @@ async function askAboutMask(root, u, res, where) {
   if (!res.frameImage) return;
   const context = { for: null, slotId: u.slotId, name: u.name, sequenceId: where.sequenceId, trackIndex: u.trackIndex,
                     atSec: u.atSec, endSec: u.endSec, frameSec: where.frameSec, tracking: u.tracking || null,
-                    referenceSequenceIds: where.referenceSequenceIds };
+                    assignTo: u.assignTo || null, referenceSequenceIds: where.referenceSequenceIds };
   if (!res.maskSeen) {
     u.reviewItemId = await review.ask(root, { kind: "tap_subject", title: "Tap the performer for the Object Mask",
       detail: `${u.name}: StyleCut could not find the performer on this frame.`, sequenceName: where.sequenceName,
@@ -804,6 +814,7 @@ async function maskAtPoint(root, ctx, point, signal) {
                 slotId: ctx.slotId || "phone", atSec: ctx.atSec, trackIndex: ctx.trackIndex, frameWidth: frame.width, frameHeight: frame.height,
                 sequenceName: seq.name, clickNorm: { x: point.x, y: point.y } };
   if (ctx.tracking) { req.tracking = ctx.tracking; req.projectPath = proj.path; req.clipSec = ctx.endSec - ctx.atSec; }
+  if (ctx.assignTo) req.assignTo = ctx.assignTo;
   const waitMs = req.tracking ? Math.min(1800, Math.max(180, req.clipSec * 25)) * 1000 + 120000 : 120000;
   await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${requestId}.json`), req);
   return waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), waitMs, signal);
@@ -864,7 +875,7 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
       if (res.maskSeen) {
         // show the user the mask where they tapped (tracked as in the master edit) and let them confirm it
         await askAboutMask(root, { slotId: ctx.slotId, name: ctx.name, trackIndex: ctx.trackIndex, atSec: ctx.atSec, endSec: ctx.endSec,
-                                   tracking: ctx.tracking }, res,
+                                   tracking: ctx.tracking, assignTo: ctx.assignTo }, res,
                            { sequenceId: ctx.sequenceId, sequenceName: item.sequenceName, frameSec: ctx.frameSec,
                              referenceSequenceIds: ctx.referenceSequenceIds });
         lines.push(`${what}: mask made where you tapped${res.tracked ? " and tracked" : ""} — confirm it on the phone`);

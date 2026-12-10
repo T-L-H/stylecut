@@ -160,14 +160,23 @@ def read_project(path: str | os.PathLike) -> dict:
                    "startTicks": str(_int(ti.findtext("Start") if ti is not None else None)),
                    "endTicks": str(_int(ti.findtext("End") if ti is not None else None))}
             tr = mask_tracking(_tracker_value(doc, el), masks_dir)
+            # Where the mask acts: Premiere 27.0 keeps every mask in the clip's SelectionComponents ("Unassigned Masks",
+            # masking nothing) and, once the editor attaches it to an effect (dragged onto Opacity: it cuts the
+            # clip out), also as a SubComponent of that effect in the clip's Components (short2: NS05 V4, NS06 V5).
+            owner = next((doc.byid[p] for p in doc.refby.get(oid, ()) if p in doc.byid
+                          and doc.byid[p].tag == "VideoFilterComponent"), None)
+            effect = owner.findtext("MatchName") if owner is not None and owner.findtext("MatchName") != OBJECT_MASK else None
             known = next((m for m in seqs[seq]["objectMaskClips"]
                           if all(m[k] == loc[k] for k in ("trackKind", "trackIndex", "startTicks", "endTicks"))), None)
             # Premiere 27.0 writes each Object Mask as two AEMask2 components with the same Tracker value (seen in
             # the user's own masks too): maskComponents counts components, not masks
             if known is None:
-                seqs[seq]["objectMaskClips"].append(dict(loc, maskComponents=1, tracked=tr["tracked"], trackDataBytes=tr["trackDataBytes"]))
+                seqs[seq]["objectMaskClips"].append(dict(loc, maskComponents=1, tracked=tr["tracked"], trackDataBytes=tr["trackDataBytes"],
+                                                         assignedTo=[effect] if effect else []))
             else:
                 known["maskComponents"] += 1
+                if effect and effect not in known["assignedTo"]:
+                    known["assignedTo"].append(effect)
                 known["tracked"] = known["tracked"] or tr["tracked"]
                 known["trackDataBytes"] = max([b for b in (known["trackDataBytes"], tr["trackDataBytes"]) if b] or [None])
     for s in seqs.values():

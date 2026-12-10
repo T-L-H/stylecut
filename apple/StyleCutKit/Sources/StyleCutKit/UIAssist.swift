@@ -78,6 +78,9 @@ public struct UIAssistRequest: Codable, Equatable, Sendable {
     public var tracking: String?
     public var projectPath: String?
     public var clipSec: Double?
+    /// object_mask: "opacity" = after making (and tracking) the mask, drag it from Effect Controls › Unassigned Masks
+    /// onto the clip's Opacity effect, as the editor did (it then cuts the clip out to the subject); nil = leave it.
+    public var assignTo: String?
     /// object_mask: where to click, as 0…1 of the calibrated Program Monitor view (the picture the phone showed,
     /// tapped by the user) — instead of looking for the person.
     public var clickNorm: UIPoint?
@@ -157,6 +160,8 @@ public struct UIAssistResult: Codable, Equatable, Sendable {
     /// object_mask lookOnly: share of the picture the subject fills (0…1); with `onPersonDetected` telling whether
     /// Vision saw a person there or only a foreground object.
     public var subjectShare: Double?
+    /// object_mask with `assignTo`: the mask was seen under that effect in Effect Controls after the drag.
+    public var maskAssigned: Bool?
     public init(requestId: String, status: Status, detail: String, clickedAt: UIPoint? = nil, maskSeen: Bool? = nil,
                 boxBefore: UIRect? = nil, boxAfter: UIRect? = nil, textSeen: Bool? = nil,
                 stepsDone: Int? = nil, screenChanged: Bool? = nil,

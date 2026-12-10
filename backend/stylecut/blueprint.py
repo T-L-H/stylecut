@@ -131,6 +131,10 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
         tracking = tracked_by_ref.get(ref) or habit or ("both" if fm and fm.get("tracked") else None)
         if tracking:
             m["tracking"] = tracking
+        # The effect the editor attached the mask to (Opacity: the clip is cut out to the person); none = left under
+        # Unassigned Masks, where it masks nothing, and the remake leaves it there too.
+        if fm and "AE.ADBE Opacity" in (fm.get("assignedTo") or []):
+            m["assignTo"] = "opacity"
         return m
 
     def add_slots(seq: dict, off: float, seq_id: str | None, depth: int) -> None:
