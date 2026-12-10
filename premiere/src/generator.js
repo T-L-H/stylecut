@@ -1304,6 +1304,12 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal, re
       report.warnings.push(`The subclips for this sequence stay next to their takes (moving them failed: ${e.message}).`);
     }
   }
+  // Show the made sequence in the Timeline (live: several made sequences share a name; the editor and the checks
+  // must look at the right one).
+  await soft(async () => new Live(seqId, report, liveOpts).run("opening the made sequence", async ({ proj, seq }) => {
+    if (typeof proj.openSequence === "function") await proj.openSequence(seq);
+    await proj.setActiveSequence(seq);
+  }), null);
   progress(1, "Done");
   return { sequenceId: seqId, sequenceName: plan.sequenceName,
            nestSequenceIds: nests.map((n) => clones.get(n.sequenceId)), referenceSequenceIds: [...refIds],
