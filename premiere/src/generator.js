@@ -836,10 +836,13 @@ async function placeTextLayers(live, texts, kept, plan, report) {
     });
     const where = await live.read("finding parked text", async ({ seq }) => {
       const out = [];
-      for (const p of parks) out.push(!failed.has(p.key) && Boolean(await locate(seq, { ...p.loc, start: p.target })));
+      for (const p of parks) {
+        const it = failed.has(p.key) ? null : await locate(seq, { ...p.loc, start: p.target });
+        out.push(it ? (await it.getStartTime()).seconds : null);
+      }
       return out;
     });
-    parks.forEach((p, k) => { if (where[k]) p.loc.start = p.target; });
+    parks.forEach((p, k) => { if (where[k] != null) p.loc.start = where[k]; });   // the real (frame-snapped) start
   } catch (e) {
     if (isStale(e)) throw e;
     report.warnings.push(`A text layer could not be moved aside: ${e.message}`);
@@ -862,12 +865,21 @@ async function placeTextLayers(live, texts, kept, plan, report) {
       }
       return entries;
     });
+    // where each copy really is: Premiere snaps a copy to its frame grid (live short2: words then landed up to half a
+    // frame off their time, because the move was worked out from the unsnapped spot)
     const there = await live.read("finding text copies", async ({ seq }) => {
       const out = [];
-      for (const cp of copies) out.push(Boolean(await locate(seq, cp.copy)));
+      for (const cp of copies) {
+        const it = await locate(seq, cp.copy);
+        out.push(it ? { start: (await it.getStartTime()).seconds, end: (await it.getEndTime()).seconds } : null);
+      }
       return out;
     });
-    copies.forEach((cp, k) => { if (there[k]) pools.get(cp.base).push(cp.copy); });
+    copies.forEach((cp, k) => {
+      if (!there[k]) return;
+      cp.copy.start = there[k].start; cp.copy.dur = there[k].end - there[k].start;
+      pools.get(cp.base).push(cp.copy);
+    });
   }
   // 3. move every layer to its time and give it its length, one transaction
   const jobs = [];
