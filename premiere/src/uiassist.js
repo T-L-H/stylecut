@@ -222,7 +222,19 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
       if (maxW && (clipped || boxW(b) * f > maxW)) f = Math.min(f, clipped ? 0.8 : maxW / boxW(b));
       return f;
     };
-    const fit = factor(box);
+    // Live short2 (after the panel moved): the "reference word" was a 46x9 strip at the monitor's bottom edge and the
+    // "new word" the whole monitor; fitting by that ratio set every word's scale to 0. A box that cannot be a word is
+    // not used, and no round may change the size by more than 3x either way.
+    const plausible = (b) => {
+      if (!b || boxH(b) <= 0 || boxW(b) <= 0) return false;
+      const m = u.monitor;
+      if (!m) return true;
+      if (boxH(b) < 0.02 * m.height || boxH(b) > 0.6 * m.height) return false;
+      return b.y > m.y + 4 && b.y + boxH(b) < m.y + m.height - 4;
+    };
+    const bad = !plausible(u.refBox) ? "the editor's word" : !plausible(box) ? "the new word" : null;
+    const fit = bad ? null : factor(box);
+    if (bad) u.detail = `${typed.detail}; ${bad} could not be measured on screen, so its size was left as in the editor's layer`;
     let scaled = null;
     if (fit && tp && Math.abs(fit - 1) > 0.02) {
       const animated = await safe(() => tp.scale.isTimeVarying(), false);
@@ -233,8 +245,8 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
       } else {
         // Up to 3 rounds: scale by the measured factor, measure again (the text scales about its own anchor).
         for (let round = 0; round < 5; round++) {
-          const f = factor(box);
-          if (!f || Math.abs(f - 1) <= 0.02) break;
+          const f = plausible(box) ? factor(box) : null;
+          if (!f || Math.abs(f - 1) <= 0.02 || f < 1 / 3 || f > 3) break;
           scaled = now * f;
           const h = hnow != null ? hnow * f : null;
           await P.transactWith(proj, "StyleCut: fit word", () => [
@@ -350,6 +362,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
   if (refs.has(result.sequenceId)) throw new Error("Refusing to act on the reference sequence");
   if (!(await P.sequenceById(proj, result.sequenceId))) throw new Error("Generated sequence not found");
   const items = (result.uiAssist || []).filter((u) => u.status !== "verified");
+  let textMisses = 0;
   for (let i = 0; i < items.length; i++) {
     const u = items[i];
     const seqId = u.sequenceId || result.sequenceId;
@@ -411,6 +424,9 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
       continue;
     }
     if (u.action === "set_text") {
+      // Three words in a row not done: something is wrong for all of them (live short2: 36 words were all shrunk to
+      // nothing). The rest wait for the editor instead of being changed the same way.
+      if (textMisses >= 3) { u.status = "skipped"; u.detail = "stopped: the 3 words before this one could not be done; check them first"; continue; }
       const layersBefore = await videoLayerKeys(seq);
       await setTextStep(root, proj, seq, u, { ...req, atSec: u.atSec }, signal, chooseWords);
       keepPicture();
@@ -424,6 +440,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
           (removed ? "it was removed. " : "it could not be removed, delete it by hand. ") + (u.detail || "");
       }
       if (watchStep && (await watchStep(u))) { i--; continue; }
+      textMisses = u.status === "failed" || (u.watcher && u.watcher.verdict !== "done") ? textMisses + 1 : 0;
       if (onProgress) onProgress((i + 1) / items.length);
       if (signal && signal.aborted) break;
       continue;
