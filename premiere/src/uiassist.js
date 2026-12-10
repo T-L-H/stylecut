@@ -148,7 +148,9 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
     let box = await measure();
     const clip = await clipAt(seq, u.trackIndex, u.atSec + 0.01);
     const tp = clip ? await textScaleParams(clip) : null;
-    const factor = (b) => (b && boxW(b) > 0 && boxH(b) > 0 ? Math.min(boxW(u.refBox) / boxW(b), boxH(u.refBox) / boxH(b)) : null);
+    // The new word keeps the master word's letter height (its font size). Live (short2): fitting it into the old
+    // word's box ("I" -> "MAMA,") shrank it to 14 %; a longer word is simply wider, as when the editor typed it.
+    const factor = (b) => (b && boxH(b) > 0 ? boxH(u.refBox) / boxH(b) : null);
     const fit = factor(box);
     let scaled = null;
     if (fit && tp && Math.abs(fit - 1) > 0.02) {
@@ -173,9 +175,9 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
         }
       }
     }
-    // Fitted: the new word fills the reference box in one dimension (±4 %) and overflows it in none.
+    // Fitted: the new word's letters are as tall as the master word's (±4 %).
     const rw = boxW(box) / boxW(u.refBox), rh = boxH(box) / boxH(u.refBox);
-    const fits = box && Math.max(rw, rh) <= 1.04 && Math.max(rw, rh) >= 0.96;
+    const fits = box && rh <= 1.04 && rh >= 0.96;
     u.fit = { reference: u.refBox, now: box, factor: fit, scale: scaled };
     u.status = typed.textSeen && fits ? "verified" : "unverified";
     u.detail = `${u.detail || typed.detail}; size ${box ? `${(rw * 100).toFixed(0)} % × ${(rh * 100).toFixed(0)} %` : "not measured"} of the reference word` +

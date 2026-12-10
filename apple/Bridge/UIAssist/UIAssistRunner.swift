@@ -636,9 +636,14 @@ final class UIAssistRunner: ObservableObject {
             if r.textRead == nil, let img { r.detail = "measured; nothing readable (capture: \(saveDebug(img, name: req.requestId) ?? "-"))" }
             return r
         }
-        guard let program = Self.findText(in: shot.image, matching: { $0.hasPrefix("Program") }),
-              let effects = Self.findText(in: shot.image, matching: { $0.contains("Effect Controls") }) else {
-            return .init(requestId: req.requestId, status: .needsUser, detail: "Program Monitor or Effect Controls tab not visible; nothing was typed")
+        // Live (short2): the labels were often missed: Vision groups words differently from frame to frame
+        // ("Source: (no clips)  Effect Controls", "Program: movinoug - StyleCut ≡"). Match loosely, case-insensitive.
+        // "Program:" (the tab reads "Program: <sequence>"); the highest match is the tab, never StyleCut's own messages
+        // lower down, which also say "Program Monitor" and "Effect Controls".
+        guard let program = Self.findLabel(in: shot.image, needle: "Program:"),
+              let effects = Self.findLabel(in: shot.image, needle: "Effect Controls") else {
+            let cap = saveDebug(shot.image, name: req.requestId + "-labels") ?? "-"
+            return .init(requestId: req.requestId, status: .needsUser, detail: "Program Monitor or Effect Controls tab not visible; nothing was typed (capture: \(cap))")
         }
         let programTab = shot.toScreen(CGRect(x: program.minX + program.width * 0.1, y: program.minY, width: 0, height: program.height))
         let effectsTab = shot.toScreen(CGRect(x: effects.minX + effects.width * 0.2, y: effects.minY, width: 0, height: effects.height))
@@ -922,6 +927,27 @@ final class UIAssistRunner: ObservableObject {
             let words = obs.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
                 .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
             if !words.isEmpty { return (words, obs.map { $0.boundingBox }.reduce(obs[0].boundingBox) { $0.union($1) }) }
+        }
+        return nil
+    }
+
+    /// A panel tab label: accurate recognition first, then fast (small UI text is sometimes only found by one).
+    /// The box of just these words (case-insensitive), even when Vision put them in one line with a neighbouring tab
+    /// ("Source: (no clips)  Effect Controls"): clicking the line's start would have hit the other tab.
+    static func findLabel(in image: CGImage, needle: String) -> CGRect? {
+        for level in [VNRequestTextRecognitionLevel.accurate, .fast] {
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = level
+            req.usesLanguageCorrection = false
+            try? VNImageRequestHandler(cgImage: image).perform([req])
+            var best: CGRect?
+            for obs in req.results ?? [] {
+                guard let cand = obs.topCandidates(1).first,
+                      let r = cand.string.range(of: needle, options: [.caseInsensitive]) else { continue }
+                let box = (try? cand.boundingBox(for: r))??.boundingBox ?? obs.boundingBox
+                if best == nil || box.midY > best!.midY { best = box }   // bottom-left origin: larger = higher
+            }
+            if let best { return best }
         }
         return nil
     }
