@@ -94,6 +94,30 @@ async function soloTrack(seq, keep) {
   };
 }
 
+// Every video layer of the sequence as "track|start|end" (to see what a Bridge step added).
+async function videoLayerKeys(seq) {
+  const keys = new Set();
+  const n = await safe(() => seq.getVideoTrackCount(), 0);
+  for (let t = 0; t < n; t++) {
+    for (const it of P.clipItems(await seq.getVideoTrack(t))) {
+      keys.add(`${t}|${(await it.getStartTime()).seconds.toFixed(4)}|${(await it.getEndTime()).seconds.toFixed(4)}`);
+    }
+  }
+  return keys;
+}
+
+async function newVideoLayers(seq, before) {
+  const out = [];
+  const n = await safe(() => seq.getVideoTrackCount(), 0);
+  for (let t = 0; t < n; t++) {
+    for (const it of P.clipItems(await seq.getVideoTrack(t))) {
+      const k = `${t}|${(await it.getStartTime()).seconds.toFixed(4)}|${(await it.getEndTime()).seconds.toFixed(4)}`;
+      if (!before.has(k)) out.push(it);
+    }
+  }
+  return out;
+}
+
 const deselect = (seq) => ppro.TrackItemSelection.createEmptySelection((sel) => seq.setSelection(sel));
 const boxW = (b) => (b ? b.width : 0), boxH = (b) => (b ? b.height : 0);
 
@@ -387,8 +411,18 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
       continue;
     }
     if (u.action === "set_text") {
+      const layersBefore = await videoLayerKeys(seq);
       await setTextStep(root, proj, seq, u, { ...req, atSec: u.atSec }, signal, chooseWords);
       keepPicture();
+      // Live short2: where the Type tool's click found no word to edit, Premiere made a new text layer there (on a new
+      // track, 5 s long) and the words went into it. Anything new is removed and the step counts as not done.
+      const extra = await newVideoLayers(seq, layersBefore);
+      if (extra.length) {
+        const removed = await safe(() => P.removeItems(proj, seq, extra, "StyleCut: remove text layer made by mistake"), false);
+        u.status = "failed";
+        u.detail = `Premiere made a new text layer instead of editing the word (${extra.length}); ` +
+          (removed ? "it was removed. " : "it could not be removed, delete it by hand. ") + (u.detail || "");
+      }
       if (watchStep && (await watchStep(u))) { i--; continue; }
       if (onProgress) onProgress((i + 1) / items.length);
       if (signal && signal.aborted) break;

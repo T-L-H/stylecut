@@ -34,7 +34,7 @@ class Report {
     return { placed: this.placed, failed: this.failed, unsupported: this.unsupported, warnings: this.warnings,
              uiAssist: this.uiAssist, texts: this.texts || [], staleRetries: this.staleRetries,
              transitionsAdded: this.transitionsAdded || 0, transitionsKept: this.transitionsKept || 0,
-             textTracks: this.textTracks, refusedSteps: trace.filter((t) => t.err).slice(-40).map((t) => ({ label: t.label, attempt: t.attempt, err: t.err })),
+             textTracks: this.textTracks, wordsRefreshed: this.wordsRefreshed, refusedSteps: trace.filter((t) => t.err).slice(-40).map((t) => ({ label: t.label, attempt: t.attempt, err: t.err })),
              status: this.failed.length === 0 ? (this.unsupported.length ? "partial" : "succeeded") : this.placed ? "partial" : "failed" };
   }
 }
@@ -1041,6 +1041,31 @@ async function placeTextLayers(live, texts, kept, plan, report) {
       report.uiAssist = report.uiAssist.filter((u) => u.slotId !== t.pl.slotId);
       report.fail(t.pl, "word layer missing from its track after placing (final check)");
     }
+  }
+  // 7. Live short2 (27.0): about half the copied word layers were in the sequence (API, saved file) but Premiere drew
+  // none of them, in the Program Monitor or the export, and the Timeline would not select them; UI Assist then typed
+  // into empty space and Premiere made new text layers on new tracks. Setting any of a copy's values again (to the
+  // same value) made it draw. So every placed word gets its Motion scale set to what it already is.
+  const refresh = ok.filter((t) => !t.failed);
+  if (refresh.length) {
+    const failedRefresh = await soft(() => batchEdit(live, "StyleCut: refresh word layers", async ({ seq }) => {
+      const entries = [];
+      for (const t of refresh) {
+        const it = await locate(seq, { ...t.loc, start: t.pl.startSec, dur: t.pl.endSec - t.pl.startSec });
+        if (!it) continue;
+        const chain = await it.getComponentChain();
+        for (let i = 0; i < chain.getComponentCount(); i++) {
+          const c = chain.getComponentAtIndex(i);
+          if ((await soft(() => c.getMatchName(), "")) !== "AE.ADBE Motion") continue;
+          const sc = c.getParam(1);
+          const v = await soft(async () => (await sc.getStartValue()).value, null);
+          if (v != null) entries.push({ key: `${t.pl.slotId}|refresh`, make: () => [sc.createSetValueAction(sc.createKeyframe(v), true)] });
+          break;
+        }
+      }
+      return entries;
+    }), null);
+    report.wordsRefreshed = refresh.length - (failedRefresh && failedRefresh.size ? failedRefresh.size : 0);
   }
   // layers that never moved and kept their words' slot: their transitions in the copy are the reference's own
   if (fresh) return [];
