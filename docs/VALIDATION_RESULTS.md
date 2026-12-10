@@ -1227,3 +1227,22 @@ Keyframes inside a clip follow the beats (`timeWarp`). Strict and "same position
   `v8::Promise::Resolver::Resolve` ← `dvascripting::napi::AsyncScriptTaskQueue::ProcessPromiseQueue`, i.e. inside
   Premiere while resolving a UXP API promise. UXP Developer Tools had lost its session ("Not loaded") at the time.
   Unsaved changes in the test copy were lost; the original and Beta were not open in 2027.
+
+### Overnight short2 → movinoug, words from scratch (2026-12-10)
+- **Words drew only half the time:** a Graphic word moved with `createMoveAction` stays in the sequence but Premiere
+  does not draw it; each word is now cloned straight to its time (08fd88e) and a word that did not land is cloned
+  again on its own (49dc04e). Every made word draws (checked one by one in the Program Monitor).
+- **UI Assist set every word's scale to 0:** after the panels were re-docked the Bridge's saved Program Monitor
+  position was 330 pt off, so the "reference word" was a strip at the monitor's edge and the "new word" the whole
+  monitor. Guards (e6fe242): no fit from a box that cannot be a word, at most ×3 per round, stop after 3 misses.
+  Cause fixed (e7ff649): the Bridge finds the picture on screen at each run (Program tab label, timecode row, the
+  picture between them, the sequence's aspect). Checked on the capture: (644, 114, 177×315) where the picture is.
+- **Impacts off the beat (editor's review):** the master's swooshes and shaking word copies sat on every bar start of
+  RockWitU (1.84, 5.40, 8.95 s), not on every kick. Now read as a bar rule and placed on movinoug's own bar starts at
+  the master's spacing in time (every 2 of its bars): 2.53, 5.61, 8.68, 11.77 s, 4 impacts where the master has 3.
+  Emphasis stacks show the word on screen at each copy's own time (the master's second copy shows the next word).
+- **Background people (editor's review):** the Object Masks were not made. In Nested Sequence 05 the clip to mask is
+  on V1 and V2 covers it entirely, so the Object Mask tool clicked a picture that was not the selected clip's. Only
+  the clip's own track is now shown while it is masked (1b7a5dd).
+- **Word size:** HOMELESS copied from the one-letter "U" layer had to shrink to a third of its height. A new word now
+  uses the creator's layer for that place in the line with the closest word length (21f9a80).
