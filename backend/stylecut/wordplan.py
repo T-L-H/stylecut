@@ -106,8 +106,11 @@ def learn(layers: list[dict], sung: list[dict], music: dict | None, edit_start: 
     used = {ly["id"] for ly in main}
     for ly in sorted((l for l in layers if l["track"] != main_track), key=lambda l: l["start"]):
         host = next((m for m in main if m["start"] - FRAME <= ly["start"] < m["end"] - FRAME and m["_m"] is not None), None)
-        if host is None or (ly.get("text") and not same_word(ly["text"].split()[0], (host["text"] or "").split()[0])):
-            continue          # a different word over the main one is a fixed layer, not emphasis
+        if host is None:
+            continue
+        if ly.get("text") and not same_word(ly["text"].split()[0], (host["text"] or "").split()[0]) \
+                and ly["start"] < host["start"] + FRAME and ly["end"] - ly["start"] > host["end"] - host["start"] + FRAME:
+            continue          # a different word laid over the main one for longer (a title, e.g. MAMA) stays fixed
         w = sung[host["_m"] + len((host["text"] or "").split()) - 1]
         stack = emph.setdefault(host["id"], [])
         if not stack:
@@ -144,6 +147,10 @@ def learn(layers: list[dict], sung: list[dict], music: dict | None, edit_start: 
                                       if ly["_m"] is not None and sung[ly["_m"] + len((ly["text"] or "").split()) - 1]["last"]], 0.0), 4),
         "allCaps": sum(1 for ly in main if (ly["text"] or "").isupper()) >= max(1, len([l for l in main if l["text"]])) / 2,
         "templates": [ly["id"] for ly in main],
+        # the creator's own layers for each kind of word (a line's last word often has its own look and hold)
+        "templatesByRole": {r: ids for r in ("line_last", "inside", "line_first")
+                            if (ids := [ly["id"] for ly in main if ly["_m"] is not None
+                                        and _role(sung[ly["_m"] + len((ly["text"] or "").split()) - 1]) == r])},
         "emphasis": {r: patterns[r] for r in emph_roles if r in patterns},
         "emphasisEvidence": dict(roles),
         "fixed": _fixed(layers, used, edit_start),
@@ -179,6 +186,7 @@ def plan(rules: dict, sung: list[dict], music: dict | None, edit_start: float, e
                 keep.append(i)
         keep.sort()
         shown = [sung[i] for i in keep]
+        used_n: dict = {}
         for k, w in enumerate(shown):
             i = keep[k]
             sung_next = shown[k + 1] if k + 1 < len(shown) else None
@@ -194,8 +202,11 @@ def plan(rules: dict, sung: list[dict], music: dict | None, edit_start: float, e
             if end - start < FRAME:
                 continue
             text = caps(re.sub(r"[^\w']+$", "", w["text"]))
+            by_role = rules.get("templatesByRole") or {}
+            pool = by_role.get(_role(w)) or (by_role.get("inside") if _role(w) == "line_first" else None) or tpl
+            used_n[id(pool)] = used_n.get(id(pool), -1) + 1
             events.append({"kind": "word", "text": text, "start": round(start, 4), "end": round(end, 4),
-                           "template": tpl[k % len(tpl)], "track": rules["mainTrack"], "sung": i})
+                           "template": pool[used_n[id(pool)] % len(pool)], "track": rules["mainTrack"], "sung": i})
             stack = (rules.get("emphasis") or {}).get(_role(w))
             if stack:
                 st0 = stack[0]

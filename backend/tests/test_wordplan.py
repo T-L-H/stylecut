@@ -17,7 +17,7 @@ def _layers():
     out += [{"id": "e1", "track": 4, "start": 12.0, "end": 12.27, "text": "OK"},
             {"id": "e2", "track": 4, "start": 12.27, "end": 12.7, "text": None},
             {"id": "e3", "track": 4, "start": 14.6, "end": 14.87, "text": None},
-            {"id": "t1", "track": 2, "start": 10.0, "end": 10.4, "text": "MAMA"}]
+            {"id": "t1", "track": 2, "start": 10.0, "end": 10.5, "text": "MAMA"}]
     return out
 
 
@@ -48,3 +48,25 @@ def test_a_new_song_gets_its_own_number_of_words():
 def test_unclear_words_become_a_question():
     out = wordplan.plan({"rule": "ask", "why": "no on-screen word could be matched"}, [], None, 0, 10)
     assert out["questions"] and not [e for e in out["events"] if e["kind"] == "word"]
+
+
+def test_the_plan_gets_one_layer_per_new_word():
+    from stylecut import plan
+    slot = lambda sid, tr, a, b, txt: {"slotId": sid, "role": "text", "trackKind": "video", "trackIndex": tr,
+                                       "start": {"absSec": a}, "end": {"absSec": b}, "text": {"original": txt}}
+    blue = {"slots": [slot("w0", 1, 0, 1, "OK"), slot("t1", 2, 0, 0.5, "MAMA")], "referenceSequenceId": "seq"}
+    p = {"fps": 30, "warnings": [], "placements": [
+        {"slotId": "w0", "role": "text", "trackKind": "video", "trackIndex": 1, "startSec": 0, "endSec": 1},
+        {"slotId": "clip", "role": "performance", "trackKind": "video", "trackIndex": 0, "startSec": 0, "endSec": 9}]}
+    words = {"rules": {"rule": "sung_words", "why": "x"}, "layers": ["w0", "t1"], "summary": {"words": 3},
+             "events": [{"kind": "word", "text": "YEAH", "template": "w0", "seqStart": 0.0, "seqEnd": 0.5},
+                        {"kind": "word", "text": "HOMELESS", "template": "w0", "seqStart": 0.5, "seqEnd": 1.0},
+                        {"kind": "word", "text": "DUMB", "template": "w0", "seqStart": 1.0, "seqEnd": 2.0},
+                        {"kind": "fixed", "text": "MAMA", "template": "t1", "seqStart": 0.0, "seqEnd": 0.5}]}
+    out = plan.words_from_scratch(p, blue, words)
+    texts = [q for q in out["placements"] if q["role"] == "text"]
+    assert [q["slotId"] for q in texts if q["trackIndex"] == 1] == ["w0", "w0~1", "w0~2"]
+    assert [q["text"]["text"] for q in texts if q["trackIndex"] == 1] == ["YEAH", "HOMELESS", "DUMB"]
+    assert all(q["text"]["original"] == "OK" for q in texts if q["trackIndex"] == 1)
+    assert [q["text"]["text"] for q in texts if q["trackIndex"] == 2] == ["MAMA"]
+    assert any(q["role"] == "performance" for q in out["placements"])

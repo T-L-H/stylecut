@@ -471,3 +471,59 @@ def _transitions(blueprint, ref_music, tgt_music, lead, fps, map_time=map_song_t
                     "alignment": t.get("alignment"), "singleSided": bool(t.get("singleSided")),
                     "durationSec": t["durationSec"], "mappingMethod": m, "confidence": c})
     return out
+
+
+def words_from_scratch(p: dict, blueprint: dict, words: dict) -> dict:
+    """Replace the plan's word layers with the new song's own words (workflows._word_events): as many as this song
+    calls for, each one a copy of the creator's layer the rules picked as its template (slotId "<template>~<n>" for
+    a second use), at this song's times. Fixed layers keep their place and their words. Non-word placements stay."""
+    if (words.get("rules") or {}).get("rule") != "sung_words":
+        p["warnings"].append("Words: " + ((words.get("rules") or {}).get("why") or "rules unclear") +
+                             "; the master's words were kept and retimed.")
+        return p
+    fps = p.get("fps")
+    slots = {s["slotId"]: s for s in blueprint["slots"]}
+    learned = set(words.get("layers") or [])
+    master_words = {pl["slotId"]: pl for pl in p["placements"] if pl["role"] == "text"}
+    out = [pl for pl in p["placements"] if not (pl["role"] == "text" and pl["slotId"].split("~")[0] in learned)]
+    uses: dict[str, int] = {}
+    for e in words["events"]:
+        slot = slots.get(e["template"])
+        if slot is None:
+            continue
+        n = uses.get(e["template"], 0)
+        uses[e["template"]] = n + 1
+        s0, s1 = snap(max(0.0, e["seqStart"]), fps), snap(e["seqEnd"], fps)
+        if s1 - s0 < 1e-6:
+            continue
+        t = slot.get("text") or {}
+        orig = t.get("original")
+        if e["kind"] == "fixed":
+            text = {"text": orig, "kind": "static", "original": orig, "note": "kept as in the master"}
+        else:
+            text = {"text": e["text"], "kind": "lyric_words", "original": orig,
+                    "note": "this song's sung word" + (" (stacked on the kick, as in the master)" if e["kind"] == "emphasis" else "")}
+        ref_len = slot["end"]["absSec"] - slot["start"]["absSec"]
+        base = master_words.get(e["template"]) or {}
+        out.append({
+            "slotId": e["template"] if n == 0 else f"{e['template']}~{n}", "name": slot.get("name"), "role": "text",
+            "sequenceId": slot.get("sequenceId") or blueprint.get("referenceSequenceId"),
+            "nestedSequenceId": slot.get("nestedSequenceId"),
+            "trackKind": slot["trackKind"], "trackIndex": slot["trackIndex"],
+            "assetId": None, "takeId": None, "mediaPath": None, "reuseProjectItemId": base.get("reuseProjectItemId"),
+            "startSec": round(s0, 6), "endSec": round(s1, 6), "sourceInSec": base.get("sourceInSec", 0.0),
+            "speed": slot.get("speed"), "disabled": slot.get("disabled"),
+            "refStartSec": slot["start"]["absSec"], "refEndSec": slot["end"]["absSec"],
+            "refSourceInSec": slot.get("sourceInSec"), "components": slot.get("components") or [],
+            "timeScale": round((s1 - s0) / ref_len, 6) if ref_len > 0 else 1.0,
+            "text": text, "uiAssist": [], "mappingMethod": f"words_from_scratch:{e['kind']}",
+            "confidence": "medium", "warnings": [], "decisionModes": {"cut": "words_from_scratch"},
+        })
+    for sk in words.get("skipped") or []:
+        p["warnings"].append(f"Word {sk['text']}: no emphasis copies ({sk['why']}).")
+    sm = words.get("summary") or {}
+    p["wordsFromScratch"] = {"words": sm.get("words"), "emphasis": sm.get("emphasis"), "fixed": sm.get("fixed"),
+                             "masterWords": words.get("masterWords"), "songWords": words.get("songWords"),
+                             "rules": {k: v for k, v in words["rules"].items() if k in ("why", "minDurSec", "lineHoldSec", "offsetSec", "mainTrack")}}
+    p["placements"] = sorted(out, key=lambda q: (q["trackKind"], q["trackIndex"], q["startSec"]))
+    return p

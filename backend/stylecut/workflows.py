@@ -570,6 +570,13 @@ def _song_plan(prod_dir: Path, prod: Production, blue: dict, song_id: str, ref_m
                         mode=mode or params.get("mode"), decision_modes=None if mode else params.get("decisionModes"),
                         rejected=rejected, anchors=_anchors_for(prod_dir, params),
                         word_choices=_word_choices(prod_dir, song_id))
+    # Words from scratch (the editor, 2026-12-09): this song's own number of words, placed by the creator's rules.
+    # The master itself (same song) keeps its own words.
+    if song_id != blue["referenceSongId"] and params.get("words", "from_scratch") == "from_scratch":
+        try:
+            p = plan.words_from_scratch(p, blue, _word_events(prod_dir, prod, blue, song_id))
+        except Exception as e:   # never lose the whole plan over the words
+            p["warnings"].append(f"Words could not be built from scratch ({e}); the master's words were retimed.")
     return p, m
 
 
@@ -1311,15 +1318,10 @@ def watch_steps(params, progress=None, cancel=None):
 REGISTRY["watch_steps"] = watch_steps
 
 
-def word_plan(params, progress=None, cancel=None):
-    """params: productionDir, songId. The new song's words built from scratch: the creator's word rules measured in
-    the master (wordplan.learn) applied to this song's sung words and drum hits (wordplan.plan). Song seconds and
-    sequence seconds. Nothing in Premiere changes."""
+def _word_events(prod_dir: Path, prod: Production, blue: dict, song_id: str) -> dict:
+    """The creator's word rules measured in the master (wordplan.learn), applied to this song (wordplan.plan).
+    blue: blueprint with the master's words. Events carry sequence seconds (seqStart, seqEnd)."""
     from . import wordplan
-    prod_dir = Path(params["productionDir"])
-    prod = Production.load(prod_dir)
-    ref = read_json(prod_dir / "Metadata" / "Reference.json")
-    blue = _with_master_words(prod_dir, read_json(ref["blueprintPath"]))
     ref_id = blue["referenceSongId"]
     song_in = float(blue.get("songInSec") or 0.0)
     lead = float(blue.get("songStartSec") or 0.0)
@@ -1333,15 +1335,24 @@ def word_plan(params, progress=None, cancel=None):
                        "end": s["end"]["songSec"], "text": t.get("original") if t.get("readable", True) else None})
     ref_sung = wordplan.sung_words(load_lyrics(prod_dir, ref_id), song_in, song_in + length - lead)
     rules = wordplan.learn(layers, ref_sung, load_music(prod_dir, ref_id), song_in)
-    song = prod.song(params["songId"])
+    song = prod.song(song_id)
     start = float(song.get("startAtSec") if song.get("startAtSec") is not None else song_in)
     end = start + length - lead
-    tgt_sung = wordplan.sung_words(load_lyrics(prod_dir, params["songId"]), start, end)
-    out = wordplan.plan(rules, tgt_sung, load_music(prod_dir, params["songId"]), start, end)
+    tgt_sung = wordplan.sung_words(load_lyrics(prod_dir, song_id), start, end)
+    out = wordplan.plan(rules, tgt_sung, load_music(prod_dir, song_id), start, end)
     seq0 = lead - start
     for e in out["events"]:
         e["seqStart"], e["seqEnd"] = round(e["start"] + seq0, 4), round(e["end"] + seq0, 4)
-    return {"rules": rules, **out, "masterWords": len(ref_sung), "songWords": len(tgt_sung)}
+    return {"rules": rules, **out, "layers": [l["id"] for l in layers], "masterWords": len(ref_sung), "songWords": len(tgt_sung)}
+
+
+def word_plan(params, progress=None, cancel=None):
+    """params: productionDir, songId. The new song's words built from scratch (see _word_events). Nothing changes."""
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    ref = read_json(prod_dir / "Metadata" / "Reference.json")
+    blue = _with_master_words(prod_dir, read_json(ref["blueprintPath"]))
+    return _word_events(prod_dir, prod, blue, params["songId"])
 
 
 REGISTRY["word_plan"] = word_plan
