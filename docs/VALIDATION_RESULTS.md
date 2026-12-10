@@ -1194,3 +1194,18 @@ Keyframes inside a clip follow the beats (`timeWarp`). Strict and "same position
 - step 7, movement anchors (Apple Vision in the Bridge);
 - step 8, several people;
 - step 9, new tricks.
+
+## Lyrics by ear and the short2 benchmark setup (2026-12-09)
+
+- **Transcription on the Mac:** Whisper large-v3-turbo (mlx-whisper) on the Demucs vocal stem; nothing leaves the
+  Mac. movinoug (93 s) took about 40 s, RockWitU about 45 s. Every word carries a probability; a line is "low" when
+  a word is under 0.5 or the line averages under 0.7. RockWitU: 35 lines, 3 unsure. movinoug: 46 lines, 11 unsure. The
+  creator's own lyrics and phone fixes are never replaced.
+- **Phone:** new question kind `fix_text` ("Is this what you sing?"): a clip of the line, what StyleCut heard
+  pre-filled, "That's right" or "Save my fix". The fix keeps the line's timing.
+- **Benchmark production** `Benchmark short2` (tools/make_benchmark_production.py): master IMG_4955 (RockWitU, in at
+  15.98 s); new song movinoug with `startAtSec` 16.0 (the creator's choice), same footage IMG_4955.MOV (hard links).
+  The master's project items are linked to the RockWitU assets so its clips become performance and song slots.
+  Lines inside movinoug 0:16–0:29: 3 high, 3 medium, 3 low (asked on the phone).
+- **Live finding:** with the Test Project active, Make failed with a bare string from Premiere ("Sequence not found
+  with the guid provided"), shown as "failed: undefined". The panel now says to open the project with the master.

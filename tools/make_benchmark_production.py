@@ -23,6 +23,9 @@ MOVIN = Path(sys.argv[2]) if len(sys.argv) > 2 else None
 # IMG_4955.MOV clip starts at sequence 0 with in-point 38.4004 s -> song position at video time 0.
 ROCK_IN, VIDEO_IN = 15.980685400754282, 38.400352601812486
 START_AT = 16.0
+# The master's own Premiere project items (short2_1 and its 2027 copy): its clips are this production's RockWitU take
+# and song, so the master's footage clips become performance slots and its song the song track.
+MASTER_ITEMS = {"video": "5bcf777e-3d76-44f7-a2a8-df7eb47f314a", "song": "7df0a758-999e-48f4-a0e2-917dbf8a6e3d"}
 
 
 def link(src: Path, dst: Path):
@@ -51,10 +54,14 @@ def main(dest: Path, movin: Path):
         shutil.copy2(audio, dest / rel)
         a = p.add_asset("song_audio", Path(rel).name, relativePath=rel, transferState="verified", sha256=sha256_file(dest / rel))
         s["audioAssetId"] = a["assetId"]
+        if start_at is None:
+            a["premiereProjectItemIds"] = [MASTER_ITEMS["song"]]
         vrel = f"Songs/{s['folderName']}/{cam['folderName']}/IMG_4955.MOV"
         link(FOOTAGE, dest / vrel)
         v = p.add_asset("performance", "IMG_4955.MOV", relativePath=vrel, transferState="verified",
                         sha256=sha256_file(dest / vrel), video={"width": 2160, "height": 3840, "frameRate": 59.94})
+        if start_at is None:
+            v["premiereProjectItemIds"] = [MASTER_ITEMS["video"]]
         t = p.add_take(s["songId"], cam["angleId"], asset_id=v["assetId"],
                        notes="IMG_4955.MOV, the master's footage" + ("" if start_at is None else " (not filmed to this song)"))
         off = off_a + ((start_at - ROCK_IN) if start_at is not None else 0.0)
