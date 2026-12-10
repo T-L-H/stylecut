@@ -18,3 +18,14 @@ test("without a gain nothing is moved", () => {
   assert.strictEqual(m.ux, 0);
   assert.strictEqual(m.uy, 0);
 });
+
+const { _internal: { wordBoxOk, sameBox } } = require("../src/uiassist");
+
+test("a word is measured only where it stands still and can be a word", () => {
+  const m = { x: 644, y: 114, width: 177, height: 315 };
+  assert.ok(wordBoxOk({ x: 680, y: 223, width: 113, height: 111 }, m));
+  assert.ok(!wordBoxOk({ x: 644, y: 114, width: 177, height: 315 }, m));      // the whole picture (a blur)
+  assert.ok(!wordBoxOk({ x: 462, y: 425, width: 46, height: 4 }, m));         // a strip at the edge
+  assert.ok(sameBox({ x: 1, y: 2, width: 3, height: 4 }, { x: 2, y: 2, width: 3, height: 5 }));
+  assert.ok(!sameBox({ x: 1, y: 2, width: 3, height: 4 }, { x: 9, y: 2, width: 3, height: 4 }));
+});

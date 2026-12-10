@@ -699,6 +699,12 @@ final class UIAssistRunner: ObservableObject {
         guard Input.isFrontmost(app) else { return .init(requestId: req.requestId, status: .needsUser, detail: "Premiere lost focus; nothing was typed") }
         Input.pressShortcut("t")
         try? await Task.sleep(nanoseconds: 400_000_000)
+        // Live (short2, HOMELESS into "DONT"): the three clicks arrived as the click that starts editing plus single
+        // clicks, so the caret sat inside the old word and the new one was inserted ("DOHOMELESSNT"). One click starts
+        // editing first; the triple-click that follows selects the whole line.
+        Input.click(at: centre)
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        guard Input.isFrontmost(app) else { return .init(requestId: req.requestId, status: .needsUser, detail: "Premiere lost focus; nothing was typed") }
         Input.multiClick(at: centre, count: 3)
         try? await Task.sleep(nanoseconds: 700_000_000)
         guard Input.isFrontmost(app) else { return .init(requestId: req.requestId, status: .needsUser, detail: "Premiere lost focus; nothing was typed") }

@@ -138,6 +138,45 @@ async function newVideoLayers(seq, before) {
 }
 
 const deselect = (seq) => ppro.TrackItemSelection.createEmptySelection((sel) => seq.setSelection(sel));
+
+// A box that can be a word drawn in the Program Monitor's picture (not a strip at its edge, not the whole picture).
+function wordBoxOk(b, m) {
+  if (!b || !(b.width > 0) || !(b.height > 0)) return false;
+  if (!m) return true;
+  if (b.height < 0.02 * m.height || b.height > 0.6 * m.height) return false;
+  return b.y > m.y + 4 && b.y + b.height < m.y + m.height - 4;
+}
+
+// Two measurements of one word, two frames apart, agree: the word is not moving there.
+function sameBox(a, b, tol = 1.5) {
+  return !!a && !!b && ["x", "y", "width", "height"].every((k) => Math.abs(a[k] - b[k]) <= tol);
+}
+
+// Live short2 (STARVING): the word was measured in the middle of its time, while its transition still blurred it
+// into streaks, so nothing could be sized or clicked. Look for a frame where the word stands still (the same box two
+// frames later) and can be a word, the way an editor scrubs to where the word has landed. Returns {t, box, capture}.
+async function settledFrame(seq, u, ask) {
+  const len = u.endSec - u.atSec, step = 2 / 30;
+  for (const f of [0.5, 0.7, 0.35, 0.85, 0.2]) {
+    const t = u.atSec + len * f;
+    if (t + step >= u.endSec) continue;
+    deselect(seq);
+    await seq.setPlayerPosition(P.secs(t));
+    await new Promise((r) => setTimeout(r, 1000));
+    const a = await ask("");
+    if (a.status !== "done" || !wordBoxOk(a.boxBefore, a.monitor || u.monitor)) continue;
+    await seq.setPlayerPosition(P.secs(t + step));
+    await new Promise((r) => setTimeout(r, 1000));
+    const b = await ask("");
+    if (b.status === "done" && sameBox(a.boxBefore, b.boxBefore)) {
+      await seq.setPlayerPosition(P.secs(t));
+      await new Promise((r) => setTimeout(r, 800));
+      if (a.monitor) u.monitor = a.monitor;
+      return { t, box: a.boxBefore, capture: a.afterImage };
+    }
+  }
+  return null;
+}
 const boxW = (b) => (b ? b.width : 0), boxH = (b) => (b ? b.height : 0);
 
 // Live (short2, seen by the watcher): words blended into the footage (Opacity › Blend Mode 18, Hard Mix) are invisible
@@ -177,6 +216,11 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
     deselect(seq);
     // live (short2): after 0.8 s the footage was sometimes still drawn behind the word (Premiere had not redrawn)
     await new Promise((r) => setTimeout(r, 1500));
+    if (!u.refBox) {
+      const still = await settledFrame(seq, u, ask);
+      if (still) { u.frameSec = still.t; u.refBox = still.box; u.refCapture = u.refCapture || still.capture; }
+      else u.note = "no frame where the editor's word stands still was found; measured in the middle of its time";
+    }
     if (u.readFirst && !u.text) {
       // The master's words, read on screen (this layer still shows them), then this song's words for that spot.
       const seen = await ask("");
@@ -727,4 +771,4 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
   return lines;
 }
 
-module.exports = { runUIAssist, handleAnswers, maskAtPoint, _internal: { centreMove } };
+module.exports = { runUIAssist, handleAnswers, maskAtPoint, _internal: { centreMove, wordBoxOk, sameBox } };
