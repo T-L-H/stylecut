@@ -1285,3 +1285,27 @@ def fix_lyric_line(params, progress=None, cancel=None):
 
 REGISTRY.update({"transcribe_song": transcribe_song, "lyric_questions": lyric_questions,
                  "fix_lyric_line": fix_lyric_line})
+
+
+def watch_steps(params, progress=None, cancel=None):
+    """params: root (StyleCut root), steps: [{id, goal, bridgeDetail, frontApp, status, image}] (at most 20).
+    The watcher (AI, when ai.json allows it) looks at the picture taken after each UI-assist step the rules could not
+    verify and says whether it worked, why not, and whether a retry makes sense. Returns {available, why, results}."""
+    from . import reasoning
+    prov = reasoning.provider_from_config(reasoning.load_config(Path(params["root"])))
+    ok, why = prov.available()
+    if not ok or isinstance(prov, reasoning.NoModel) or isinstance(prov, reasoning.Ollama):
+        return {"available": False, "why": why if not ok else "the watcher needs a model that can look at pictures (Claude)",
+                "results": {}}
+    steps = (params.get("steps") or [])[:20]
+    out = {}
+    for n, st in enumerate(steps):
+        if cancel and cancel():
+            break
+        out[st["id"]] = reasoning.watch_step(st, st.get("image"), prov)
+        if progress:
+            progress((n + 1) / len(steps))
+    return {"available": True, "why": why, "results": out}
+
+
+REGISTRY["watch_steps"] = watch_steps

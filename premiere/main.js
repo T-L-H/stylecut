@@ -536,7 +536,7 @@ views.generate = () => {
         ${p.result.placed} placed, ${p.result.failed.length} failed, ${p.result.unsupported.length} unsupported</div>
         ${p.result.failed.map((f) => `<div class="bad">${esc(f.name || f.slotId)}: ${esc(f.error)}</div>`).join("")}
         ${(p.result.uiAssist || []).map((u) => `<div class="${u.status === "verified" ? "ok" : "warn"}">${u.action === "set_speed" ? `Speed ${Math.round(u.speed * 100)} %` : u.action === "set_text" ? `Word "${u.original || "?"}" → "${esc(u.text || "read on screen, then replaced")}"` : u.action === "replay" ? `As in your edit: ${esc(u.label || "recorded steps")}` : "Object Mask on the performer"}:
-          ${esc(u.name || u.slotId)} at ${fmt(u.atSec)} — ${esc(u.status)}${u.detail ? ` (${esc(u.detail)})` : ""}</div>`).join("")}
+          ${esc(u.name || u.slotId)} at ${fmt(u.atSec)} — ${esc(u.status)}${u.detail ? ` (${esc(u.detail)})` : ""}${u.watcher ? `<div class="muted">Watcher: ${esc(u.watcher.tellUser || u.watcher.seen || "")}${u.retried ? " (tried again)" : ""}</div>` : ""}</div>`).join("")}
         ${(p.result.uiAssist || []).some((u) => u.status !== "verified")
           ? `<button data-action="ui-assist" data-song="${p.songId}">Run UI Assist (StyleCut Bridge clicks for you)</button>` : ""}
         ${p.result.unsupported.slice(0, 20).map((u) => `<div class="warn">${esc(u.property)}: ${esc(u.reason)}</div>`).join("")}` : ""}</div>`
@@ -787,7 +787,10 @@ Object.assign(actions, {
         return await (await backend()).run("master_word", { productionDir: S.dir, planPath: storage.join(S.dir, "Metadata", "Plans", `${p.plan.planId}.json`), slotId: u.slotId, seen });
       } catch (e) { u.detail = e.message; return null; }
     };
-    await runUIAssist(S.settings.root || deriveRoot(S.dir), p.result, p.plan, S.reference.sequenceId, { onProgress: prog, chooseWords });
+    const root = S.settings.root || deriveRoot(S.dir);
+    // The watcher: Claude looks at the Bridge's picture of each step the rules could not verify (when ai.json allows it).
+    const watch = async (steps) => (await backend()).run("watch_steps", { root, steps });
+    await runUIAssist(root, p.result, p.plan, S.reference.sequenceId, { onProgress: prog, chooseWords, watch });
     const left = p.result.uiAssist.filter((u) => u.status !== "verified").length;
     toast(left ? `${left} clip(s) still need attention (see list).` : "All UI assist steps verified.", left > 0);
   }),

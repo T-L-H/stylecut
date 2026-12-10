@@ -36,11 +36,14 @@ async function motionValues(item) {
   return { position: null, scale: null };
 }
 
+// The Bridge's latest answer: its picture of Premiere after the step and the app in front go to the watcher.
+let lastBridge = null;
+
 async function waitForResult(outboxPath, timeoutMs, signal) {
   const end = Date.now() + timeoutMs;
   while (Date.now() < end) {
     if (signal && signal.aborted) return { status: "failed", detail: "cancelled" };
-    if (await storage.exists(outboxPath)) return storage.readJson(outboxPath);
+    if (await storage.exists(outboxPath)) { lastBridge = await storage.readJson(outboxPath); return lastBridge; }
     await new Promise((r) => setTimeout(r, 500));
   }
   return { status: "failed", detail: "StyleCut Bridge did not answer (is UI assist enabled?)" };
@@ -224,7 +227,48 @@ async function replayStep(root, seq, u, req, signal) {
   }
 }
 
-async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress, signal, askPhone = true, chooseWords = null } = {}) {
+// What a step is for, in words the watcher (and the editor) understand.
+function goalOf(u) {
+  const where = `on the clip "${u.name || u.slotId}" at ${Number(u.atSec || 0).toFixed(2)} s (video track ${u.trackIndex + 1})`;
+  if (u.action === "set_speed") return `set the speed ${where} to ${Math.round(u.speed * 100)} % in Clip › Speed/Duration`;
+  if (u.action === "object_mask") return `add an Object Mask on the performer ${where} (a red overlay on the person and an "Object Mask" entry in Effect Controls)`;
+  if (u.action === "set_text") return u.text ? `replace the word shown ${where} with "${u.text}", same font and style, alone in the Program Monitor`
+    : `show the word ${where} alone in the Program Monitor so it can be read`;
+  return `replay the editor's recorded steps ${where}`;
+}
+
+// After a pass, the watcher (an AI that sees the Bridge's picture of Premiere after each step) looks at every step the
+// rules could not verify: done or not, why, and whether running it again is likely to work. Steps it says to retry run
+// once more; its words go next to the step for the editor. It judges clicks only: it never changes what is made.
+async function runUIAssist(root, result, plan, referenceSequenceId, opts = {}) {
+  await runPass(root, result, plan, referenceSequenceId, opts);
+  if (!opts.watch) return result.uiAssist;
+  const look = async (items) => {
+    const steps = items.filter((u) => u.status !== "verified" && u.capture)
+      .map((u) => ({ id: u.slotId + ":" + u.action + ":" + u.atSec, goal: goalOf(u), bridgeDetail: u.detail, frontApp: u.frontApp,
+                     status: u.status, image: u.capture }));
+    if (!steps.length) return {};
+    let r;
+    try { r = await opts.watch(steps); } catch (e) { return {}; }
+    if (!r || !r.available) return {};
+    const byId = r.results || {};
+    for (const u of items) {
+      const w = byId[u.slotId + ":" + u.action + ":" + u.atSec];
+      if (w && w.aiUsed) u.watcher = { verdict: w.verdict, seen: w.seen, cause: w.cause, recovery: w.recovery, tellUser: w.tellUser };
+    }
+    return byId;
+  };
+  await look(result.uiAssist);
+  const again = result.uiAssist.filter((u) => u.status !== "verified" && u.watcher && u.watcher.recovery === "retry" && !u.retried);
+  if (again.length && !(opts.signal && opts.signal.aborted)) {
+    for (const u of again) { u.retried = true; u.status = "pending"; if (u.action === "set_text" && !u.text) u.readFirst = true; }
+    await runPass(root, { ...result, uiAssist: again }, plan, referenceSequenceId, { ...opts, onProgress: null });
+    await look(again);
+  }
+  return result.uiAssist;
+}
+
+async function runPass(root, result, plan, referenceSequenceId, { onProgress, signal, askPhone = true, chooseWords = null } = {}) {
   const proj = await P.project();
   // Never the reference or any of its nested sequences (nests: each entry names the copied sequence it lives in).
   const refs = new Set([referenceSequenceId, ...(result.referenceSequenceIds || [])]);
@@ -281,14 +325,18 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
     }
     // Tracking runs ~10–12× the clip length (live: 13 s clip in ~150 s); give the Bridge time to finish.
     const waitMs = req.tracking ? Math.min(1800, Math.max(180, req.clipSec * 25)) * 1000 + 120000 : 120000;
+    lastBridge = null;
+    const keepPicture = () => { if (lastBridge) { u.capture = lastBridge.afterImage || u.capture; u.frontApp = lastBridge.frontApp || u.frontApp; } };
     if (u.action === "replay") {
       await replayStep(root, seq, u, req, signal);
+      keepPicture();
       if (onProgress) onProgress((i + 1) / items.length);
       if (signal && signal.aborted) break;
       continue;
     }
     if (u.action === "set_text") {
       await setTextStep(root, proj, seq, u, { ...req, atSec: u.atSec }, signal, chooseWords);
+      keepPicture();
       if (onProgress) onProgress((i + 1) / items.length);
       if (signal && signal.aborted) break;
       continue;
@@ -372,6 +420,7 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
     } else {
       u.status = res.status;  // refused / failed
     }
+    keepPicture();
     if (u.action === "object_mask" && (u.status !== "verified" || u.review) && askPhone) {
       await askAboutMask(root, u, res, { sequenceId: seqId, sequenceName: seq.name, frameSec, referenceSequenceIds: [...refs] });
     }

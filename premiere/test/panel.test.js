@@ -251,6 +251,40 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
     assert.strictEqual(k.status, "verified");
   } finally { clearInterval(bridgeT); }
 
+  // ---- the watcher: a step the rules could not verify is shown to it with the Bridge's picture; "retry" runs it again
+  let calls = 0;
+  const bridgeW = setInterval(() => {
+    if (!fs.existsSync(inbox)) return;
+    for (const f of fs.readdirSync(inbox).filter((x) => x.endsWith(".json"))) {
+      const req = JSON.parse(fs.readFileSync(path.join(inbox, f), "utf-8"));
+      fs.unlinkSync(path.join(inbox, f));
+      calls += 1;
+      const first = calls === 1;   // the first time another app is in front: nothing could be read
+      fs.writeFileSync(path.join(outbox, `${req.requestId}.json`), JSON.stringify({
+        requestId: req.requestId, status: "done", detail: "measured", boxBefore: { x: 1, y: 1, width: 9, height: 9 },
+        textRead: first ? null : "WE RUN", afterImage: `/tmp/after-${calls}.png`, frontApp: first ? "Claude" : "Adobe Premiere Pro 2027" }));
+    }
+  }, 50);
+  try {
+    const shown = [];
+    const watch = async (steps) => {
+      shown.push(...steps);
+      return { available: true, results: Object.fromEntries(steps.map((st) => [st.id, { aiUsed: true, verdict: "not_done",
+        seen: "A Claude window covers Premiere.", cause: "covered_by_other_app", recovery: "retry", tellUser: "Another app was in front." }])) };
+    };
+    const keep = async () => ({ changed: false, text: "WE RUN", kind: "static", note: "unchanged" });
+    const w = { slotId: "w2", name: "word", action: "set_text", text: null, readFirst: true, atSec: wordClip.start, endSec: wordClip.end,
+                trackIndex: 1, sequenceId: res.sequenceId, status: "pending" };
+    const [u] = await runUIAssist(root, { ...res, uiAssist: [w] }, plan, ref.guid.toString(), { chooseWords: keep, askPhone: false, watch });
+    assert.strictEqual(shown.length, 1, "only the step that failed is shown");
+    assert.strictEqual(shown[0].image, "/tmp/after-1.png");
+    assert.strictEqual(shown[0].frontApp, "Claude");
+    assert.match(shown[0].goal, /word/);
+    assert.strictEqual(u.retried, true);
+    assert.strictEqual(u.status, "verified", JSON.stringify(u));
+    assert.strictEqual(u.watcher.cause, "covered_by_other_app");
+  } finally { clearInterval(bridgeW); }
+
   // ---- phone review loop: the Bridge cannot place the mask → the phone is asked to tap the performer → the mask is
   // made where the user tapped (and tracked) → the phone is asked to confirm it → approved
   const { handleAnswers } = require("../src/uiassist");

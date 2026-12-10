@@ -131,3 +131,34 @@ def test_word_choice_is_validated_against_the_new_line():
     assert "(on a drum hit)" in fake.calls[0]
     bad = Fake({"choices": [{"id": "s1", "wordIndex": 9, "wordCount": 1, "reason": "x", "basedOn": ["C-s1"], "confidence": 1}]})
     assert reasoning.choose_words([case], bad)["choices"] == {}
+
+
+class FakeEyes(Fake):
+    def complete(self, system, user, schema=None, images=None):
+        self.calls.append((user, images))
+        return self.raw
+
+
+def test_the_watcher_looks_at_the_step_picture_and_only_judges_the_step(tmp_path):
+    pic = tmp_path / "after.png"
+    pic.write_bytes(b"\x89PNG")
+    fake = FakeEyes({"verdict": "not_done", "seen": "A Claude window covers Premiere.", "cause": "covered_by_other_app",
+                     "recovery": "retry", "tellUser": "Another app was in front; trying again."})
+    out = reasoning.watch_step({"goal": "set the clip's speed to 60 %", "bridgeDetail": "Premiere lost focus",
+                                "frontApp": "Claude", "status": "unverified"}, str(pic), fake)
+    assert out["aiUsed"] and out["recovery"] == "retry" and out["cause"] == "covered_by_other_app"
+    user, images = fake.calls[0]
+    assert images == [str(pic)] and "60 %" in user and "Claude" in user
+    # an unknown recovery is never acted on: a person looks
+    fake.raw = {**fake.raw, "recovery": "delete the clip"}
+    assert reasoning.watch_step({"goal": "x"}, str(pic), fake)["recovery"] == "ask_user"
+    # no picture, no model call
+    assert reasoning.watch_step({"goal": "x"}, None, fake)["aiUsed"] is False
+
+
+def test_the_watcher_is_off_without_a_model_that_sees(tmp_path):
+    (tmp_path / ".backend").mkdir()
+    out = workflows.watch_steps({"root": str(tmp_path), "steps": [{"id": "a", "goal": "x", "image": "p.png"}]})
+    assert out["available"] is False and out["results"] == {}
+    (tmp_path / ".backend" / "ai.json").write_text(json.dumps({"provider": "ollama", "model": "llama3.1"}))
+    assert workflows.watch_steps({"root": str(tmp_path), "steps": []})["available"] is False

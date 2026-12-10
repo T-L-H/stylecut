@@ -159,12 +159,33 @@ final class UIAssistRunner: ObservableObject {
                              detail: "Premiere's Speed/Duration dialog is open and could not be closed: press Cancel in it")
             }
         }
+        var r: UIAssistResult
         switch req.action {
-        case .objectMask: return await objectMask(req)
-        case .setSpeed: return await setSpeed(req)
-        case .setText: return await setText(req)
-        case .replay: return await replay(req)
+        case .objectMask: r = await objectMask(req)
+        case .setSpeed: r = await setSpeed(req)
+        case .setText: r = await setText(req)
+        case .replay: r = await replay(req)
         }
+        r.frontApp = NSWorkspace.shared.frontmostApplication?.localizedName
+        r.afterImage = await watcherCapture(app, name: req.requestId)
+        return r
+    }
+
+    /// Premiere's window as it looks right after a step (what the watcher is shown), scaled to at most 1400 px wide.
+    /// Only the area of Premiere's window is kept; if another app covers it, that is what the picture shows.
+    private func watcherCapture(_ app: NSRunningApplication, name: String) async -> String? {
+        guard let shot = await captureScreen() else { return nil }
+        let win = Input.focusedWindow(of: app).flatMap { Input.frame(of: $0) }
+        let area = win.map { UIRect(x: $0.minX, y: $0.minY, width: $0.width, height: $0.height) }
+            ?? UIRect(x: shot.frame.minX, y: shot.frame.minY, width: shot.frame.width, height: shot.frame.height)
+        guard let img = Self.crop(shot, to: area) else { return nil }
+        let scale = min(1.0, 1400.0 / Double(img.width))
+        let w = Int(Double(img.width) * scale), h = Int(Double(img.height) * scale)
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage().flatMap { saveDebug($0, name: name + "-after") }
     }
 
     // Never Premiere Pro (Beta): its bundle id also starts with "com.adobe.PremierePro", and the user keeps original

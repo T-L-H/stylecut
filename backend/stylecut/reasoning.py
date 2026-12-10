@@ -17,6 +17,8 @@ What the model may do (each output is validated here; anything citing no observe
   interpret      objective + cited inferences about the master edit
   read_anchors   which reading (drums or beat) the facts point to, as a lean shown next to the phone question
   choose_words   which word(s) of a new song's line get the on-screen treatment the creator gave a word in the master
+  watch_step     the watcher: from a picture of Premiere's window after a StyleCut Bridge step (sent to Anthropic, cropped
+                 to Premiere's window), whether the step worked, why not, and whether running it again makes sense
 It never decides: every proposal is shown as unconfirmed and the creator answers on the phone.
 """
 from __future__ import annotations
@@ -67,7 +69,7 @@ class NoModel:
     def available(self) -> tuple[bool, str]:
         return True, "AI is off; StyleCut shows what it observed."
 
-    def complete(self, system: str, user: str, schema: dict | None = None) -> dict | None:
+    def complete(self, system: str, user: str, schema: dict | None = None, images: list | None = None) -> dict | None:
         return None
 
 
@@ -91,7 +93,9 @@ class Ollama:
             return False, f"model {self.model} is not installed locally"
         return True, f"local model {self.model}"
 
-    def complete(self, system: str, user: str, schema: dict | None = None) -> dict | None:
+    def complete(self, system: str, user: str, schema: dict | None = None, images: list | None = None) -> dict | None:
+        if images:
+            raise ProviderUnavailable("the local model does not look at pictures")
         body = json.dumps({"model": self.model, "stream": False, "format": schema or OUTPUT_SCHEMA,
                            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}).encode()
         req = urllib.request.Request(f"{self.url}/api/chat", data=body, headers={"Content-Type": "application/json"})
@@ -114,12 +118,18 @@ class Anthropic:
             return False, "the anthropic package is not installed (pip install anthropic)"
         return True, f"Claude ({self.model}), sends edit details to Anthropic"
 
-    def complete(self, system: str, user: str, schema: dict | None = None) -> dict | None:
+    def complete(self, system: str, user: str, schema: dict | None = None, images: list | None = None) -> dict | None:
         import anthropic
+        import base64
         client = anthropic.Anthropic()   # credentials from `ant auth login` or ANTHROPIC_API_KEY
+        content: list | str = user
+        if images:
+            content = [{"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                                    "data": base64.standard_b64encode(Path(i).read_bytes()).decode()}}
+                       for i in images] + [{"type": "text", "text": user}]
         with client.messages.stream(
             model=self.model, max_tokens=16000, system=system,
-            messages=[{"role": "user", "content": user}],
+            messages=[{"role": "user", "content": content}],
             output_config={"effort": "medium", "format": {"type": "json_schema", "schema": schema or OUTPUT_SCHEMA}},
         ) as stream:
             resp = stream.get_final_message()
@@ -182,12 +192,12 @@ def add_tips(facts: list[dict], tips: list[dict] | None) -> list[dict]:
     return facts
 
 
-def _ask(provider, system: str, user: str, schema: dict) -> tuple[dict | None, str]:
+def _ask(provider, system: str, user: str, schema: dict, images: list | None = None) -> tuple[dict | None, str]:
     ok, why = provider.available()
     if not ok or isinstance(provider, NoModel):
         return None, why
     try:
-        return provider.complete(system, user, schema), why
+        return provider.complete(system, user, schema, images=images) if images else provider.complete(system, user, schema), why
     except Exception as e:  # noqa: BLE001  any model or network failure leaves StyleCut working without it
         return None, f"the model could not answer: {str(e)[:200]}"
 
@@ -335,3 +345,52 @@ def choose_words(cases: list[dict], provider) -> dict:
                         "confidence": round(min(1.0, max(0.0, float(conf))), 2) if isinstance(conf, (int, float)) else 0.0}
     return {"choices": out, "status": why, "aiUsed": raw is not None, "provider": provider.name,
             "model": getattr(provider, "model", None)}
+
+
+# ------------------------------------------------------------------ the watcher: did a StyleCut Bridge step work?
+
+WATCH_CAUSES = ["covered_by_other_app", "dialog_open", "wrong_sequence_or_panel", "nothing_selected",
+                "target_not_visible", "premiere_busy", "font_unreadable", "other", "none"]
+WATCH_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string", "enum": ["done", "not_done", "unclear"]},
+        "seen": {"type": "string"},
+        "cause": {"type": "string", "enum": WATCH_CAUSES},
+        "recovery": {"type": "string", "enum": ["none", "retry", "ask_user"]},
+        "tellUser": {"type": "string"},
+    },
+    "required": ["verdict", "seen", "cause", "recovery", "tellUser"],
+    "additionalProperties": False,
+}
+WATCH_SYSTEM = (
+    "You watch StyleCut Bridge, a helper that clicks and types in Adobe Premiere Pro for a video editor. You are shown "
+    "a picture of Premiere's window taken right after one step, what that step was meant to do, and what the Bridge "
+    "reported. Say only what the picture shows: whether the step's result is visible (verdict), what you see that "
+    "matters (seen, one sentence), the most likely cause when it did not work, and whether simply running the same step "
+    "again is likely to work (retry: e.g. another app or a dialog was in the way, Premiere was busy, nothing was "
+    "selected) or a person must look (ask_user). tellUser: one short plain sentence for the editor. You never choose "
+    "edits, words, effects or styles, and you never suggest changing the editor's work. Reply with JSON only."
+)
+
+
+def watch_step(step: dict, image: str | None, provider) -> dict:
+    """step: {"goal", "bridgeDetail", "frontApp", "status"}; image: picture of Premiere's window after the step.
+    Returns {verdict, seen, cause, recovery, tellUser, aiUsed, status}; with no model or no picture, aiUsed False."""
+    if not image or not Path(image).exists():
+        return {"aiUsed": False, "status": "no picture of the step"}
+    user = (f"Step meant to: {step.get('goal')}\n"
+            f"Bridge reported: {step.get('bridgeDetail') or '-'}\n"
+            f"App in front after the step: {step.get('frontApp') or 'unknown'}\n"
+            f"StyleCut's own check: {step.get('status') or '-'}")
+    raw, why = _ask(provider, WATCH_SYSTEM, user, WATCH_SCHEMA, images=[image])
+    if not raw:
+        return {"aiUsed": False, "status": why}
+    out = {k: raw.get(k) for k in ("verdict", "seen", "cause", "recovery", "tellUser")}
+    if out["verdict"] not in ("done", "not_done", "unclear"):
+        return {"aiUsed": False, "status": "the model's answer was not usable"}
+    if out["recovery"] not in ("none", "retry", "ask_user"):
+        out["recovery"] = "ask_user"
+    if out["cause"] not in WATCH_CAUSES:
+        out["cause"] = "other"
+    return {**out, "aiUsed": True, "status": why, "model": getattr(provider, "model", None)}
