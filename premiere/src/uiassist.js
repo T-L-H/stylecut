@@ -157,6 +157,7 @@ function sameBox(a, b, tol = 1.5) {
 // frames later) and can be a word, the way an editor scrubs to where the word has landed. Returns {t, box, capture}.
 async function settledFrame(seq, u, ask) {
   const len = u.endSec - u.atSec, step = 2 / 30;
+  let tried = 0, blank = 0;
   for (const f of [0.5, 0.7, 0.35, 0.85, 0.2]) {
     const t = u.atSec + len * f;
     if (t + step >= u.endSec) continue;
@@ -165,6 +166,7 @@ async function settledFrame(seq, u, ask) {
     await new Promise((r) => setTimeout(r, 1000));
     const a = await ask("");
     const away = (r) => r.frontApp && !/Premiere/i.test(r.frontApp);   // another app covered the monitor
+    if (!away(a)) { tried += 1; if (a.status === "needs_user" && /no word visible/.test(a.detail || "")) blank += 1; }
     if (a.status !== "done" || away(a) || !wordBoxOk(a.boxBefore, a.monitor || u.monitor)) continue;
     await seq.setPlayerPosition(P.secs(t + step));
     await new Promise((r) => setTimeout(r, 1000));
@@ -176,6 +178,9 @@ async function settledFrame(seq, u, ask) {
       return { t, box: a.boxBefore, capture: a.afterImage };
     }
   }
+  // Live short2 (V5/V7 "Mister Horse Adjustment"): a layer that draws nothing at any point of its time when shown alone
+  // has no word of its own; its effects (a shake, mirrors) act on the words under it.
+  if (tried >= 3 && blank === tried) return { blank: true };
   return null;
 }
 const boxW = (b) => (b ? b.width : 0), boxH = (b) => (b ? b.height : 0);
@@ -219,6 +224,13 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
     await new Promise((r) => setTimeout(r, 1500));
     if (!u.refBox) {
       const still = await settledFrame(seq, u, ask);
+      if (still && still.blank) {
+        u.status = "unverified";
+        u.noOwnWord = true;
+        u.detail = "this layer shows nothing when its track is shown alone (checked at 5 points of its time): it is likely an " +
+          "adjustment layer whose effects work on the words under it, so nothing was typed; check it";
+        return;
+      }
       if (still) { u.frameSec = still.t; u.refBox = still.box; u.refCapture = u.refCapture || still.capture; }
       else u.note = "no frame where the editor's word stands still was found; measured in the middle of its time";
     }
@@ -546,6 +558,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
         u.detail = `Premiere made a new text layer instead of editing the word (${extra.length}); ` +
           (removed ? "it was removed. " : "it could not be removed, delete it by hand. ") + (u.detail || "");
       }
+      if (u.noOwnWord) { if (onProgress) onProgress((i + 1) / items.length); continue; }   // not a miss: nothing to type
       if (watchStep && (await watchStep(u))) { i--; continue; }
       textMisses = u.status === "failed" || (u.watcher && u.watcher.verdict !== "done") ? textMisses + 1 : 0;
       if (onProgress) onProgress((i + 1) / items.length);
@@ -772,4 +785,4 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
   return lines;
 }
 
-module.exports = { runUIAssist, handleAnswers, maskAtPoint, _internal: { centreMove, wordBoxOk, sameBox } };
+module.exports = { runUIAssist, handleAnswers, maskAtPoint, _internal: { centreMove, wordBoxOk, sameBox, settledFrame } };

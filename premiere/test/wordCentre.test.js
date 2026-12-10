@@ -29,3 +29,15 @@ test("a word is measured only where it stands still and can be a word", () => {
   assert.ok(sameBox({ x: 1, y: 2, width: 3, height: 4 }, { x: 2, y: 2, width: 3, height: 5 }));
   assert.ok(!sameBox({ x: 1, y: 2, width: 3, height: 4 }, { x: 9, y: 2, width: 3, height: 4 }));
 });
+
+test("a layer that shows nothing alone at every point of its time is not typed into, and is not a miss", async () => {
+  const path = require("path"), fs = require("fs"), os = require("os");
+  // settledFrame is internal; exercise it through its contract with a fake Bridge
+  const { _internal: { settledFrame } } = require("../src/uiassist");
+  const seq = { setPlayerPosition: async () => {}, setSelection: () => {} };
+  const ask = async () => ({ status: "needs_user", detail: "no word visible alone in the Program Monitor", frontApp: "Adobe Premiere Pro 2027" });
+  const r = await settledFrame(seq, { atSec: 2.49, endSec: 2.75 }, ask);
+  assert.deepStrictEqual(r, { blank: true });
+  const covered = async () => ({ status: "needs_user", detail: "no word visible alone", frontApp: "Claude" });
+  assert.strictEqual(await settledFrame(seq, { atSec: 2.49, endSec: 2.75 }, covered), null);
+});
