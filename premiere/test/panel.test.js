@@ -240,14 +240,16 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
     assert.deepStrictEqual(asked, ["WE RUN"]);
     assert.strictEqual(u.original, "WE RUN");
     assert.strictEqual(u.text, "DANCING");
-    assert.strictEqual(typedReqs[0], "", "reads before typing");
-    assert.strictEqual(typedReqs[1], "DANCING");
+    // measures (a frame where the word stands still, then reads it) before typing, and types once
+    const at = typedReqs.indexOf("DANCING");
+    assert.ok(at > 0 && typedReqs.slice(0, at).every((t) => t === ""), JSON.stringify(typedReqs));
+    assert.strictEqual(typedReqs.filter((t) => t === "DANCING").length, 1);
     assert.strictEqual(u.status, "verified", JSON.stringify(u));
     // a word that is not sung (kept) is not typed
     typedReqs.length = 0;
     const keep = async () => ({ changed: false, text: "WE RUN", kind: "static", note: "unchanged" });
     const [k] = await runUIAssist(root, { ...res, uiAssist: [word()] }, plan, ref.guid.toString(), { chooseWords: keep, askPhone: false });
-    assert.deepStrictEqual(typedReqs, [""]);
+    assert.ok(typedReqs.length >= 1 && typedReqs.every((t) => t === ""), JSON.stringify(typedReqs));
     assert.strictEqual(k.status, "verified");
   } finally { clearInterval(bridgeT); }
 
@@ -273,7 +275,9 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
         seen: "A Claude window covers Premiere.", cause: "covered_by_other_app", recovery: "retry", tellUser: "Another app was in front." }])) };
     };
     const keep = async () => ({ changed: false, text: "WE RUN", kind: "static", note: "unchanged" });
+    // refBox known (a retry keeps it), so no frame search runs first and the read below is the step's first request
     const w = { slotId: "w2", name: "word", action: "set_text", text: null, readFirst: true, atSec: wordClip.start, endSec: wordClip.end,
+                refBox: { x: 1, y: 1, width: 9, height: 9 },
                 trackIndex: 1, sequenceId: res.sequenceId, status: "pending" };
     const [u] = await runUIAssist(root, { ...res, uiAssist: [w] }, plan, ref.guid.toString(), { chooseWords: keep, askPhone: false, watch });
     assert.strictEqual(shown.length, 1, "only the step that failed is shown");

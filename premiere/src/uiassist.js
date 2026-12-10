@@ -164,11 +164,12 @@ async function settledFrame(seq, u, ask) {
     await seq.setPlayerPosition(P.secs(t));
     await new Promise((r) => setTimeout(r, 1000));
     const a = await ask("");
-    if (a.status !== "done" || !wordBoxOk(a.boxBefore, a.monitor || u.monitor)) continue;
+    const away = (r) => r.frontApp && !/Premiere/i.test(r.frontApp);   // another app covered the monitor
+    if (a.status !== "done" || away(a) || !wordBoxOk(a.boxBefore, a.monitor || u.monitor)) continue;
     await seq.setPlayerPosition(P.secs(t + step));
     await new Promise((r) => setTimeout(r, 1000));
     const b = await ask("");
-    if (b.status === "done" && sameBox(a.boxBefore, b.boxBefore)) {
+    if (b.status === "done" && !away(b) && sameBox(a.boxBefore, b.boxBefore)) {
       await seq.setPlayerPosition(P.secs(t));
       await new Promise((r) => setTimeout(r, 800));
       if (a.monitor) u.monitor = a.monitor;
