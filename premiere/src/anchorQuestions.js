@@ -4,19 +4,29 @@
 // planned with the beat (what StyleCut did before) until the creator answers; the answer re-anchors every decision of
 // that kind and "Make again" uses it. A note typed on the phone is kept as a tip for the AI layer.
 const review = require("./review");
+const storage = require("./storage");
 
 const LABEL = { hit: "to the drums", beat: "to the beat" };
 
 // One open question per kind at a time (item id anchor-<kind>). Returns the number of questions sent.
-async function askAnchorQuestions(root, { productionDir, blueprintPath, songId, runJob }) {
+// premiere (optional): { build(plan) -> sequenceId, exportFull(sequenceId, name) -> path, masterSequenceId }. With it,
+// each reading is made in Premiere as a preview sequence (named "… StyleCut preview (to the drums)") with every effect,
+// text and transition, exported, and trimmed to the part that differs; without it (or if that fails) the backend draws
+// quick rough cuts from the source files.
+async function askAnchorQuestions(root, { productionDir, blueprintPath, songId, runJob, premiere = null }) {
   const q = await runJob("replication_questions", { productionDir });
   let sent = 0;
   for (const question of q.questions || []) {
     const itemId = `anchor-${question.kind}`;
     const old = await review.readItem(root, itemId);
     if (old && old.state === "open") continue;
-    const r = await runJob("anchor_previews", { productionDir, blueprintPath, songId, kind: question.kind,
-                                                mediaDir: review.paths(root).media });
+    let r = null;
+    if (premiere) {
+      try { r = await premierePreviews(root, { productionDir, blueprintPath, songId, kind: question.kind }, runJob, premiere); }
+      catch (e) { r = null; console.warn("Premiere previews failed, using rough cuts:", e && e.message); }
+    }
+    if (!r) r = await runJob("anchor_previews", { productionDir, blueprintPath, songId, kind: question.kind,
+                                                  mediaDir: review.paths(root).media });
     if (r.same) continue;   // both readings give the same edit in this song: nothing to ask yet
     const lean = question.aiLean && question.aiLean.lean !== "unclear"
       ? `Claude's reading (unconfirmed): ${LABEL[question.aiLean.lean]}. ${question.aiLean.reason}` : null;
@@ -28,6 +38,30 @@ async function askAnchorQuestions(root, { productionDir, blueprintPath, songId, 
     sent++;
   }
   return sent;
+}
+
+async function premierePreviews(root, ctx, runJob, premiere) {
+  const r = await runJob("anchor_previews", { ...ctx, mediaDir: review.paths(root).media, plansOnly: true });
+  if (r.same) return { same: true };
+  const media = review.paths(root).media;
+  const tag = `${ctx.songId.slice(0, 8)}-${ctx.kind}-${Math.round(r.startSec * 10)}`;
+  const clips = [], entries = [];
+  const masterFull = await premiere.exportFull(premiere.masterSequenceId, `anchor-master-full-${tag}.mp4`);
+  clips.push({ src: masterFull, startSec: r.refStartSec + r.lead, durationSec: r.durationSec, name: `anchor-master-${tag}.mp4` });
+  entries.push({ id: "master", kind: "What you did", title: "Your master edit, same part of the song", video: `anchor-master-${tag}.mp4`,
+                 context: `Made in Premiere · ${Math.round(r.refStartSec)}s` });
+  for (const rule of ["hit", "beat"]) {
+    const plan = await storage.readJson(r.planPaths[rule]);
+    const seqId = await premiere.build(plan);
+    const full = await premiere.exportFull(seqId, `anchor-${rule}-full-${tag}.mp4`);
+    clips.push({ src: full, startSec: r.startSec + r.lead, durationSec: r.durationSec, name: `anchor-${rule}-${tag}.mp4` });
+    entries.push({ id: rule, kind: r.labels[rule][0], title: r.labels[rule][1], video: `anchor-${rule}-${tag}.mp4`,
+                   context: `${r.songName} · made in Premiere (sequence “${plan.sequenceName}”) · ${Math.round(r.startSec)}s` });
+  }
+  const t = await runJob("trim_previews", { mediaDir: media, clips });
+  if (Object.keys(t.failed || {}).length) throw new Error(`trimming failed: ${JSON.stringify(t.failed)}`);
+  return { entries, songName: r.songName, startSec: r.startSec, differ: r.differ, same: false,
+           note: "Made in Premiere: effects, text and transitions included.", warnings: [] };
 }
 
 async function handleAnchorAnswer(root, item, answer, runJob) {

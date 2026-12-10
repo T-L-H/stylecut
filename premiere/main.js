@@ -861,22 +861,52 @@ async function doPlan(songIds, prog) {
       const entry = { songId: res.songId, skipped: res.skipped, plan: res.planPath ? await storage.readJson(res.planPath) : null };
       S.plans = S.plans.filter((p) => p.songId !== res.songId).concat(entry);
     }
-    // Questions while editing: anything the master can't settle goes to the phone; planning never waits for it.
+    // Questions while editing: anything the master can't settle goes to the phone once this task is done; nothing
+    // waits for the answers.
     const first = r.plans.find((x) => x.planPath);
-    if (first) askAnchorsInBackground(first.songId, r.plans.filter((x) => x.planPath).map((x) => x.planPath));
+    if (first) setTimeout(() => askAnchorsInBackground(first.songId, r.plans.filter((x) => x.planPath).map((x) => x.planPath)), 500);
   }
 }
 
-function askAnchorsInBackground(songId, planPaths) {
+// Preview sequences for phone questions, made with the real generator (never touching the master: generate() copies
+// it) and exported read-only. Skipped while another task holds Premiere: the question then uses rough cuts.
+function premierePreviewMaker(root, runJob) {
+  if (!S.blueprint || !S.reference || !S.reference.sequenceId) return null;
+  const { generate } = require("./src/generator");
+  const exporter = require("./src/exporter");
+  const P = require("./src/ppro");
+  return {
+    masterSequenceId: S.reference.sequenceId,
+    build: async (plan) => (await generate(S.dir, plan, S.blueprint, {})).sequenceId,
+    exportFull: async (sequenceId, name) => {
+      const path = storage.join(require("./src/review").paths(root).media, name);
+      if (await storage.exists(path)) return path;
+      const seq = await P.sequenceById(await P.project(), sequenceId);
+      const r = await exporter.exportSequence(seq, path, "preview", { isReady: exporter.readyVia(runJob) });
+      if (!r.ok) throw new Error(`preview export failed: ${r.reason}`);
+      return r.path;
+    },
+  };
+}
+
+// Questions while editing. They run as their own task once the current one is done (the Premiere previews edit the
+// project, so they never overlap another StyleCut edit); the user can keep working meanwhile.
+function askAnchorsInBackground(songId, planPaths, tries = 0) {
+  if (S.busy) {
+    if (tries < 150) setTimeout(() => askAnchorsInBackground(songId, planPaths, tries + 1), 2000);
+    return;
+  }
   const root = S.settings.root || deriveRoot(S.dir);
   const aq = require("./src/anchorQuestions");
   const runJob = async (name, params) => (await backend()).run(name, params);
   const blueprintPath = S.reference.blueprintPath;
-  (async () => {
-    let n = await aq.askAnchorQuestions(root, { productionDir: S.dir, blueprintPath, songId, runJob });
+  task("Phone questions", async (prog) => {
+    prog(0.1, "Making previews of each reading in Premiere");
+    let n = await aq.askAnchorQuestions(root, { productionDir: S.dir, blueprintPath, songId, runJob,
+                                                premiere: premierePreviewMaker(root, runJob) });
     for (const planPath of planPaths || []) n += await aq.askWordQuestions(root, { productionDir: S.dir, blueprintPath, planPath, runJob });
-    if (n) toast(`Sent ${n} question${n > 1 ? "s" : ""} to your phone about your edit. Keep working; answers apply on the next Make again.`);
-  })().catch((e) => console.warn("questions:", e && e.message));
+    if (n) toast(`Sent ${n} question${n > 1 ? "s" : ""} to your phone about your edit. Answers apply on the next Make again.`);
+  });
 }
 
 async function updateTechnique(id, changes) {

@@ -924,6 +924,20 @@ def anchor_previews(params, progress=None, cancel=None):
     song = prod.song(song_id)
     labels = {"hit": ("To the drums", "Each cut at your distance from the same drum hit"),
               "beat": ("To the beat", "Each cut at your distance from the same beat")}
+    if params.get("plansOnly"):
+        # Premiere-made previews: the panel builds each reading as a preview sequence, exports it, and trims the
+        # same window with trim_previews. Plans are saved so the panel can read them; their names say "preview".
+        out = {}
+        for rule in anchors.RULES:
+            pl = plans[rule]
+            pl["sequenceName"] = f"{song['name']} - StyleCut preview ({labels[rule][0].lower()})"
+            pl["preview"] = True
+            path = prod_dir / "Metadata" / "Plans" / "Previews" / f"{pl['planId']}.json"
+            atomic_write_json(path, pl)
+            out[rule] = str(path)
+        return {"planPaths": out, "labels": {r: list(labels[r]) for r in anchors.RULES}, "songName": song["name"],
+                "startSec": start, "refStartSec": ref_start, "durationSec": dur, "lead": lead, "differ": n_diff,
+                "same": not diffs, "evidence": ((rec.get("anchorRules") or {}).get(kind) or {}).get("evidence")}
     entries, notes = [], []
     try:
         master, _ = _song_plan(prod_dir, prod, blue, blue["referenceSongId"], ref_music, ref_music,
@@ -1072,3 +1086,23 @@ def add_tip(params, progress=None, cancel=None):
 
 
 REGISTRY.update({"add_tip": add_tip})
+
+
+def trim_previews(params, progress=None, cancel=None):
+    """params: mediaDir, clips: [{src, startSec, durationSec, name}]. Cuts each exported preview to the part of the song
+    the question is about (sequence seconds). Returns {"made": [names], "failed": {name: reason}}."""
+    made, failed = [], {}
+    media_dir = Path(params["mediaDir"])
+    for n, c in enumerate(params["clips"]):
+        _check(cancel)
+        try:
+            media.clip(c["src"], media_dir / c["name"], max(0.0, float(c["startSec"])), float(c["durationSec"]))
+            made.append(c["name"])
+        except Exception as e:  # noqa: BLE001
+            failed[c["name"]] = str(e)[:200]
+        if progress:
+            progress((n + 1) / len(params["clips"]))
+    return {"made": made, "failed": failed}
+
+
+REGISTRY.update({"trim_previews": trim_previews})

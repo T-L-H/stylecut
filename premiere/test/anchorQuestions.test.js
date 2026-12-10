@@ -63,3 +63,46 @@ test("word question: Claude's reading is one option, your pick goes to set_word_
     { productionDir: "/p", songId: "s2", slotId: "s1", wordStart: 3, wordCount: 1 });
   assert.ok(calls.some((c) => c[0] === "add_tip"));
 });
+
+test("previews made in Premiere: each reading built and exported, then trimmed to the part that differs", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "stylecut-pp-"));
+  const planDir = fs.mkdtempSync(path.join(os.tmpdir(), "stylecut-plans-"));
+  const planPaths = {};
+  for (const r of ["hit", "beat"]) {
+    planPaths[r] = path.join(planDir, `${r}.json`);
+    fs.writeFileSync(planPaths[r], JSON.stringify({ planId: r, sequenceName: `Song Two - StyleCut preview (${r})`, placements: [] }));
+  }
+  const calls = [];
+  const runJob = async (name, params) => {
+    calls.push([name, params]);
+    if (name === "replication_questions") return { questions: [{ questionId: "anchor-cut", kind: "cut", text: "Drums or beat?", why: "…" }] };
+    if (name === "anchor_previews") {
+      assert.strictEqual(params.plansOnly, true);
+      return { planPaths, labels: { hit: ["To the drums", "x"], beat: ["To the beat", "y"] }, songName: "Song Two",
+               startSec: 12, refStartSec: 10, durationSec: 8, lead: 2, differ: 3, same: false };
+    }
+    if (name === "trim_previews") return { made: params.clips.map((c) => c.name), failed: {} };
+    throw new Error(`unexpected job ${name}`);
+  };
+  const built = [], exported = [];
+  const premiere = { masterSequenceId: "master-seq",
+    build: async (plan) => { built.push(plan.sequenceName); return `seq-${plan.planId}`; },
+    exportFull: async (id, name) => { exported.push(id); return `/tmp/${name}`; } };
+  assert.strictEqual(await askAnchorQuestions(root, { productionDir: "/p", blueprintPath: "/b", songId: "s2-abcdefgh", runJob, premiere }), 1);
+  assert.deepStrictEqual(built, ["Song Two - StyleCut preview (hit)", "Song Two - StyleCut preview (beat)"]);
+  assert.deepStrictEqual(exported, ["master-seq", "seq-hit", "seq-beat"]);
+  const trim = calls.find((c) => c[0] === "trim_previews")[1].clips;
+  assert.deepStrictEqual(trim.map((c) => c.startSec), [12, 14, 14]);       // song time + the lead-in before the song
+  const item = await review.readItem(root, "anchor-cut");
+  assert.deepStrictEqual(item.entries.map((e) => e.id), ["master", "hit", "beat"]);
+  assert.match(item.detail, /Made in Premiere/);
+
+  // Premiere refuses: the same question still goes out, with rough cuts
+  const root2 = fs.mkdtempSync(path.join(os.tmpdir(), "stylecut-pp2-"));
+  const failing = { ...premiere, build: async () => { throw new Error("busy"); } };
+  const run2 = async (name, params) => (name === "anchor_previews" && !params.plansOnly
+    ? { same: false, differ: 1, startSec: 12, songName: "Song Two", note: "Rough cut.", entries: [{ id: "hit" }, { id: "beat" }] }
+    : runJob(name, params));
+  assert.strictEqual(await askAnchorQuestions(root2, { productionDir: "/p", blueprintPath: "/b", songId: "s2", runJob: run2, premiere: failing }), 1);
+  assert.match((await review.readItem(root2, "anchor-cut")).detail, /Rough cut/);
+});

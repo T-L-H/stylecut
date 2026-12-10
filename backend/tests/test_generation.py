@@ -577,3 +577,13 @@ def test_anchor_previews_show_your_master_and_both_readings(world, tmp_path):
     assert [e["id"] for e in r["entries"]] == ["master", "hit", "beat"] and r["differ"] >= 1 and not r["same"]
     for e in r["entries"]:
         assert (tmp_path / "media" / e["video"]).exists()
+    po = workflows.anchor_previews({"productionDir": str(prod_dir), "blueprintPath": str(tmp_path / "bp.json"),
+                                    "songId": s2["songId"], "mediaDir": str(tmp_path / "media"), "kind": "cut",
+                                    "plansOnly": True})
+    hit = json.loads(open(po["planPaths"]["hit"]).read())
+    assert hit["preview"] and "StyleCut preview (to the drums)" in hit["sequenceName"] and po["startSec"] == r["startSec"]
+    src = tmp_path / "media" / r["entries"][1]["video"]
+    t = workflows.trim_previews({"mediaDir": str(tmp_path / "trim"), "clips": [
+        {"src": str(src), "startSec": 1.0, "durationSec": 2.0, "name": "a.mp4"},
+        {"src": str(tmp_path / "missing.mp4"), "startSec": 0, "durationSec": 1, "name": "b.mp4"}]})
+    assert t["made"] == ["a.mp4"] and "b.mp4" in t["failed"]
