@@ -1251,6 +1251,13 @@ async function buildSequence(live, plan, mine, ctx) {
   await emptySequence(live, [...kept.values()]);
   await setAspect(live, plan.aspectRatio, report);
   const state = await loadItemMap(productionDir, await live.read("project id", ({ proj }) => proj.guid.toString()));
+  // Live (2026-12-10): after a crash Premiere reopened the recovered project under a new project id with the same
+  // items, so the footage looked "not imported". A map from another project id is used when all its items are here.
+  if (!Object.keys(state.map).length) {
+    const here = await live.projectItems();
+    const other = Object.values(state.doc || {}).find((m) => Object.keys(m).length && Object.values(m).every((id) => here.get(id)));
+    if (other) state.map = { ...other };
+  }
   // Camera (take) audio goes to one extra, muted track so it never mixes with the song.
   const cameraAudioTrack = await live.read("track count", ({ seq }) => seq.getAudioTrackCount());
   const cameraAudioSlots = new Map(mine
