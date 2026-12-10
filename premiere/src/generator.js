@@ -34,7 +34,7 @@ class Report {
     return { placed: this.placed, failed: this.failed, unsupported: this.unsupported, warnings: this.warnings,
              uiAssist: this.uiAssist, texts: this.texts || [], staleRetries: this.staleRetries,
              transitionsAdded: this.transitionsAdded || 0, transitionsKept: this.transitionsKept || 0,
-             textTracks: this.textTracks, wordsRefreshed: this.wordsRefreshed, refusedSteps: trace.filter((t) => t.err).slice(-40).map((t) => ({ label: t.label, attempt: t.attempt, err: t.err })),
+             textTracks: this.textTracks, refusedSteps: trace.filter((t) => t.err).slice(-40).map((t) => ({ label: t.label, attempt: t.attempt, err: t.err })),
              status: this.failed.length === 0 ? (this.unsupported.length ? "partial" : "succeeded") : this.placed ? "partial" : "failed" };
   }
 }
@@ -913,12 +913,20 @@ async function placeTextLayers(live, texts, kept, plan, report) {
   for (const t of jobs) if (shortened.has(t.key)) { t.origDur = t.loc.dur; t.loc.dur = t.pl.endSec - t.pl.startSec; }
   // Moves and lengths are two transactions: live (27.0), a createSetEndAction made in the same compound as the move
   // is checked against the layer's parked start and refused ("Invalid parameter."), which sank the move with it.
+  // Words from scratch: each word is a clone of its parked copy made straight at its time; the parked copies are removed
+  // with the spares. Live short2 (27.0): about half the word layers MOVED into place (createMoveAction) were listed by
+  // the API and saved in the project, yet Premiere neither drew nor rendered them; clones of those same layers, and
+  // clones made straight at a word's time, drew every time.
+  if (fresh) for (const t of jobs) if (Math.abs(t.loc.start - t.pl.startSec) > EPS) t.parked = { ...t.loc };
   const moveFailed = await batchEdit(live, "StyleCut: place text", async ({ seq }) => {
     const entries = [];
+    const editor = fresh ? ppro.SequenceEditor.getEditor(seq) : null;
     for (const t of jobs) {
       if (Math.abs(t.loc.start - t.pl.startSec) <= EPS) continue;
       const it = await locate(seq, t.loc);
-      if (it) entries.push({ key: t.key, make: () => [it.createMoveAction(P.secs(t.pl.startSec - t.loc.start))] });
+      if (!it) continue;
+      const by = P.secs(t.pl.startSec - t.loc.start);
+      entries.push({ key: t.key, make: () => [fresh ? editor.createCloneTrackItemAction(it, by, 0, 0, true, false) : it.createMoveAction(by)] });
     }
     return entries;
   });
@@ -1010,7 +1018,8 @@ async function placeTextLayers(live, texts, kept, plan, report) {
   }
   // 5. layers (or spare copies) with no place in this song are removed (reported in the plan)
   const spare = [...pools.values()].flat().filter((loc) => !used.has(loc) && !jobs.some((t) => t.loc === loc))
-    .concat(fresh ? [...kept.values()] : []);
+    .concat(fresh ? [...kept.values()] : [])
+    .concat(jobs.filter((t) => t.parked).map((t) => t.parked));   // fresh: the parked copies the words were cloned from
   if (spare.length) {
     await live.run("removing unused text", async ({ proj, seq }) => {
       const items = [];
@@ -1041,31 +1050,6 @@ async function placeTextLayers(live, texts, kept, plan, report) {
       report.uiAssist = report.uiAssist.filter((u) => u.slotId !== t.pl.slotId);
       report.fail(t.pl, "word layer missing from its track after placing (final check)");
     }
-  }
-  // 7. Live short2 (27.0): about half the copied word layers were in the sequence (API, saved file) but Premiere drew
-  // none of them, in the Program Monitor or the export, and the Timeline would not select them; UI Assist then typed
-  // into empty space and Premiere made new text layers on new tracks. Setting any of a copy's values again (to the
-  // same value) made it draw. So every placed word gets its Motion scale set to what it already is.
-  const refresh = ok.filter((t) => !t.failed);
-  if (refresh.length) {
-    const failedRefresh = await soft(() => batchEdit(live, "StyleCut: refresh word layers", async ({ seq }) => {
-      const entries = [];
-      for (const t of refresh) {
-        const it = await locate(seq, { ...t.loc, start: t.pl.startSec, dur: t.pl.endSec - t.pl.startSec });
-        if (!it) continue;
-        const chain = await it.getComponentChain();
-        for (let i = 0; i < chain.getComponentCount(); i++) {
-          const c = chain.getComponentAtIndex(i);
-          if ((await soft(() => c.getMatchName(), "")) !== "AE.ADBE Motion") continue;
-          const sc = c.getParam(1);
-          const v = await soft(async () => (await sc.getStartValue()).value, null);
-          if (v != null) entries.push({ key: `${t.pl.slotId}|refresh`, make: () => [sc.createSetValueAction(sc.createKeyframe(v), true)] });
-          break;
-        }
-      }
-      return entries;
-    }), null);
-    report.wordsRefreshed = refresh.length - (failedRefresh && failedRefresh.size ? failedRefresh.size : 0);
   }
   // layers that never moved and kept their words' slot: their transitions in the copy are the reference's own
   if (fresh) return [];
