@@ -1246,3 +1246,19 @@ Keyframes inside a clip follow the beats (`timeWarp`). Strict and "same position
   the clip's own track is now shown while it is masked (1b7a5dd).
 - **Word size:** HOMELESS copied from the one-letter "U" layer had to shrink to a third of its height. A new word now
   uses the creator's layer for that place in the line with the closest word length (21f9a80).
+
+### Run 4 (2026-12-10 morning): words centred, still frames, adjustment layers
+
+Sequence ba3ff67f (75 placed, 0 failed). Fixes since run 2: a fitted word is moved back to the editor's word centre
+(probe move measures how Text › Position moves it on screen); words are measured on a frame where they stand still;
+the Bridge clicks once before the triple-click so the whole old word is replaced; layers that show nothing alone at
+every point of their time (the creator's V5/V7 "Mister Horse Adjustment" impact layers, whose shake/mirrors act on
+the word underneath) are left alone and no longer count as misses.
+
+- Words: all 32 lyric words on the main word track were attempted (before: stopped after 5). The AI watcher judged
+  29 done, 3 of them a little small (YOUR, DON'T, last YEAH); not done: RATHER at 1.67 (too big), STARVING and
+  JUSTICE (their layers show nothing alone at the points checked).
+- Object Masks: 1 of 3 made and tracked; the watcher could not confirm it is on the performer. The other two were
+  clicked but Premiere did not commit a mask.
+- Premiere 2027 crashed once between runs; the recovered project came back under a new project id, so the footage
+  looked "not imported" until re-linked (now automatic, 6323f7c).
