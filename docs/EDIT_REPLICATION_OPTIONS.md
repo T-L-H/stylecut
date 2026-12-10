@@ -173,6 +173,24 @@ Generation works through the song in order. When a step is below the confidence 
 
 When the answer arrives, the remaining work is applied. Nothing uncertain is ever applied without an answer. Answers go to the memory layer, so the same question isn't asked twice.
 
+### See it on the phone: real Premiere previews with options (added 2026-12-09)
+When StyleCut is unsure how to repeat something, it doesn't ask in words alone. It **builds the moment in Premiere and shows it**:
+1. **Build the options.** For the uncertain moment (a few seconds around it), StyleCut makes 2–3 versions in a scratch sequence, one per reading: for example "flash on the snare" / "flash on the word 'up'" / "flash on your clap". It uses the real effects, text and masks. Scratch sequences never touch your master or the reference, and are removed once answered.
+2. **Show it next to your master.** Premiere exports small previews; the existing exporter and `shrink_preview` already do this live on 27.0. The phone shows **"What you did"** (that moment of your master) next to each option, with the same switch as the existing Strict/Adaptive compare screen.
+3. **Answer however suits you:**
+   - pick an option;
+   - "None of these", plus a typed or dictated tip ("the flash should hit on the 'hey', and shorter");
+   - "Do it like this every time", which turns the answer into a rule.
+4. **Tips become fixes you can see.** The AI reads your tip together with the facts (hits, words, moves) and proposes the concrete change, for example "move to 1:02.41 (the word 'hey'), shorten 6 → 3 frames". StyleCut builds that version and sends it back. Nothing goes into the real sequence until you pick it.
+5. **Remembered.** The chosen option and your tip go into the memory layer with their evidence, so the next song doesn't ask again.
+
+It runs alongside generation, so questions build up on the phone while StyleCut keeps working, and you can answer away from the computer. Premiere has to stay open on the Mac for previews to be built. Each short preview takes seconds to export. The existing pieces this builds on:
+- the phone's compare screen (`compare`);
+- watch and approve with a note (`watch_edit`);
+- clips cut around each decision (`decision_previews`).
+
+Step 6 of the revised order ("questions during generation") now includes these previews.
+
 ### Revised order
 | Step | What |
 |---|---|
@@ -181,7 +199,7 @@ When the answer arrives, the remaining work is applied. Nothing uncertain is eve
 | 3 | Placement by anchor + keyframe time-warping in the generator |
 | 4 | Word-level lyric timing + **AI choice of which words get the treatment** (asked on the phone) |
 | 5 | **AI understanding layer** in `reasoning.py`: reads facts and frames, proposes with citations, writes the questions |
-| 6 | **Questions during generation** (non-blocking queue) |
+| 6 | **Questions during generation** (non-blocking queue) with **real Premiere previews of each option next to your master**, plus tips turned into rebuilt previews |
 | 7 | Movement anchors (Apple Vision in the Bridge) |
 | 8 | **Several people**: detection, identity across takes, per-person treatment |
 | 9 | **New tricks**: notice → understand → ask → reuse |
