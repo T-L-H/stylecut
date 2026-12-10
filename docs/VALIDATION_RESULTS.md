@@ -1209,3 +1209,21 @@ Keyframes inside a clip follow the beats (`timeWarp`). Strict and "same position
   Lines inside movinoug 0:16–0:29: 3 high, 3 medium, 3 low (asked on the phone).
 - **Live finding:** with the Test Project active, Make failed with a bare string from Premiere ("Sequence not found
   with the guid provided"), shown as "failed: undefined". The panel now says to open the project with the master.
+
+### Live run on the short2 copy (2026-12-09 evening)
+
+- Switch production → Benchmark short2, Import, master = IMG_4955 with RockWitU, "Nothing is reused", Learn:
+  45 cuts, 51 looks, 38 text layers, 7 nests, 3 masks, 11 transitions; 4 footage clips song-locked, song in 15.98 s.
+  Cut rule "beat" (7 of 7 cuts on a beat with no hit); text rule "beat", 61 of 76 text edges on neither.
+- **Fixed:** switching productions kept the previous production's master ("Learned from Song A Master").
+- Make 1 song: "movinoug - StyleCut" made (status partial: 3 text layers could not be moved, 7 UI-assist items).
+  The 3 unsure movinoug lines (0:24–0:28) went to the phone as fix_text questions.
+- **Fixed:** with a start point every clip sat 16 s late (song time startAtSec was put at sequence 0 + 16 s instead
+  of where the master's song in-point sat); "not covered" warnings for the rest of the song are no longer given.
+- **Words stay the master's:** the Type-tool and Premiere Composer text cannot be read through the API, so the made
+  song keeps "HATE", "BREAK"… Next: read the master's words off the screen (Vision) and type the new song's words
+  with the Bridge.
+- **Premiere 2027 crashed** (21:30:37) on "Make again": EXC_BAD_ACCESS in
+  `v8::Promise::Resolver::Resolve` ← `dvascripting::napi::AsyncScriptTaskQueue::ProcessPromiseQueue`, i.e. inside
+  Premiere while resolving a UXP API promise. UXP Developer Tools had lost its session ("Not loaded") at the time.
+  Unsaved changes in the test copy were lost; the original and Beta were not open in 2027.

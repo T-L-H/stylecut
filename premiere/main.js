@@ -125,6 +125,9 @@ setInterval(async () => {
 // ---------------------------------------------------------------- data loading
 async function loadProduction(dir) {
   S.dir = dir;
+  // live finding (2026-12-09): switching productions kept the last one's master and plans ("Learned from Song A
+  // Master" in a production that has no master yet); everything below is per production
+  S.blueprint = null; S.analysis = null; S.plans = []; S.lastWarnings = [];
   S.prod = await importer.loadProduction(dir);
   S.settings = await storage.saveSettings({ productionDir: dir });
   S.music = {};

@@ -605,6 +605,10 @@ def test_new_song_starts_where_the_creator_chose(world):
         by = {x["slotId"]: x for x in pl["placements"]}
         ch = by[perf[1]["slotId"]]
         lead = blue["songStartSec"]
-        assert abs(ch["startSec"] - (perf[1]["start"]["songSec"] + 16.0 - (blue["songInSec"] or 0) + lead)) < 1 / 30 + 1e-6, mode
+        # the master's stretch of song, moved: same sequence time as in the master; the song plays from 16 s
+        assert abs(ch["startSec"] - (perf[1]["start"]["songSec"] - (blue["songInSec"] or 0) + lead)) < 1 / 30 + 1e-6, mode
+        song = next(x for x in pl["placements"] if x["role"] == "song_audio")
+        assert abs(song["sourceInSec"] - (16.0 + song["startSec"] - lead)) < 1 / 30 + 1e-6, mode
+        assert not any("not covered" in w for w in pl["warnings"]), mode
         assert not any("~" in x["slotId"] for x in pl["placements"])
     del p.song(s2["songId"])["startAtSec"]

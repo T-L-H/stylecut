@@ -86,12 +86,14 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
         shift = float(start_at) - float(blueprint.get("songInSec") or 0.0)
 
         def map_time(ref, tgt, anchor):
-            s_ = anchor["songSec"]
-            if s_ < 0:
-                return s_, "absolute_lead_in", "high"
-            return s_ + shift, "song_start_offset", "high"
+            # one offset for everything, lead-in included: the made sequence is the master's stretch of song, moved
+            return anchor["songSec"] + shift, "song_start_offset", "high"
     else:
         map_time = map_song_time
+    # sequence time of song time 0 in the made sequence. Live finding (2026-12-09, short2 benchmark): with a start
+    # point the song plays from there at the master's song start, so song time startAtSec sits where the master's
+    # song in-point sat (not 16 s into the sequence).
+    seq0 = lead - (float(start_at) if start_at is not None else 0.0)
     warnings: list[str] = []
     placements = []
 
@@ -142,7 +144,7 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
                     w.append(note2)
             if te <= ts:
                 te = ts + (end_anchor["absSec"] - start_anchor["absSec"])
-        seq_s, seq_e = snap(ts + lead, fps), snap(te + lead, fps)
+        seq_s, seq_e = snap(ts + seq0, fps), snap(te + seq0, fps)
         if tgt_music and te > tgt_music["durationSec"] + 0.5 and slot["role"] != "song_audio":
             w.append("extends past the end of the target song")
         if seq_e - seq_s < (1.0 / fps if fps else 0.01):
@@ -193,7 +195,7 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
                 warnings.append(f"Text '{slot['text']['original']}' at {seq_s:.1f}s dropped: {rep['note']}.")
                 return None
             if "start" in rep:   # lyric-synced in the reference -> follow the target's sung timing
-                seq_s, seq_e = snap(rep["start"] + lead, fps), snap(rep["end"] + lead, fps)
+                seq_s, seq_e = snap(rep["start"] + seq0, fps), snap(rep["end"] + seq0, fps)
             conf = _worst(conf, rep["confidence"])
             if not slot["text"].get("uniformStyling", True):
                 w.append("text layer had mixed styling; replacing the words applies one style to all of them")
@@ -218,7 +220,7 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             "components": slot.get("components") or [],
             "timeScale": round((seq_e - seq_s) / ref_len, 6) if ref_len > 0 else 1.0,
             **({"timeWarp": tw} if (tw := (anc_mod.time_warp(ref_music, tgt_music, start_anchor["songSec"], end_anchor["songSec"],
-                                                             seq_s - lead, seq_e - lead)
+                                                             seq_s - seq0, seq_e - seq0)
                                            if not forced and slot.get("speed") in (None, 1, 1.0) and start_anchor["songSec"] >= 0
                                            and any(c.get("keyframes") or any(pp.get("keyframes") for pp in c.get("params") or [])
                                                    for c in slot.get("components") or []) else None)) else {}),
@@ -267,7 +269,8 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
         warnings.append(f"This song is {tgt_len - ref_music['durationSec']:.1f}s longer than the master; strict mode leaves "
                         "the end uncovered (Adaptive follows the song's own sections).")
     # target sections without reference counterpart
-    if tgt_music and ref_music and not strict_cuts:
+    # (with a start point the made edit is the master's stretch of this song only: the rest is not missing)
+    if tgt_music and ref_music and not strict_cuts and start_at is None:
         ref_labels = {}
         for i, s in enumerate(ref_music.get("sections") or []):
             if s.get("label"):
@@ -303,7 +306,7 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             else:
                 warnings.append(f"Target section {i} ({label or sec.get('cluster')}, "
                                 f"{sec['startSec']:.1f}-{sec['endSec']:.1f}s) has no reference counterpart and is not covered.")
-    transitions = _transitions(blueprint, ref_music, tgt_music, lead, fps, map_time)
+    transitions = _transitions(blueprint, ref_music, tgt_music, seq0, fps, map_time)
     rej_tr = (rejected or {}).get("transitions") or []
     if rej_tr:
         keep = []
