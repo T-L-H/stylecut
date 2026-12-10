@@ -201,11 +201,11 @@ Step 6 of the revised order ("questions during generation") now includes these p
 | Step | What |
 |---|---|
 | 1 | **Done 2026-12-09.** Hits and better beats: `backend/stylecut/rhythm.py`, results in VALIDATION_RESULTS.md "Beats and drum hits". |
-| 2 | Anchors in the Decision Record + rule finding + phone questions |
-| 3 | Placement by anchor + keyframe time-warping in the generator |
-| 4 | Word-level lyric timing + **AI choice of which words get the treatment** (asked on the phone) |
-| 5 | **AI understanding layer** in `reasoning.py`: reads facts and frames, proposes with citations, writes the questions |
-| 6 | **Questions during generation** (non-blocking queue) with **real Premiere previews of each option next to your master**, plus tips turned into rebuilt previews |
+| 2 | **Done 2026-12-09.** Anchors in the Decision Record + rule finding + phone questions (`anchors.py`, `anchorQuestions.js`) |
+| 3 | **Done 2026-12-09.** Placement by anchor (exact offset kept) + keyframe time-warp (`timeWarp`, `generator.js warpOffset`) |
+| 4 | **Done 2026-12-09.** Word timing from the vocal stem (`lyrics.refine_words`) + Claude's word proposal asked on the phone (`word_questions`) |
+| 5 | **Started 2026-12-09** on Claude Sonnet 5.5: reads the anchor facts and tips, proposes with citations (`read_anchors`, `choose_words`). Not yet: reading frames. |
+| 6 | **Partly done 2026-12-09.** Questions go to the phone right after planning, never blocking; each shows What you did next to each reading. Previews are rough cuts from the source files (real footage and cuts, no effects), not yet Premiere-made. Tips are kept (`Tips.jsonl`) and given to Claude; rebuilding a preview from a tip is not done. |
 | 7 | Movement anchors (Apple Vision in the Bridge) |
 | 8 | **Several people**: detection, identity across takes, per-person treatment |
 | 9 | **New tricks**: notice → understand → ask → reuse |

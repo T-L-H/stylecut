@@ -1156,3 +1156,41 @@ Findings fixed along the way:
 - Snapping each beat to its nearest hit bent the grid onto syncopated kicks in "movinoug". Instead, the whole grid is now shifted onto the drums (+44 ms in "back to u"), smoothed, and only snapped where a kick or snare is already within 25 ms.
 
 Not done yet: per-song visible checks in the panel (hits on the timeline). Hits are not yet used by the generator; that is step 2/3, anchors.
+
+## Anchors, word timing, AI layer (2026-12-09)
+
+These are steps 2–6 of the replication plan. Tests: backend 105, panel 26, Kit 24, all passing. The Remote app builds.
+
+**Anchors** (`anchors.py`). Each cut and text edge in the master is measured against the nearest drum hit and beat, and stored with the creator's exact offset. For example, `"says": "2 frames after the snare"`.
+
+The edit-wide reading per kind:
+- cuts on drum hits *between* beats → "drums";
+- cuts on beats with *no* drum hit → "beat";
+- otherwise the master can't tell, so StyleCut asks.
+
+In Adaptive, each edge lands on the same kind of hit or beat in the new song at the same offset. The offset is never "corrected". Example from the end-to-end test: the master cuts 2 frames after a snare, and the target's snare plays 50 ms after its beat, so the cut lands 50 ms + 2 frames after the beat.
+
+Keyframes inside a clip follow the beats (`timeWarp`). Strict and "same position" slots are unchanged.
+
+**Phone questions** (non-blocking, sent after planning):
+- "Are your cuts timed to the drums or to the beat?" is a compare question: What you did, To the drums, To the beat, each rendered for the part of the song where the readings differ most.
+- "Which word gets the treatment?" is a choose question: the master's position in the line, or Claude's reading.
+- Answers and typed notes are saved (`anchorRules` with source "you", `WordChoices/`, `Tips.jsonl`) and apply on the next Make again.
+
+**Word timing**:
+- Words snap to vocal onsets on the Demucs vocal stem, within 120 ms.
+- Lines with no word times get one word per onset.
+- On the creator's two songs there were about 1.6–1.9 vocal onsets per second.
+- Not yet checked against real lyrics: neither test song has lyrics set.
+
+**AI layer** (`reasoning.py`, Claude Sonnet 5.5):
+- Uses structured JSON output.
+- Only cited, in-range proposals are kept.
+- Failures fall back to no AI.
+- **Not yet run live**: it needs the creator's sign-in and `ai.json` switched on (see README / the session notes).
+
+**Not done yet:**
+- previews made in Premiere (scratch sequence + export);
+- step 7, movement anchors (Apple Vision in the Bridge);
+- step 8, several people;
+- step 9, new tricks.
