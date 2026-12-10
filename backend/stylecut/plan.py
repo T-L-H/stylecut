@@ -22,6 +22,7 @@ from . import lyrics as lyr
 from .timing import beat_to_time, find_occurrence, snap, time_to_beat
 from .util import new_id
 from .decisions import resolve_modes
+from . import anchors as anc_mod
 
 _ORDER = {"high": 0, "medium": 1, "low": 2, "manual_review": 3}
 
@@ -61,8 +62,10 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
                ref_music: dict | None, tgt_music: dict | None, *, aspect_ratio: dict | None = None,
                fps: float | None = None, fill_unmatched_sections: bool = False, name_suffix: str = "",
                tgt_lyrics: dict | None = None, mode: str | None = None, decision_modes: dict | None = None,
-               rejected: dict | None = None) -> dict:
-    """rejected: decisions.rejections(record) — what the user marked "not my style" is left out or flagged."""
+               rejected: dict | None = None, anchors: dict | None = None) -> dict:
+    """rejected: decisions.rejections(record) — what the user marked "not my style" is left out or flagged.
+    anchors: anchors.slot_anchors(record) — in Adaptive, each cut / text edge lands at the creator's exact offset from
+    the same kind of drum hit or beat in this song (anchors.py). Strict and fixed slots keep their times."""
     target = production.song(target_song_id)
     rej_slots = (rejected or {}).get("slots") or {}
     modes = resolve_modes(mode, decision_modes)
@@ -104,8 +107,23 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
                             f"{_ordinal(start_anchor.get('sectionOccurrence'))}{sec}, so it is left out (Strict keeps the master's times).")
             return None
         te, m2, c2 = _map_end(start_anchor, end_anchor) if not forced else forced[1]
-        seq_s, seq_e = snap(ts + lead, fps), snap(te + lead, fps)
         w = list(extra_warn or [])
+        anc = (anchors or {}).get(slot["slotId"]) if not forced else None
+        if anc and tgt_music:
+            ts2, how, note = anc_mod.place(ts, anc.get("start"), tgt_music)
+            if how:
+                ts, m1 = ts2, how
+            if note:
+                w.append(note)
+            if slot["role"] == "text" and anc.get("end"):
+                te2, how2, note2 = anc_mod.place(te, anc.get("end"), tgt_music)
+                if how2 and te2 > ts:
+                    te, m2 = te2, how2
+                if note2 and note2 != note:
+                    w.append(note2)
+            if te <= ts:
+                te = ts + (end_anchor["absSec"] - start_anchor["absSec"])
+        seq_s, seq_e = snap(ts + lead, fps), snap(te + lead, fps)
         if tgt_music and te > tgt_music["durationSec"] + 0.5 and slot["role"] != "song_audio":
             w.append("extends past the end of the target song")
         if seq_e - seq_s < (1.0 / fps if fps else 0.01):
@@ -174,6 +192,11 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             "refSourceInSec": slot.get("sourceInSec"),
             "components": slot.get("components") or [],
             "timeScale": round((seq_e - seq_s) / ref_len, 6) if ref_len > 0 else 1.0,
+            **({"timeWarp": tw} if (tw := (anc_mod.time_warp(ref_music, tgt_music, start_anchor["songSec"], end_anchor["songSec"],
+                                                             seq_s - lead, seq_e - lead)
+                                           if not forced and slot.get("speed") in (None, 1, 1.0) and start_anchor["songSec"] >= 0
+                                           and any(c.get("keyframes") or any(pp.get("keyframes") for pp in c.get("params") or [])
+                                                   for c in slot.get("components") or []) else None)) else {}),
             "text": text,
             "uiAssist": ([{"action": "object_mask", "clipConfidence": slot["objectMask"]["confidence"],
                            "evidence": slot["objectMask"]["evidence"],

@@ -493,3 +493,83 @@ def test_a_take_of_only_part_of_the_song_is_flagged_where_it_runs_out(world):
     assert late, [x["warnings"] for x in perf]
     assert all(x["confidence"] in ("low", "manual_review") for x in late)
     assert not any(any("take ends" in w for w in x["warnings"]) for x in early)
+
+
+def test_cuts_follow_the_drums_at_the_creators_exact_offset(world, tmp_path):
+    """Anchors end to end: the master's cuts sit 2 frames after a snare that is itself on the beat, so the master
+    can't tell drums from beat -> a phone question; until answered the beat is kept. Answering "to the drums" puts
+    each cut 2 frames after this song's snare (which plays a little after its beat), never "corrected" onto it."""
+    from stylecut import workflows
+    p, songs, angles, takes, intro = world
+    s1, s2, _ = songs
+    prod_dir = tmp_path / "Productions" / "Promo"
+    p.save(prod_dir)
+    seq = reference_sequence(p, songs, angles, intro)
+    ref_music = music_analysis(120, [("verse", 4), ("chorus", 4), ("verse", 4)])
+    two = 2 / 30
+    ref_music["hits"] = [{"t": round(b - two, 4), "kind": "snare", "strength": 0.9} for b in ref_music["beatTimes"]]
+    tgt_music = music_analysis(150, [("verse", 4), ("chorus", 4), ("verse", 4)])
+    late = 0.05                                    # this song's snare plays 50 ms after its beat
+    tgt_music["hits"] = [{"t": round(b + late, 4), "kind": "snare", "strength": 0.9} for b in tgt_music["beatTimes"]]
+    md = prod_dir / "Metadata" / "MusicAnalysis"
+    md.mkdir(parents=True, exist_ok=True)
+    (md / f"{s1['songId']}.json").write_text(json.dumps(ref_music))
+    (md / f"{s2['songId']}.json").write_text(json.dumps(tgt_music))
+    blue = bp.build_blueprint(seq, p, s1["songId"], ref_music)
+    (tmp_path / "bp.json").write_text(json.dumps(blue))
+    params = {"productionDir": str(prod_dir), "blueprintPath": str(tmp_path / "bp.json"), "targetSongIds": [s2["songId"]]}
+
+    def cuts():
+        r = workflows.plan_generation(params)
+        pl = json.loads(open(r["plans"][0]["planPath"]).read())
+        lead = blue.get("songStartSec", 0.0)
+        return sorted(x["startSec"] - lead for x in pl["placements"] if x["role"] == "performance")
+
+    before = cuts()
+    q = workflows.replication_questions({"productionDir": str(prod_dir)})
+    assert [x["questionId"] for x in q["questions"]] == ["anchor-cut"]
+    beats = tgt_music["beatTimes"]
+    assert all(min(abs(c - b) for b in beats) < 1e-3 for c in before if c > 0)   # on this song's beats, as before
+    workflows.set_anchor_rule({"productionDir": str(prod_dir), "kind": "cut", "rule": "hit", "note": "I cut on the snare"})
+    after = cuts()
+    assert workflows.replication_questions({"productionDir": str(prod_dir)})["questions"] == []
+    moved = [c for c in after if c > 0]
+    assert moved and all(min(abs(c - (b + late + two)) for b in beats) < 1 / 30 for c in moved)
+    rec = json.loads((prod_dir / "Metadata" / "DecisionRecord.json").read_text())
+    said = {a["says"] for d in rec["decisions"] for a in (d.get("anchor") or {}).values()}
+    assert "2 frames after the snare" in said
+    assert "I cut on the snare" in (prod_dir / "Metadata" / "Tips.jsonl").read_text()
+
+
+def test_anchor_previews_show_your_master_and_both_readings(world, tmp_path):
+    import subprocess
+    from stylecut import media as mdia, workflows
+    p, songs, angles, takes, intro = world
+    s1, s2, _ = songs
+    prod_dir = tmp_path / "Productions" / "Promo"
+    p.save(prod_dir)
+    ff = mdia._bin("ffmpeg")
+    for s in (s1, s2):
+        for ang in angles:
+            f = prod_dir / f"Songs/{s['folderName']}/{ang['folderName']}/take.mov"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run([ff, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=180x320:rate=30", "-t", "30",
+                            "-pix_fmt", "yuv420p", str(f)], check=True)
+    seq = reference_sequence(p, songs, angles, intro)
+    ref_music = music_analysis(120, [("verse", 4), ("chorus", 4), ("verse", 4)])
+    ref_music["hits"] = [{"t": round(b - 2 / 30, 4), "kind": "snare", "strength": 0.9} for b in ref_music["beatTimes"]]
+    tgt_music = music_analysis(150, [("verse", 4), ("chorus", 4), ("verse", 4)])
+    tgt_music["hits"] = [{"t": round(b + 0.1, 4), "kind": "snare", "strength": 0.9} for b in tgt_music["beatTimes"]]
+    md = prod_dir / "Metadata" / "MusicAnalysis"
+    md.mkdir(parents=True, exist_ok=True)
+    (md / f"{s1['songId']}.json").write_text(json.dumps(ref_music))
+    (md / f"{s2['songId']}.json").write_text(json.dumps(tgt_music))
+    blue = bp.build_blueprint(seq, p, s1["songId"], ref_music)
+    (tmp_path / "bp.json").write_text(json.dumps(blue))
+    workflows.plan_generation({"productionDir": str(prod_dir), "blueprintPath": str(tmp_path / "bp.json"),
+                               "targetSongIds": [s2["songId"]]})
+    r = workflows.anchor_previews({"productionDir": str(prod_dir), "blueprintPath": str(tmp_path / "bp.json"),
+                                   "songId": s2["songId"], "mediaDir": str(tmp_path / "media"), "kind": "cut"})
+    assert [e["id"] for e in r["entries"]] == ["master", "hit", "beat"] and r["differ"] >= 1 and not r["same"]
+    for e in r["entries"]:
+        assert (tmp_path / "media" / e["video"]).exists()

@@ -425,6 +425,12 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
       continue;
     }
     if (ctx.for === "walkthrough") continue;   // the guided iPhone test (tools/iphone_walkthrough.py) reads these itself
+    if (ctx.for === "anchor_rule") {
+      if (!runJob) continue;   // needs the backend; left for the panel's next pass
+      try { lines.push((await require("./anchorQuestions").handleAnchorAnswer(root, item, answer, runJob)).line); }
+      catch (e) { await review.close(root, item.itemId, "handled", `failed: ${e.message}`); lines.push(`Timing question: ${e.message}`); }
+      continue;
+    }
     if (ctx.for === "compare_modes") {
       lines.push((await require("./modeCompare").handleModeAnswer(root, item, answer)).line);
       continue;

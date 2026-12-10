@@ -11,7 +11,8 @@ public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
         case choose             // pick one of `options`
         case watchEdit = "watch_edit"     // watch a finished edit — approve export / ask for changes (+ note)
         case reviewDecisions = "review_decisions"   // "what I learned": my style / not my style per decision, with clips
-        case compare            // watch two or more previews (`entries`), pick one: option:<entry id>
+        case compare            // watch two or more previews (`entries`), pick one: option:<entry id> (an entry "master" is
+                                // the creator's own edit, shown for comparison, not a choice)
         case footageReview = "footage_review"   // footage check: per finding "useful" / "not an issue for me", with clips
     }
     public var id: String { itemId }
@@ -54,7 +55,7 @@ public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
         case .choose: return (options ?? []).map { "option:" + $0 } + ["skip"]
         case .watchEdit: return ["approve", "changes"]
         case .reviewDecisions, .footageReview: return ["save", "skip"]
-        case .compare: return (entries ?? []).map { "option:" + $0.id } + ["skip"]
+        case .compare: return (entries ?? []).filter { $0.id != "master" }.map { "option:" + $0.id } + ["skip"]
         }
     }
 }

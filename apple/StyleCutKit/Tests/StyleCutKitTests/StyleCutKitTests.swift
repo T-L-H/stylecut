@@ -368,6 +368,13 @@ final class UIAssistTests: XCTestCase {
         XCTAssertTrue(try store.record(ReviewAnswer(itemId: "m1", choice: "option:strict", answeredAt: now)).ok)
     }
 
+    func testCompareWithYourMaster() throws {
+        // "What you did" is shown next to the readings, but it is not one of the answers
+        let it = try JSONDecoder().decode(ReviewItem.self, from: Data(#"{"itemId":"q1","kind":"compare","title":"Drums or beat?","createdAt":"2026-12-09T05:00:00Z","entries":[{"id":"master","kind":"What you did","title":"Your master","video":"m.mp4"},{"id":"hit","kind":"To the drums","title":"x","video":"h.mp4"},{"id":"beat","kind":"To the beat","title":"y","video":"b.mp4"}]}"#.utf8))
+        XCTAssertEqual(it.choices, ["option:hit", "option:beat", "skip"])
+        XCTAssertEqual(it.mediaNames, ["m.mp4", "h.mp4", "b.mp4"])
+    }
+
     func testReviewStore() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("rv-\(UUID().uuidString)")
         let store = ReviewStore(root: root)

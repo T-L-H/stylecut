@@ -178,7 +178,8 @@ struct ReviewItemView: View {
             case .reviewDecisions, .footageReview:
                 EmptyView()
             case .compare:
-                ForEach(Array((it.entries ?? []).enumerated()), id: \.offset) { i, e in
+                // an entry with id "master" is the creator's own edit, shown for comparison only (nothing to pick)
+                ForEach(Array((it.entries ?? []).enumerated()).filter { $0.element.id != "master" }, id: \.offset) { i, e in
                     answerButton("Use \(e.kind)", "option:" + e.id, prominent: i == showing)
                 }
                 answerButton("Decide later", "skip", subtle: true)

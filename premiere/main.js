@@ -857,7 +857,19 @@ async function doPlan(songIds, prog) {
       const entry = { songId: res.songId, skipped: res.skipped, plan: res.planPath ? await storage.readJson(res.planPath) : null };
       S.plans = S.plans.filter((p) => p.songId !== res.songId).concat(entry);
     }
+    // Questions while editing: anything the master can't settle goes to the phone; planning never waits for it.
+    const first = r.plans.find((x) => x.planPath);
+    if (first) askAnchorsInBackground(first.songId);
   }
+}
+
+function askAnchorsInBackground(songId) {
+  const root = S.settings.root || deriveRoot(S.dir);
+  require("./src/anchorQuestions").askAnchorQuestions(root, {
+    productionDir: S.dir, blueprintPath: S.reference.blueprintPath, songId,
+    runJob: async (name, params) => (await backend()).run(name, params),
+  }).then((n) => { if (n) toast(`Sent ${n} question${n > 1 ? "s" : ""} to your phone about how your edit is timed.`); })
+    .catch((e) => console.warn("anchor questions:", e && e.message));
 }
 
 async function updateTechnique(id, changes) {

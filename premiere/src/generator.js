@@ -318,7 +318,20 @@ function keyframeTime(kfTicks, pl) {
   const t = Number(kfTicks) / TICKS_PER_SECOND;
   const scale = pl.timeScale || 1;
   const refIn = pl.refSourceInSec != null ? pl.refSourceInSec : 0;
-  return P.secs(pl.sourceInSec + (t - refIn) * scale);
+  return P.secs(pl.sourceInSec + warpOffset(t - refIn, pl.timeWarp, scale));
+}
+
+// Clip-relative time in the master -> clip-relative time in this song. With a timeWarp (backend anchors.time_warp:
+// [masterSec, targetSec] pairs on the beats inside the clip) a keyframe on the master's 3rd beat lands on this song's
+// 3rd beat even when the tempo differs; outside the pairs (and without them) it scales evenly.
+function warpOffset(d, warp, scale) {
+  if (!Array.isArray(warp) || warp.length < 2 || d <= warp[0][0]) return d * scale;
+  for (let i = 1; i < warp.length; i++) {
+    const [r0, t0] = warp[i - 1], [r1, t1] = warp[i];
+    if (d <= r1) return r1 > r0 ? t0 + (d - r0) * (t1 - t0) / (r1 - r0) : t1;
+  }
+  const [rl, tl] = warp[warp.length - 1];
+  return tl + (d - rl) * scale;
 }
 
 // ---------------------------------------------------------------- batched phases
@@ -1236,5 +1249,5 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal, re
            ...report.toJSON() };
 }
 
-module.exports = { generate, placeRange, keyframeTime, toValue, Report, Live, itemCovering, trace, batchEdit,
+module.exports = { generate, placeRange, keyframeTime, warpOffset, toValue, Report, Live, itemCovering, trace, batchEdit,
   _internal: { cloneReference, keepTextLayers, emptySequence, setAspect, placeMedia, placeNests, rebuildEffects, placeTextLayers } };

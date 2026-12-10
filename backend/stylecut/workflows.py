@@ -447,6 +447,7 @@ def plan_generation(params, progress=None, cancel=None):
     record_path = write_decision_record(prod_dir, prod, blue, ref_music)
     from .decisions import rejections
     rejected = rejections(read_json(record_path))
+    params = {**params, "_record": read_json(record_path)}
     results = []
     targets = params["targetSongIds"]
     for n, song_id in enumerate(targets):
@@ -490,8 +491,34 @@ def _song_plan(prod_dir: Path, prod: Production, blue: dict, song_id: str, ref_m
                         fill_unmatched_sections=bool(params.get("fillUnmatchedSections")),
                         tgt_lyrics=load_lyrics(prod_dir, song_id),
                         mode=mode or params.get("mode"), decision_modes=None if mode else params.get("decisionModes"),
-                        rejected=rejected)
+                        rejected=rejected, anchors=_anchors_for(prod_dir, params))
     return p, m
+
+
+def _anchors_for(prod_dir: Path, params: dict) -> dict | None:
+    """Anchors from the Decision Record; params["anchorRules"] ({"cut": "hit"|"beat"}) re-reads them under another
+    rule (the previews of each reading)."""
+    from . import anchors
+    rec = params.get("_record")
+    if rec is None:
+        p = prod_dir / "Metadata" / "DecisionRecord.json"
+        rec = read_json(p) if p.exists() else None
+    if not rec:
+        return None
+    if params.get("anchorRules"):
+        rec = _reanchor(rec, params["anchorRules"])
+    return anchors.slot_anchors(rec)
+
+
+def _reanchor(rec: dict, rules: dict) -> dict:
+    from . import anchors
+    rec = {**rec, "decisions": [dict(d) for d in rec["decisions"]]}
+    for d in rec["decisions"]:
+        r = rules.get(d["kind"])
+        if r in anchors.RULES and d.get("anchor"):
+            d["anchor"] = {e: {**anchors.choose(a["measured"], r, a.get("type") == "lyric"), "measured": a["measured"]}
+                           for e, a in d["anchor"].items() if a.get("measured")}
+    return rec
 
 
 def mode_previews(params, progress=None, cancel=None):
@@ -539,10 +566,12 @@ def write_decision_record(prod_dir: Path, prod: Production, blue: dict, ref_musi
     earlier record of the same blueprint are kept (matched by kind + slot + observation)."""
     from . import decisions
     names = {a["angleId"]: a["name"] for a in prod.doc.get("angles", [])}
+    from . import anchors
     rec = decisions.record_from_blueprint(blue, ref_music, names)
     path = prod_dir / "Metadata" / "DecisionRecord.json"
-    if path.exists():
-        old = read_json(path)
+    old = read_json(path) if path.exists() else {}
+    anchors.annotate(rec, blue, ref_music, old.get("anchorRules") if old.get("blueprintId") == rec["blueprintId"] else None)
+    if old:
         if old.get("blueprintId") == rec["blueprintId"]:
             prev = {(d["kind"], d.get("slotId"), d["observed"]): d for d in old.get("decisions", [])}
             for d in rec["decisions"]:
@@ -805,3 +834,111 @@ REGISTRY = {
     "review_footage": review_footage,
     "footage_feedback": footage_feedback,
 }
+
+
+# ------------------------------------------------------------------ anchors: questions with previews (anchors.py)
+
+def replication_questions(params, progress=None, cancel=None):
+    """params: productionDir. Open questions about how the master is timed (drums or beat, per kind)."""
+    from . import anchors
+    p = Path(params["productionDir"]) / "Metadata" / "DecisionRecord.json"
+    rec = read_json(p) if p.exists() else None
+    return {"questions": anchors.open_questions(rec), "rules": (rec or {}).get("anchorRules") or {}}
+
+
+def anchor_previews(params, progress=None, cancel=None):
+    """params: productionDir, blueprintPath, songId, mediaDir, kind ("cut"). Plans the song under each reading (drums,
+    beat), finds where they differ most and renders that part of the song for each, plus the matching part of the
+    master ("What you did"). Nothing is saved; Premiere is not used. Returns compare entries for the phone."""
+    from . import anchors, draft
+    from .decisions import rejections
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    blue = read_json(params["blueprintPath"])
+    song_id, kind = params["songId"], params.get("kind") or "cut"
+    ref_music, tgt_music = load_music(prod_dir, blue["referenceSongId"]), load_music(prod_dir, song_id)
+    rec = read_json(prod_dir / "Metadata" / "DecisionRecord.json")
+    rejected = rejections(rec)
+    media_dir = Path(params["mediaDir"])
+    plans = {}
+    for rule in anchors.RULES:
+        _check(cancel)
+        plans[rule], _ = _song_plan(prod_dir, prod, blue, song_id, ref_music, tgt_music,
+                                    {**params, "_record": rec, "anchorRules": {kind: rule}}, rejected, mode="adaptive")
+    lead = blue.get("songStartSec", 0.0)
+    role = (lambda p: p["role"] == "text") if kind == "text" else (lambda p: p["trackKind"] == "video" and p["role"] != "text")
+    a = {p["slotId"]: p for p in plans["hit"]["placements"] if role(p)}
+    b = {p["slotId"]: p for p in plans["beat"]["placements"] if role(p)}
+    diffs = sorted((a[s]["startSec"] - lead, abs(a[s]["startSec"] - b[s]["startSec"]), a[s]) for s in a if s in b
+                   and abs(a[s]["startSec"] - b[s]["startSec"]) > 0.5 / 30)
+    dur = float(params.get("durationSec") or 8.0)
+    if diffs:
+        # the window holding the most differing moments
+        best = max(diffs, key=lambda d: sum(1 for e in diffs if d[0] - 1.0 <= e[0] < d[0] - 1.0 + dur))
+        start = max(0.0, best[0] - 1.0)
+        ref_start = max(0.0, best[2]["refStartSec"] - lead - (best[0] - start))
+        n_diff = sum(1 for e in diffs if start <= e[0] < start + dur)
+    else:
+        start, _, _ = draft.pick_window(tgt_music, max_len=dur)
+        ref_start, n_diff = start, 0
+    song = prod.song(song_id)
+    labels = {"hit": ("To the drums", "Each cut at your distance from the same drum hit"),
+              "beat": ("To the beat", "Each cut at your distance from the same beat")}
+    entries, notes = [], []
+    try:
+        master, _ = _song_plan(prod_dir, prod, blue, blue["referenceSongId"], ref_music, ref_music,
+                               {**params, "_record": rec}, rejected, mode="strict")
+        name = f"anchor-master-{int(ref_start * 10)}.mp4"
+        draft.render(master, prod_dir, media_dir / name, ref_start, dur)
+        entries.append({"id": "master", "kind": "What you did", "title": "Your master edit, same part of the song",
+                        "video": name, "context": f"{prod.song(blue['referenceSongId'])['name']} · {ref_start:.0f}s"})
+    except Exception as e:  # noqa: BLE001  the master clip is a help, never a blocker
+        notes.append(f"Your master could not be drawn here ({str(e)[:80]}).")
+    for n, rule in enumerate(anchors.RULES):
+        _check(cancel)
+        name = f"anchor-{song_id[:8]}-{kind}-{rule}-{int(start * 10)}.mp4"
+        r = draft.render(plans[rule], prod_dir, media_dir / name, start, dur)
+        entries.append({"id": rule, "kind": labels[rule][0], "title": labels[rule][1], "video": name,
+                        "context": f"{song['name']} · {start:.0f}s · {len(r['cuts'])} cut{'s' if len(r['cuts']) != 1 else ''}"})
+        if progress:
+            progress((n + 1) / 2)
+    return {"entries": entries, "songName": song["name"], "startSec": start, "durationSec": dur, "differ": n_diff,
+            "same": not diffs, "note": draft.NOTE, "warnings": notes,
+            "evidence": ((rec.get("anchorRules") or {}).get(kind) or {}).get("evidence")}
+
+
+def set_anchor_rule(params, progress=None, cancel=None):
+    """params: productionDir, kind, rule ("hit" | "beat"), note? The creator's answer: every decision of that kind is
+    re-anchored under it, and the answer is kept when the record is rebuilt. A note (a tip) is kept for the AI layer."""
+    from . import anchors
+    prod_dir = Path(params["productionDir"])
+    path = prod_dir / "Metadata" / "DecisionRecord.json"
+    rec = read_json(path)
+    kind, rule = params["kind"], params["rule"]
+    if rule not in anchors.RULES or kind not in anchors.KINDS:
+        raise ValueError(f"unknown anchor rule {kind}/{rule}")
+    rules = rec.get("anchorRules") or {}
+    rules[kind] = {**(rules.get(kind) or {}), "rule": rule, "source": "you", "answeredAt": now_iso()}
+    rec = _reanchor(rec, {kind: rule})
+    rec["anchorRules"] = rules
+    for d in rec["decisions"]:
+        for a in (d.get("anchor") or {}).values():
+            a["says"] = anchors.describe(a)
+    atomic_write_json(path, rec)
+    if params.get("note"):
+        _add_tip(prod_dir, {"topic": f"anchor-{kind}", "note": params["note"], "rule": rule})
+    return {"kind": kind, "rule": rule}
+
+
+def _add_tip(prod_dir: Path, tip: dict) -> None:
+    p = prod_dir / "Metadata" / "Tips.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "a") as f:
+        f.write(json.dumps({**tip, "at": now_iso()}) + "\n")
+
+
+REGISTRY.update({
+    "replication_questions": replication_questions,
+    "anchor_previews": anchor_previews,
+    "set_anchor_rule": set_anchor_rule,
+})
