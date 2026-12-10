@@ -118,3 +118,52 @@ Sources:
 - Local model sizes and speeds (third-party): https://github.com/Incept5/gemma4-benchmark, https://llmcheck.net/blog/best-local-vision-model-mac/, https://tinyweights.dev/posts/best-local-vision-language-models-2026/
 - Apple Vision aesthetics score: https://developer.apple.com/documentation/vision/generating-thumbnails-from-videos
 - Apple Foundation Models image input (macOS 27): https://developer.apple.com/documentation/foundationmodels/analyzing-images-with-multimodal-prompting
+
+## 7. Side-by-side on real takes (2026-12-09, no money spent)
+
+**Method:** the 5 non-calibration takes of iPhone_Test_4 (2 songs, 2 angles each, one second take). From each, one frame every 2 s (216x384 px, 16–17 frames per take) was read by Claude Opus 5.5, the model running this session. Its observations were compared with the 15 OpenCV findings already on the phone. Every OpenCV finding was checked against the frames.
+
+**The OpenCV findings, checked against the frames:**
+
+| Verdict | Count | Findings |
+|---|---|---|
+| Correct | 7 | All 4 motion-blur findings (arm blur during fast moves); "face hard to make out" for both turn-arounds (back to camera at 0:08 and 0:12); loose headroom in movinoug take 2 at 0:21 (the performer stepped back) |
+| Partly right | 4 | Three "face hard to make out" ranges where the face is visible but tilted down or in profile for only part of the range; one where the face is plainly visible at 0:14 |
+| **Wrong** | **4** | Both loose-headroom findings on "back to u" Angle 2, and both "every angle is a medium shot" suggestions |
+
+**Why the 4 are wrong:** on both Angle 2 takes (a floor-level shot looking up), OpenCV's face detector locked onto the **round ceiling light**: in 103 of 146 and 117 of 137 samples. The light is a fixed 58 px box at the same spot in every frame, and Angle 2's "face height 9.1 %" in both songs is the size of the light.
+
+This also hid real problems on that angle:
+- The performer leaving the frame at 0:04 was never flagged.
+- The backlight check never ran on the real face.
+
+This is a bug in the current local checks, and it can be fixed for free: reject a "face" that never moves, or use Apple Vision's face and body detection.
+
+**What the vision model saw that OpenCV can't express:**
+- **Angles:**
+  - Angle 1 is an eye-level front shot from about the knees up, in a lived-in room.
+  - Angle 2 is an extreme low angle from the floor, the performer looming against the ceiling: dramatic, and very different.
+  - The two complement each other well. That is the opposite of OpenCV's "same shot size".
+- **Distractions:**
+  - Every Angle 1 take has clutter in the lower left (a lamp, a chair piled with things, boxes). It's the same in all 3 takes, so it's fixable before the next shoot, or by cropping.
+  - In Angle 2 the ceiling light sits right behind or above the head (movinoug Angle 2 at 0:02, 0:04, 0:12, 0:14, 0:22), making a bright spot on the hair.
+  - The lower third of Angle 2 is mostly legs.
+- **Choreography versus problem:** the turn-arounds showing the "53" on the back of the jersey (back to u Angle 1 at 0:08, movinoug take 2 at 0:12) and the hands over the face (movinoug take 1 at 0:14) look like deliberate moves, not faults.
+- **Strong moments** (interpretation):
+  - back to u Angle 1, 0:22 and 0:28: palms open beside a front-facing face; clean cut points.
+  - movinoug take 1, 0:02 and 0:16: smiling with hands up; the most joyful moments.
+  - movinoug Angle 2, 0:26: one hand reaching to the lens; the most dynamic frame of that angle.
+  - back to u Angle 2, 0:12: a raised hand toward the lens.
+  - movinoug take 2, 0:30: steps toward the camera; a natural push-in ending.
+- **How takes differ:** movinoug take 1 keeps eye contact more and has the hands-over-face moment. Take 2 has the only turn-around, plus a 0:18–0:22 stretch looking down at the arm while standing farther back.
+
+**Limits of this test:**
+- It was Opus 5.5, a strong model. Sonnet 5.5 or Gemini Flash need to be checked; Haiku-class models will be weaker.
+- It saw stills 2 s apart: no audio, no rhythm, no lip sync.
+- "Strong moment" is taste, which is why such observations are labelled as interpretation.
+
+**Verdict:**
+- A vision model makes a clear, visible difference on the creative side: angles, distractions, light placement, deliberate moves, best moments, take differences. OpenCV cannot produce any of these.
+- It adds little for blur and exposure numbers, where OpenCV is free and precise.
+- A third of the current technical problems (4 wrong of 15) are better fixed locally first, for free.
+- Money isn't the main cost: this production would be about $0.20 with Sonnet 5.5 (estimate). The trade-offs are uploading frames and setting up an account.
