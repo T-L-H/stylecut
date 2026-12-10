@@ -1309,3 +1309,39 @@ def watch_steps(params, progress=None, cancel=None):
 
 
 REGISTRY["watch_steps"] = watch_steps
+
+
+def word_plan(params, progress=None, cancel=None):
+    """params: productionDir, songId. The new song's words built from scratch: the creator's word rules measured in
+    the master (wordplan.learn) applied to this song's sung words and drum hits (wordplan.plan). Song seconds and
+    sequence seconds. Nothing in Premiere changes."""
+    from . import wordplan
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    ref = read_json(prod_dir / "Metadata" / "Reference.json")
+    blue = _with_master_words(prod_dir, read_json(ref["blueprintPath"]))
+    ref_id = blue["referenceSongId"]
+    song_in = float(blue.get("songInSec") or 0.0)
+    lead = float(blue.get("songStartSec") or 0.0)
+    length = max((s["end"]["absSec"] for s in blue["slots"] if (s.get("end") or {}).get("absSec") is not None), default=0.0)
+    layers = []
+    for s in blue["slots"]:
+        if s["role"] != "text" or s["start"].get("songSec") is None:
+            continue
+        t = s.get("text") or {}
+        layers.append({"id": s["slotId"], "track": s["trackIndex"], "start": s["start"]["songSec"],
+                       "end": s["end"]["songSec"], "text": t.get("original") if t.get("readable", True) else None})
+    ref_sung = wordplan.sung_words(load_lyrics(prod_dir, ref_id), song_in, song_in + length - lead)
+    rules = wordplan.learn(layers, ref_sung, load_music(prod_dir, ref_id), song_in)
+    song = prod.song(params["songId"])
+    start = float(song.get("startAtSec") if song.get("startAtSec") is not None else song_in)
+    end = start + length - lead
+    tgt_sung = wordplan.sung_words(load_lyrics(prod_dir, params["songId"]), start, end)
+    out = wordplan.plan(rules, tgt_sung, load_music(prod_dir, params["songId"]), start, end)
+    seq0 = lead - start
+    for e in out["events"]:
+        e["seqStart"], e["seqEnd"] = round(e["start"] + seq0, 4), round(e["end"] + seq0, 4)
+    return {"rules": rules, **out, "masterWords": len(ref_sung), "songWords": len(tgt_sung)}
+
+
+REGISTRY["word_plan"] = word_plan

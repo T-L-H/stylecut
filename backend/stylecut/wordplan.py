@@ -1,0 +1,225 @@
+"""Words from scratch: the creator's word rules, measured in the master and applied to a new song.
+
+The editor asked (2026-12-09) for each song to be built from scratch: "depending on the beat, it might add more words
+to the edit or less hits at different times". A copy of the master keeps the master's number of words; here the number
+of words comes from the new song, the way the creator placed them follows the master.
+
+Measured in the master (song seconds, every layer of the edit):
+  * the main word track: the track whose layers show the sung words one after another (short2: V2, word by word);
+    how many of the sung words it shows (coverage), each layer's start relative to the sung word, and its end (until
+    the next word; at the end of a line, until the next line starts);
+  * emphasis: layers on other tracks stacked on some words (short2: V5/V7 copies on the last word of each line, on the
+    kick after the word starts): which words (by their place in the line) and the stack's shape relative to that kick;
+  * fixed layers: words that are not sung (titles, tags): same place from the start of the edit.
+Nothing is invented: a rule that the master does not show clearly comes back as a question for the creator.
+"""
+from __future__ import annotations
+
+import difflib
+import re
+from collections import Counter
+
+from . import anchors, lyrics
+
+# How editors shorten sung words on screen (short2: "WIT U", "OK" for "with you", "okay").
+SHORTHAND = {"u": "you", "ur": "your", "wit": "with", "ok": "okay", "n": "and", "2": "to", "4": "for", "r": "are",
+             "y": "why", "b": "be", "cuz": "because", "bc": "because", "tho": "though", "da": "the", "dat": "that",
+             "wanna": "want", "gonna": "going", "luv": "love", "nite": "night", "thru": "through"}
+FRAME = 1 / 30
+
+
+def canon(w: str) -> str:
+    w = lyrics.norm_word(w).replace("'", "")
+    return SHORTHAND.get(w, w)
+
+
+def same_word(a: str, b: str, fuzzy: bool = True) -> bool:
+    a, b = canon(a), canon(b)
+    return a == b or (fuzzy and min(len(a), len(b)) >= 4 and difflib.SequenceMatcher(a=a, b=b).ratio() >= 0.8)
+
+
+def sung_words(lyr: dict | None, t0: float, t1: float) -> list[dict]:
+    """The words sung between t0 and t1 (song seconds), in order: {text, start, end, line, pos, n, last, first}."""
+    out = []
+    for li, line in enumerate((lyr or {}).get("lines") or []):
+        ws = line.get("words") or []
+        for k, w in enumerate(ws):
+            if t0 - 1e-6 <= w["start"] < t1:
+                out.append({"text": w["text"], "start": w["start"], "end": w.get("end", w["start"] + 0.3), "line": li,
+                            "pos": k, "n": len(ws), "last": k == len(ws) - 1, "first": k == 0})
+    return out
+
+
+def _match(layer: dict, sung: list[dict], tol: float = 1.5) -> int | None:
+    """Index of the first sung word a layer's words show (nearest in time), or None."""
+    tt = (layer.get("text") or "").split()
+    if not tt:
+        return None
+    # exact words first (live short2: "HATE" matched "that" when close spellings counted as much as exact ones)
+    for fuzzy in (False, True):
+        best = None
+        for i in range(len(sung) - len(tt) + 1):
+            if all(same_word(a, sung[i + j]["text"], fuzzy) for j, a in enumerate(tt)):
+                d = abs(sung[i]["start"] - layer["start"])
+                if d <= tol and (best is None or d < best[0]):
+                    best = (d, i)
+        if best:
+            return best[1]
+    return None
+
+
+def _median(xs: list[float], default: float = 0.0) -> float:
+    xs = sorted(xs)
+    return xs[len(xs) // 2] if xs else default
+
+
+def _hit_in(music: dict | None, t0: float, t1: float, kind: str | None) -> float | None:
+    """The first strong hit of this kind (any kick or snare when kind is None) between t0 and t1."""
+    for h in anchors._hits(music):
+        if t0 - FRAME <= h["t"] < t1 and (h["kind"] == kind if kind else h["kind"] != "hat"):
+            return h["t"]
+    return None
+
+
+def _role(w: dict) -> str:
+    return "line_last" if w["last"] else ("line_first" if w["first"] else "inside")
+
+
+def learn(layers: list[dict], sung: list[dict], music: dict | None, edit_start: float) -> dict:
+    """layers: every text layer of the master: {id, track, start, end, text (None when unreadable)}, song seconds.
+    sung: sung_words() over the edit. Returns the creator's word rules (with the evidence), or rule "ask"."""
+    for ly in layers:
+        ly["_m"] = _match(ly, sung)
+    by_track = Counter(ly["track"] for ly in layers if ly["_m"] is not None)
+    if not by_track or not sung:
+        return {"rule": "ask", "why": "no on-screen word could be matched to a sung word", "fixed": _fixed(layers, set(), edit_start)}
+    main_track = by_track.most_common(1)[0][0]
+    main = sorted((ly for ly in layers if ly["track"] == main_track), key=lambda l: l["start"])
+    covered = {ly["_m"] + j for ly in main if ly["_m"] is not None for j in range(len((ly["text"] or "").split()))}
+    coverage = len(covered) / len(sung)
+    offsets = [ly["start"] - sung[ly["_m"]]["start"] for ly in main if ly["_m"] is not None]
+    gaps = [b["start"] - a["end"] for a, b in zip(main, main[1:])]
+    contiguous = sum(1 for g in gaps if abs(g) <= 2 * FRAME) / len(gaps) if gaps else 0.0
+    # emphasis: other tracks' layers that start while a main word is on screen. A stack starting on a drum hit is
+    # placed on the same kind of hit in the new song (short2: the kick under the last word of a line).
+    emph: dict[str, list] = {}
+    used = {ly["id"] for ly in main}
+    for ly in sorted((l for l in layers if l["track"] != main_track), key=lambda l: l["start"]):
+        host = next((m for m in main if m["start"] - FRAME <= ly["start"] < m["end"] - FRAME and m["_m"] is not None), None)
+        if host is None or (ly.get("text") and not same_word(ly["text"].split()[0], (host["text"] or "").split()[0])):
+            continue          # a different word over the main one is a fixed layer, not emphasis
+        w = sung[host["_m"] + len((host["text"] or "").split()) - 1]
+        stack = emph.setdefault(host["id"], [])
+        if not stack:
+            hit = anchors.measure(ly["start"], music).get("hit")
+            first = {"base": hit["t"] if hit else host["start"], "from": "hit" if hit else "word",
+                     "kind": hit["kind"] if hit else None}
+        else:
+            first = stack[0]["_first"]
+        stack.append({"id": ly["id"], "track": ly["track"], "offset": round(ly["start"] - first["base"], 4),
+                      "dur": round(ly["end"] - ly["start"], 4), "from": first["from"], "kind": first["kind"],
+                      "role": _role(w), "_first": first})
+        used.add(ly["id"])
+    for stack in emph.values():
+        for e in stack:
+            e.pop("_first", None)
+    roles = Counter(v[0]["role"] for v in emph.values())
+    emph_roles = [r for r, n in roles.items() if n >= 2 or n / max(1, len(emph)) >= 0.5]
+    patterns = {}
+    for host_id, stack in emph.items():
+        r = stack[0]["role"]
+        if r in emph_roles and len(stack) > len(patterns.get(r, [])):
+            patterns[r] = stack
+    durs = sorted(ly["end"] - ly["start"] for ly in main)
+    min_dur = durs[max(0, len(durs) // 10)] if durs else 0.2
+    rules = {
+        "rule": "sung_words" if coverage >= 0.5 else "ask",
+        "why": f"{len(covered)} of the {len(sung)} sung words are on screen, one after another on video track "
+               f"{main_track + 1}; none stays less than {round(min_dur * 30)} frames",
+        "minDurSec": round(min_dur, 4),
+        "mainTrack": main_track, "coverage": round(coverage, 3),
+        "offsetSec": round(_median(offsets), 4),
+        "contiguous": round(contiguous, 3),
+        "lineHoldSec": round(_median([ly["end"] - sung[ly["_m"]]["start"] for ly in main
+                                      if ly["_m"] is not None and sung[ly["_m"] + len((ly["text"] or "").split()) - 1]["last"]], 0.0), 4),
+        "allCaps": sum(1 for ly in main if (ly["text"] or "").isupper()) >= max(1, len([l for l in main if l["text"]])) / 2,
+        "templates": [ly["id"] for ly in main],
+        "emphasis": {r: patterns[r] for r in emph_roles if r in patterns},
+        "emphasisEvidence": dict(roles),
+        "fixed": _fixed(layers, used, edit_start),
+    }
+    for ly in layers:
+        ly.pop("_m", None)
+    return rules
+
+
+def _fixed(layers: list[dict], used: set, edit_start: float) -> list[dict]:
+    """Layers that follow no sung word: they keep their place from the start of the edit."""
+    return [{"id": ly["id"], "track": ly["track"], "fromEditStart": round(ly["start"] - edit_start, 4),
+             "dur": round(ly["end"] - ly["start"], 4), "text": ly.get("text")} for ly in layers if ly["id"] not in used]
+
+
+def plan(rules: dict, sung: list[dict], music: dict | None, edit_start: float, edit_end: float) -> dict:
+    """The new song's words: {events: [{text, start, end, template, track, kind}], questions}. Song seconds."""
+    events, questions, skipped = [], [], []
+    if rules.get("rule") != "sung_words":
+        questions.append({"topic": "words", "text": "How do you pick the words you put on screen?", "why": rules.get("why")})
+    else:
+        tpl = rules["templates"]
+        caps = (lambda s: s.upper()) if rules.get("allCaps") else (lambda s: s)
+        # A word sung sooner after another shown word than the creator's shortest word is not shown (short2: no word
+        # stays under 7 frames).
+        md = rules.get("minDurSec") or 0.0
+        # Which words win when they are sung too close together: the last word of a line first, then the longer
+        # word (short2: the creator dropped "that I", "if you're catch a" and kept MAKE, HATE, BREAK).
+        order = sorted(range(len(sung)), key=lambda i: (not sung[i]["last"], -len(canon(sung[i]["text"])), i))
+        keep = []
+        for i in order:
+            if all(abs(sung[i]["start"] - sung[j]["start"]) >= md - 1e-6 for j in keep):
+                keep.append(i)
+        keep.sort()
+        shown = [sung[i] for i in keep]
+        for k, w in enumerate(shown):
+            i = keep[k]
+            sung_next = shown[k + 1] if k + 1 < len(shown) else None
+            start = max(edit_start, w["start"] + rules["offsetSec"])
+            nxt = sung_next["start"] + rules["offsetSec"] if sung_next else edit_end
+            if w["last"] or sung_next is None:
+                end = min(nxt, w["start"] + rules["lineHoldSec"]) if rules.get("lineHoldSec") else nxt
+                end = min(end, edit_end)
+            elif rules.get("contiguous", 0) >= 0.5:
+                end = nxt
+            else:
+                end = w["end"] + rules["offsetSec"]
+            if end - start < FRAME:
+                continue
+            text = caps(re.sub(r"[^\w']+$", "", w["text"]))
+            events.append({"kind": "word", "text": text, "start": round(start, 4), "end": round(end, 4),
+                           "template": tpl[k % len(tpl)], "track": rules["mainTrack"], "sung": i})
+            stack = (rules.get("emphasis") or {}).get(_role(w))
+            if stack:
+                st0 = stack[0]
+                if st0["from"] == "hit":
+                    base = _hit_in(music, start, end - min(e["dur"] for e in stack) + FRAME, st0["kind"])
+                    if base is None:
+                        skipped.append({"text": text, "why": f"no {st0['kind']} while the word is on screen"})
+                        continue
+                else:
+                    base = start
+                for e in stack:
+                    s0 = base + e["offset"]
+                    if s0 >= min(end, edit_end):
+                        continue
+                    events.append({"kind": "emphasis", "text": text, "start": round(s0, 4),
+                                   "end": round(min(edit_end, s0 + e["dur"]), 4), "template": e["id"], "track": e["track"],
+                                   "sung": i, "anchoredTo": st0["kind"] or "word"})
+    for f in rules.get("fixed") or []:
+        s0 = edit_start + f["fromEditStart"]
+        if s0 < edit_end:
+            events.append({"kind": "fixed", "text": f.get("text"), "start": round(s0, 4),
+                           "end": round(min(edit_end, s0 + f["dur"]), 4), "template": f["id"], "track": f["track"]})
+    events.sort(key=lambda e: (e["start"], e["track"]))
+    return {"events": events, "questions": questions, "skipped": skipped,
+            "summary": {"words": sum(1 for e in events if e["kind"] == "word"),
+                        "emphasis": sum(1 for e in events if e["kind"] == "emphasis"),
+                        "fixed": sum(1 for e in events if e["kind"] == "fixed")}}

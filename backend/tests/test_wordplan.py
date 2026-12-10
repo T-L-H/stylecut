@@ -1,0 +1,50 @@
+from stylecut import wordplan
+
+
+def _lyr(lines):
+    return {"lines": [{"words": [{"text": t, "start": s, "end": s + 0.2} for t, s in ws]} for ws in lines]}
+
+
+MASTER = _lyr([[("I", 10.0), ("don't", 10.3), ("rock", 10.6), ("with", 10.9), ("you,", 11.0), ("okay", 11.4)],
+               [("You", 13.0), ("make", 13.3), ("me", 13.6), ("hate", 13.9)]])
+MUSIC = {"hits": [{"t": 12.0, "kind": "kick", "strength": 0.9}, {"t": 14.6, "kind": "kick", "strength": 0.9}]}
+
+
+def _layers():
+    words = [("I", 10.0, 10.3), ("DONT", 10.3, 10.6), ("ROCK", 10.6, 10.9), ("WIT U", 10.9, 11.4), ("OK", 11.4, 13.0),
+             ("U", 13.0, 13.3), ("MAKE", 13.3, 13.6), ("ME", 13.6, 13.9), ("HATE", 13.9, 15.5)]
+    out = [{"id": f"w{k}", "track": 1, "start": a, "end": b, "text": t} for k, (t, a, b) in enumerate(words)]
+    out += [{"id": "e1", "track": 4, "start": 12.0, "end": 12.27, "text": "OK"},
+            {"id": "e2", "track": 4, "start": 12.27, "end": 12.7, "text": None},
+            {"id": "e3", "track": 4, "start": 14.6, "end": 14.87, "text": None},
+            {"id": "t1", "track": 2, "start": 10.0, "end": 10.4, "text": "MAMA"}]
+    return out
+
+
+def test_rules_are_measured_from_the_master():
+    r = wordplan.learn(_layers(), wordplan.sung_words(MASTER, 10, 16), MUSIC, 10.0)
+    assert r["rule"] == "sung_words" and r["mainTrack"] == 1 and r["allCaps"]
+    assert r["emphasis"]["line_last"][0]["from"] == "hit" and r["emphasis"]["line_last"][0]["kind"] == "kick"
+    assert [f["text"] for f in r["fixed"]] == ["MAMA"]
+
+
+def test_a_new_song_gets_its_own_number_of_words():
+    r = wordplan.learn(_layers(), wordplan.sung_words(MASTER, 10, 16), MUSIC, 10.0)
+    # more lines, sung fast in places: words closer than the creator's shortest word are not all shown
+    new = _lyr([[("Yeah", 20.0), ("I'd", 20.05), ("rather", 20.1), ("be", 20.15), ("homeless", 20.6)],
+                [("Sleeping", 21.5), ("on", 21.6), ("couches", 22.0)], [("calling", 23.0), ("you", 23.4), ("dumb", 23.8)]])
+    music = {"hits": [{"t": 22.3, "kind": "kick", "strength": 0.9}]}
+    out = wordplan.plan(r, wordplan.sung_words(new, 20, 26), music, 20.0, 26.0)
+    words = [e["text"] for e in out["events"] if e["kind"] == "word"]
+    assert "HOMELESS" in words and "COUCHES" in words and "DUMB" in words and "ON" not in words
+    assert words.count("RATHER") == 1 and len(words) != 9
+    emph = [e for e in out["events"] if e["kind"] == "emphasis"]
+    assert emph and all(e["text"] == "COUCHES" for e in emph) and emph[0]["start"] >= 22.29
+    assert [s["text"] for s in out["skipped"]] == ["HOMELESS", "DUMB"]       # no kick under them: no emphasis
+    shown = [e for e in out["events"] if e["kind"] == "word"]
+    assert all(e["end"] - e["start"] >= r["minDurSec"] - 1e-6 for e in shown[:-1])
+
+
+def test_unclear_words_become_a_question():
+    out = wordplan.plan({"rule": "ask", "why": "no on-screen word could be matched"}, [], None, 0, 10)
+    assert out["questions"] and not [e for e in out["events"] if e["kind"] == "word"]
