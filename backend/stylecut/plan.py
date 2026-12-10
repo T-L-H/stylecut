@@ -201,8 +201,13 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             if rep["confidence"] == "manual_review" and not rep["text"]:
                 warnings.append(f"Text '{slot['text']['original']}' at {seq_s:.1f}s dropped: {rep['note']}.")
                 return None
-            if "start" in rep:   # lyric-synced in the reference -> follow the target's sung timing
+            # lyric-synced in the reference -> follow the target's sung timing, when it is sung near this spot. Live
+            # (short2): a word sung 4 s earlier in the line landed before the edit's start (Premiere: "Invalid
+            # parameter"); such a word stays at its beat-anchored time.
+            if "start" in rep and abs(rep["start"] - ts) <= 1.0 and rep["start"] + seq0 >= 0:
                 seq_s, seq_e = snap(rep["start"] + seq0, fps), snap(rep["end"] + seq0, fps)
+            elif "start" in rep:
+                w.append("sung too far from this spot in the new song; kept at its beat")
             conf = _worst(conf, rep["confidence"])
             if not slot["text"].get("uniformStyling", True):
                 w.append("text layer had mixed styling; replacing the words applies one style to all of them")
