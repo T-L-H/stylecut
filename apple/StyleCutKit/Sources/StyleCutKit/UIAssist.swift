@@ -307,3 +307,73 @@ public enum MaskTracking {
                       width: Double(xs[hi] - xs[lo]) / Double(width), height: Double(ys[hi] - ys[lo]) / Double(height))
     }
 }
+
+/// Where the Program Monitor draws the picture, read from a screenshot (live 2026-12-10: after the panels were
+/// re-docked the saved calibration pointed at the old place; masks were clicked off the picture and words were sized
+/// from the wrong boxes). The caller gives the panel's inside (below its tab, above its timecode row) in pixels;
+/// the picture is what differs from the panel's flat background there, fitted to the sequence's aspect ratio.
+public enum MonitorFind {
+    public struct Box: Equatable { public var x: Double, y: Double, w: Double, h: Double }
+
+    /// rgba: top-left origin, 4 bytes per pixel. Returns the picture in pixels, or nil when nothing is drawn.
+    public static func picture(rgba: [UInt8], width: Int, height: Int, left: Int, top: Int, right: Int, bottom: Int,
+                               aspect: Double?) -> Box? {
+        let l = max(0, left), t = max(0, top), r = min(width - 1, right), b = min(height - 1, bottom)
+        guard r - l > 20, b - t > 20 else { return nil }
+        func px(_ x: Int, _ y: Int) -> (Int, Int, Int) {
+            let i = (y * width + x) * 4
+            return (Int(rgba[i]), Int(rgba[i + 1]), Int(rgba[i + 2]))
+        }
+        // the background: the most common colour along the inside's top edge
+        var counts: [Int: Int] = [:]
+        for x in stride(from: l, through: r, by: 2) { let p = px(x, t + 1); counts[(p.0 << 16) | (p.1 << 8) | p.2, default: 0] += 1 }
+        guard let bgKey = counts.max(by: { $0.value < $1.value })?.key else { return nil }
+        let bg = ((bgKey >> 16) & 255, (bgKey >> 8) & 255, bgKey & 255)
+        func isBg(_ x: Int, _ y: Int) -> Bool {
+            let p = px(x, y)
+            return abs(p.0 - bg.0) <= 6 && abs(p.1 - bg.1) <= 6 && abs(p.2 - bg.2) <= 6
+        }
+        // longest run of picture along a line, bridging short stretches that happen to match the background
+        func run(_ n: Int, _ at: (Int) -> Bool) -> (Int, Int)? {
+            let gap = max(3, n / 25)
+            var best: (Int, Int)? = nil, s = -1, lastIn = -1
+            for i in 0..<n {
+                if !at(i) {
+                    if s < 0 { s = i }
+                    lastIn = i
+                } else if s >= 0 && i - lastIn > gap {
+                    if best == nil || lastIn - s > best!.1 - best!.0 { best = (s, lastIn) }
+                    s = -1
+                }
+            }
+            if s >= 0, best == nil || lastIn - s > best!.1 - best!.0 { best = (s, lastIn) }
+            return best
+        }
+        var x0 = Int.max, x1 = Int.min, y0 = Int.max, y1 = Int.min
+        for f in [0.3, 0.5, 0.7] {
+            let y = t + Int(Double(b - t) * f)
+            if let (a, c) = run(r - l + 1, { isBg(l + $0, y) }), c - a > 8 { x0 = min(x0, l + a); x1 = max(x1, l + c) }
+        }
+        guard x1 > x0 else { return nil }
+        for f in [0.3, 0.5, 0.7] {
+            let x = x0 + Int(Double(x1 - x0) * f)
+            if let (a, c) = run(b - t + 1, { isBg(x, t + $0) }), c - a > 8 { y0 = min(y0, t + a); y1 = max(y1, t + c) }
+        }
+        guard y1 > y0 else { return nil }
+        // the Program Monitor at "Fit" fills the panel's width or height; a smaller thing is not the frame (e.g. only
+        // a word drawn while the frame itself is as dark as the panel)
+        guard Double(x1 - x0) >= 0.5 * Double(r - l) || Double(y1 - y0) >= 0.5 * Double(b - t) else { return nil }
+        var box = Box(x: Double(x0), y: Double(y0), w: Double(x1 - x0 + 1), h: Double(y1 - y0 + 1))
+        if let a = aspect, a > 0 {
+            // dark parts of the picture read as background and only ever shrink it: of the two aspect-correct boxes
+            // around the same centre, keep the larger one that still fits inside the panel
+            let cx = box.x + box.w / 2, cy = box.y + box.h / 2
+            let byH = Box(x: cx - box.h * a / 2, y: box.y, w: box.h * a, h: box.h)
+            let byW = Box(x: box.x, y: cy - box.w / a / 2, w: box.w, h: box.w / a)
+            func fits(_ q: Box) -> Bool { q.x >= Double(l) - 2 && q.x + q.w <= Double(r) + 2 && q.y >= Double(t) - 2 && q.y + q.h <= Double(b) + 2 }
+            let cands = [byH, byW].filter(fits).sorted { $0.w * $0.h > $1.w * $1.h }
+            if let c = cands.first { box = c }
+        }
+        return box
+    }
+}

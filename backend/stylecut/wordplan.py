@@ -19,7 +19,7 @@ import difflib
 import re
 from collections import Counter
 
-from . import anchors, lyrics
+from . import anchors, impacts, lyrics
 
 # How editors shorten sung words on screen (short2: "WIT U", "OK" for "with you", "okay").
 SHORTHAND = {"u": "you", "ur": "your", "wit": "with", "ok": "okay", "n": "and", "2": "to", "4": "for", "r": "are",
@@ -135,6 +135,8 @@ def learn(layers: list[dict], sung: list[dict], music: dict | None, edit_start: 
         r = stack[0]["role"]
         if r in emph_roles and len(stack) > len(patterns.get(r, [])):
             patterns[r] = stack
+    grid = _emphasis_grid([ly for ly in layers if any(e["id"] == ly["id"] for st in emph.values() for e in st)],
+                          music, edit_start, max((ly["end"] for ly in layers), default=edit_start))
     durs = sorted(ly["end"] - ly["start"] for ly in main)
     min_dur = durs[max(0, len(durs) // 10)] if durs else 0.2
     rules = {
@@ -155,12 +157,84 @@ def learn(layers: list[dict], sung: list[dict], music: dict | None, edit_start: 
                                         and _role(sung[ly["_m"] + len((ly["text"] or "").split()) - 1]) == r])},
         "emphasis": {r: patterns[r] for r in emph_roles if r in patterns},
         "emphasisEvidence": dict(roles),
+        **({"emphasisGrid": grid} if grid else {}),
         "fixed": _fixed(layers, used, edit_start),
         "transitions": _learn_transitions(main, sung, [t for t in transitions or [] if t.get("track") == main_track]),
     }
     for ly in layers:
         ly.pop("_m", None)
     return rules
+
+
+def _emphasis_grid(emph_layers: list[dict], music: dict | None, edit_start: float, edit_end: float) -> dict | None:
+    """The emphasis stacks as impacts on the bar starts (impacts.py), when that is what the master shows.
+
+    Live (short2 -> movinoug, 2026-12-10): the creator's stacks sat on every bar start of RockWitU, each one a shaking
+    copy of whatever word was on screen and another a few frames later; read as "the kick under a line's last word"
+    they landed off the beat in movinoug (no kick under most words). Returns {rule..., stack, edgeStack, masterTimes,
+    masterEditStart} or None (then the per-word reading applies)."""
+    if not emph_layers:
+        return None
+    bl = impacts._bar_len(impacts.bar_starts(music, (emph_layers[0]["start"], emph_layers[-1]["start"])))
+    window = 0.5 * bl if bl > 0 else 1.0
+    clusters: list[list[dict]] = []
+    for ly in sorted(emph_layers, key=lambda l: (l["start"], l["track"])):
+        # one stack: layers within a quarter bar of its first one (short2: two copies 0.27 s apart, 3.5 s per bar)
+        if clusters and ly["start"] - clusters[-1][0]["start"] < 0.5 * window:
+            clusters[-1].append(ly)
+        else:
+            clusters.append([ly])
+    # Stacks within half a bar of the edit's start or end belong to how the edit opens and closes (short2: a glitch
+    # MOGRT and a word copy in the last 0.4 s), not to the bar rule.
+    edge = [c for c in clusters if c[0]["start"] < edit_start + window]
+    tail = [c for c in clusters if c[0]["start"] > edit_end - window and c not in edge]
+    inner = [c for c in clusters if c not in edge and c not in tail]
+    rule = impacts.learn([c[0]["start"] for c in inner], music)
+    if not rule:
+        return None
+
+    def shape(c, base):
+        return [{"id": ly["id"], "track": ly["track"], "offset": round(ly["start"] - base, 4),
+                 "dur": round(ly["end"] - ly["start"], 4), "text": ly.get("text")} for ly in c]
+    return {**rule, "stack": shape(max(inner, key=len), max(inner, key=len)[0]["start"]),
+            "edgeStack": shape(max(edge, key=len), edit_start) if edge else None,
+            "endStack": [x for c in tail for x in shape(c, edit_end)] or None,
+            "masterTimes": [round(c[0]["start"], 4) for c in inner], "masterEditStart": round(edit_start, 4)}
+
+
+def _grid_events(grid: dict, words: list[dict], music: dict | None, edit_start: float, edit_end: float) -> list[dict]:
+    """Emphasis copies on this song's bar starts: each copy shows the word on screen at its own time."""
+    def on_screen(t):
+        return next((w for w in words if w["start"] - FRAME <= t < w["end"] - FRAME), None)
+
+    def stack_at(base, stack, anchored):
+        out = []
+        for e in stack:
+            s0 = base + e["offset"]
+            w = on_screen(s0)
+            if w is None or s0 >= edit_end - FRAME:
+                continue
+            out.append({"kind": "emphasis", "text": w["text"], "start": round(s0, 4),
+                        "end": round(min(edit_end, s0 + e["dur"]), 4), "template": e["id"], "track": e["track"],
+                        "sung": w.get("sung"), "anchoredTo": anchored})
+        return out
+    events = []
+    span = lambda st: max((e["offset"] + e["dur"] for e in st), default=0.0)
+    if grid.get("edgeStack"):
+        events += stack_at(edit_start, grid["edgeStack"], "edit start")
+    for e in grid.get("endStack") or []:
+        # the closing layers keep their place from the end of the edit and what they showed
+        s0 = edit_end + e["offset"]
+        if s0 > edit_start:
+            events.append({"kind": "fixed", "text": e.get("text"), "start": round(s0, 4),
+                           "end": round(min(edit_end, s0 + e["dur"]), 4), "template": e["id"], "track": e["track"]})
+    shift = edit_start - grid.get("masterEditStart", 0.0)
+    lo = edit_start + (span(grid["edgeStack"]) if grid.get("edgeStack") else FRAME)
+    hi = edit_end - max(min((e["dur"] for e in grid["stack"]), default=FRAME),
+                        -min((e["offset"] for e in grid.get("endStack") or []), default=0.0))
+    for t in impacts.place(grid, music, [m + shift for m in grid.get("masterTimes") or []], lo, hi):
+        events += stack_at(t, grid["stack"], "bar start")
+    return events
 
 
 def _line_keys(idx: int, n: int) -> list[tuple]:
@@ -254,7 +328,7 @@ def plan(rules: dict, sung: list[dict], music: dict | None, edit_start: float, e
             used_n[id(pool)] = used_n.get(id(pool), -1) + 1
             events.append({"kind": "word", "text": text, "start": round(start, 4), "end": round(end, 4),
                            "template": pool[used_n[id(pool)] % len(pool)], "track": rules["mainTrack"], "sung": i})
-            stack = (rules.get("emphasis") or {}).get(_role(w))
+            stack = None if rules.get("emphasisGrid") else (rules.get("emphasis") or {}).get(_role(w))
             if stack:
                 st0 = stack[0]
                 if st0["from"] == "hit":
@@ -271,6 +345,8 @@ def plan(rules: dict, sung: list[dict], music: dict | None, edit_start: float, e
                     events.append({"kind": "emphasis", "text": text, "start": round(s0, 4),
                                    "end": round(min(edit_end, s0 + e["dur"]), 4), "template": e["id"], "track": e["track"],
                                    "sung": i, "anchoredTo": st0["kind"] or "word"})
+    if rules.get("rule") == "sung_words" and rules.get("emphasisGrid"):
+        events += _grid_events(rules["emphasisGrid"], [e for e in events if e["kind"] == "word"], music, edit_start, edit_end)
     # transitions between the new words, by the same places in each line
     tr_rules = rules.get("transitions") or {}
     if tr_rules:

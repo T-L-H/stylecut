@@ -23,6 +23,7 @@ from .timing import beat_to_time, find_occurrence, snap, time_to_beat
 from .util import new_id
 from .decisions import resolve_modes
 from . import anchors as anc_mod
+from . import impacts
 
 _ORDER = {"high": 0, "medium": 1, "low": 2, "manual_review": 3}
 
@@ -318,6 +319,8 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             else:
                 warnings.append(f"Target section {i} ({label or sec.get('cluster')}, "
                                 f"{sec['startSec']:.1f}-{sec['endSec']:.1f}s) has no reference counterpart and is not covered.")
+    if not strict_cuts and target_song_id != blueprint.get("referenceSongId"):
+        _impact_sounds(placements, blueprint, ref_music, tgt_music, seq0, fps, warnings)
     transitions = _transitions(blueprint, ref_music, tgt_music, seq0, fps, map_time)
     rej_tr = (rejected or {}).get("transitions") or []
     if rej_tr:
@@ -351,6 +354,53 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
         "transitions": transitions,
         "warnings": warnings, "confidence": confidence,
     }
+
+
+def _impact_sounds(placements: list[dict], blueprint: dict, ref_music: dict | None, tgt_music: dict | None,
+                   seq0: float, fps: float | None, warnings: list[str]) -> None:
+    """Sound effects the creator put on the bar starts (impacts.py) go on this song's bar starts, as many as it has.
+
+    Live (short2 -> movinoug, 2026-12-10): the master's swooshes sat on every bar start of RockWitU; kept at the
+    master's times they played off the beat of movinoug. Each sound (same project item) is read on its own; the ones
+    within half a bar of the edit's start or end stay where they are (how the edit opens and closes)."""
+    if not ref_music or not tgt_music:
+        return
+    top = blueprint.get("referenceSequenceId")
+    slots = {s["slotId"]: s for s in blueprint["slots"]}
+    master_end = max((s["end"]["absSec"] for s in blueprint["slots"] if (s.get("end") or {}).get("absSec") is not None), default=0.0)
+    bl = impacts._bar_len(impacts.bar_starts(ref_music))
+    half = 0.5 * bl if bl > 0 else 1.0
+    edit_t0 = min((p["startSec"] for p in placements), default=0.0) - seq0
+    edit_t1 = max((p["endSec"] for p in placements), default=0.0) - seq0
+    groups: dict[str, list[dict]] = {}
+    for p in placements:
+        sl = slots.get(p["slotId"])
+        if (p["role"] != "unmapped" or p["trackKind"] != "audio" or sl is None or (p.get("sequenceId") or top) != top
+                or sl["start"].get("songSec") is None):
+            continue
+        if sl["start"]["absSec"] < half or sl["start"]["absSec"] > master_end - half:
+            continue
+        groups.setdefault(p.get("reuseProjectItemId") or p.get("assetId") or p.get("name") or p["slotId"], []).append(p)
+    for key, ps in groups.items():
+        rule = impacts.learn([slots[p["slotId"]]["start"]["songSec"] for p in ps], ref_music)
+        if not rule:
+            continue
+        ps.sort(key=lambda p: p["startSec"])
+        mapped = [p["startSec"] - seq0 for p in ps]
+        dur = ps[0]["endSec"] - ps[0]["startSec"]
+        grid = impacts.place(rule, tgt_music, mapped, edit_t0 + half, edit_t1 - dur)
+        if not grid:
+            continue
+        tpl = ps[0]
+        for p in ps:
+            placements.remove(p)
+        for n, t in enumerate(grid):
+            s0 = snap(t + seq0, fps)
+            placements.append({**tpl, "slotId": tpl["slotId"] if n == 0 else f"{tpl['slotId']}~{n}",
+                               "startSec": round(s0, 6), "endSec": round(s0 + dur, 6),
+                               "mappingMethod": "impact_bar_start", "warnings": list(tpl.get("warnings") or [])})
+        warnings.append(f"{tpl.get('name') or 'Sound'}: {rule['evidence']} in the master; placed on this song's "
+                        f"{len(grid)} bar start{'s' if len(grid) != 1 else ''} ({', '.join(f'{t + seq0:.2f}' for t in grid)} s).")
 
 
 def _ordinal(n) -> str:

@@ -461,3 +461,24 @@ final class UIAssistTests: XCTestCase {
         XCTAssertNoThrow(try JSONDecoder().decode(ProductionManifest.self, from: data))
     }
 }
+
+final class MonitorFindTests: XCTestCase {
+    func testFindsAPortraitPictureInAWidePanelEvenWithDarkEdges() {
+        let w = 400, h = 300
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        func set(_ x: Int, _ y: Int, _ c: (UInt8, UInt8, UInt8)) { let i = (y * w + x) * 4; px[i] = c.0; px[i + 1] = c.1; px[i + 2] = c.2; px[i + 3] = 255 }
+        for y in 0..<h { for x in 0..<w { set(x, y, (30, 30, 30)) } }
+        // picture 9:16 at x 158..242 (84 wide), y 50..199 (150 high); its left 10 px are as dark as the panel
+        for y in 50..<200 { for x in 158..<242 { set(x, y, x < 168 ? (30, 30, 30) : (20, 40, UInt8(100 + (x + y) % 50))) } }
+        let b = MonitorFind.picture(rgba: px, width: w, height: h, left: 0, top: 10, right: 399, bottom: 260, aspect: 9.0 / 16.0)
+        XCTAssertNotNil(b)
+        XCTAssertEqual(b!.h, 150, accuracy: 2)
+        XCTAssertEqual(b!.w, 150 * 9.0 / 16.0, accuracy: 2)
+        XCTAssertEqual(b!.y, 50, accuracy: 2)
+    }
+
+    func testNothingDrawnIsNil() {
+        let px = [UInt8](repeating: 30, count: 100 * 100 * 4)
+        XCTAssertNil(MonitorFind.picture(rgba: px, width: 100, height: 100, left: 0, top: 0, right: 99, bottom: 99, aspect: nil))
+    }
+}

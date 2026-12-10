@@ -159,6 +159,12 @@ final class UIAssistRunner: ObservableObject {
                              detail: "Premiere's Speed/Duration dialog is open and could not be closed: press Cancel in it")
             }
         }
+        if req.action == .objectMask || req.action == .setText, Date().timeIntervalSince(monitorFoundAt) > 20,
+           let found = await locateMonitor(aspect: req.frameWidth > 0 && req.frameHeight > 0 ? req.frameWidth / req.frameHeight : nil) {
+            monitorView = found
+            monitorFoundAt = Date()
+            if let d = try? JSONEncoder().encode(found) { UserDefaults.standard.set(d, forKey: "programMonitorRect") }
+        }
         var r: UIAssistResult
         switch req.action {
         case .objectMask: r = await objectMask(req)
@@ -193,6 +199,37 @@ final class UIAssistRunner: ObservableObject {
     // projects open there (live 2026-12-02: both were running; the first match had been 27.0 by luck).
     private func premiereApp() -> NSRunningApplication? { SessionCapture.premiere() }
 
+    private var monitorFoundAt = Date.distantPast
+
+    /// The Program Monitor's picture, found on screen: its tab label ("Program…"), its timecode row below, and the
+    /// picture between them (MonitorFind). Live 2026-12-10: after re-docking the panels the saved calibration was
+    /// 330 pt off; every mask click missed and every word was sized from the wrong boxes. nil: keep the saved one.
+    private func locateMonitor(aspect: Double?) async -> UIRect? {
+        let screen = NSScreen.screens.first?.frame ?? .zero
+        // the pointer on a label hides letters from text recognition (live: "Prog|am"); the menu bar hides nothing
+        Input.move(to: UIPoint(x: screen.width / 2, y: 8))
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        guard let shot = await captureScreen() else { return nil }
+        let texts = Self.allText(in: shot)
+        guard let tab = texts.first(where: { $0.text.hasPrefix("Program") || $0.text.hasPrefix("Prog") })?.rect else { return nil }
+        let tc = #"\d{2}[:;]\d{2}[:;]\d{2}[:;]\d{2}"#
+        let isTC = { (t: String) in t.range(of: tc, options: .regularExpression) != nil }
+        guard let row = texts.filter({ isTC($0.text) && $0.rect.minY > tab.maxY && $0.rect.minX > tab.minX - 60 && $0.rect.minX < tab.minX + 250 })
+            .min(by: { $0.rect.minY < $1.rect.minY })?.rect else { return nil }
+        let right = texts.filter { isTC($0.text) && abs($0.rect.midY - row.midY) < 8 && $0.rect.minX > row.maxX }.map { $0.rect.maxX }.max()
+        guard let right else { return nil }
+        let img = shot.image, s = Double(img.width) / shot.frame.width
+        let w = img.width, h = img.height
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let b = MonitorFind.picture(rgba: px, width: w, height: h,
+                                          left: Int((row.minX - 20) * s), top: Int((tab.maxY + 6) * s),
+                                          right: Int((right + 20) * s), bottom: Int((row.minY - 6) * s), aspect: aspect) else { return nil }
+        return UIRect(x: (b.x / s).rounded(), y: (b.y / s).rounded(), width: (b.w / s).rounded(), height: (b.h / s).rounded())
+    }
+
     private func objectMask(_ req: UIAssistRequest) async -> UIAssistResult {
         guard let view = monitorView else { return .init(requestId: req.requestId, status: .needsUser, detail: "Calibrate the Program Monitor first") }
         guard !objectMaskShortcut.isEmpty else {
@@ -213,10 +250,10 @@ final class UIAssistRunner: ObservableObject {
         }
         // Live: one capture right after bringing Premiere forward missed the "Program" label; look again briefly.
         var shot = firstShot
-        var programTabFound = Self.findText(in: shot.image, matching: { $0.hasPrefix("Program") })
+        var programTabFound = Self.findText(in: shot.image, matching: { $0.hasPrefix("Program") || $0.hasPrefix("Prog") })
         for _ in 0..<3 where programTabFound == nil {
             try? await Task.sleep(nanoseconds: 800_000_000)
-            if let again = await captureScreen() { shot = again; programTabFound = Self.findText(in: shot.image, matching: { $0.hasPrefix("Program") }) }
+            if let again = await captureScreen() { shot = again; programTabFound = Self.findText(in: shot.image, matching: { $0.hasPrefix("Program") || $0.hasPrefix("Prog") }) }
         }
         guard let programTab = programTabFound else {
             // live (NS05 V1/V4, 4th–5th tries): the tab was plainly on screen yet not read; keep what was seen
@@ -955,6 +992,20 @@ final class UIAssistRunner: ObservableObject {
             if let best { return best }
         }
         return nil
+    }
+
+    /// Every line of text on the screen with its box in screen points (top-left origin).
+    static func allText(in shot: Shot) -> [(text: String, rect: CGRect)] {
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        try? VNImageRequestHandler(cgImage: shot.image).perform([req])
+        return (req.results ?? []).compactMap { obs in
+            guard let c = obs.topCandidates(1).first else { return nil }
+            let b = obs.boundingBox, f = shot.frame
+            return (c.string, CGRect(x: f.minX + b.minX * f.width, y: f.minY + (1 - b.maxY) * f.height,
+                                     width: b.width * f.width, height: b.height * f.height))
+        }
     }
 
     static func findText(in image: CGImage, matching: (String) -> Bool) -> CGRect? {
