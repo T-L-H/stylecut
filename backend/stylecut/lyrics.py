@@ -365,3 +365,59 @@ def refine_words(doc: dict, onsets: list[float], *, tol: float = 0.12) -> dict:
             w["end"] = round(max(w["start"] + 0.05, nxt), 4)
     out["wordTiming"] = {"source": "vocal stem onsets", "moved": moved, "placed": placed}
     return out
+
+
+# ------------------------------------------------------------------ on-device transcription (Whisper on the vocals)
+
+UNSURE_WORD = 0.5     # a word Whisper is less sure of than this makes its line "unsure"
+SURE_LINE = 0.85      # mean word probability for a "high" line
+
+
+def from_whisper(result: dict, duration: float | None = None) -> dict:
+    """Lyrics from mlx-whisper output (segments with word timestamps and probabilities). Each line keeps the words
+    StyleCut was unsure of, so the phone can ask the creator to type the right words for just those lines."""
+    lines = []
+    for s in result.get("segments") or []:
+        ws = [w for w in (s.get("words") or []) if str(w.get("word", "")).strip()]
+        text = " ".join(str(w["word"]).strip() for w in ws) if ws else str(s.get("text", "")).strip()
+        if not text:
+            continue
+        probs = [float(w.get("probability", 0.0)) for w in ws]
+        mean = sum(probs) / len(probs) if probs else 0.0
+        unsure = [i for i, p in enumerate(probs) if p < UNSURE_WORD]
+        conf = "high" if mean >= SURE_LINE and not unsure else "medium" if mean >= 0.7 and len(unsure) <= 1 else "low"
+        lines.append({"start": round(float(ws[0]["start"] if ws else s["start"]), 3), "end": None, "text": text,
+                      "words": [{"text": str(w["word"]).strip(), "start": round(float(w["start"]), 3),
+                                 "end": round(float(w["end"]), 3), "probability": round(float(w.get("probability", 0)), 3)}
+                                for w in ws],
+                      "confidence": conf, "unsureWords": unsure, "source": "transcript"})
+    lines.sort(key=lambda l: l["start"])
+    _close_ends(lines, duration)
+    doc = _doc(lines, "transcript")
+    doc["transcriber"] = "whisper"
+    return doc
+
+
+def fix_line(doc: dict, index: int, text: str) -> dict:
+    """The creator typed the right words for one line: keep its timing, spread the new words over the old word times
+    (by position), and mark it as theirs."""
+    line = doc["lines"][index]
+    new = text.split()
+    if not new:
+        raise ValueError("Type the words of the line")
+    old = line.get("words") or []
+    s, e = line["start"], line.get("end") or (line["start"] + 2.0)
+    words = []
+    for i, w in enumerate(new):
+        if old:
+            src = old[min(len(old) - 1, round(i * (len(old) - 1) / max(1, len(new) - 1)))] if len(new) > 1 else old[0]
+            ws = src["start"] if len(new) <= len(old) or i == 0 else s + (e - s) * i / len(new)
+        else:
+            ws = s + (e - s) * i / len(new)
+        words.append({"text": w, "start": round(ws, 3), "end": None})
+    for a, b in zip(words, words[1:]):
+        b["start"] = max(b["start"], a["start"] + 0.01)
+        a["end"] = b["start"]
+    words[-1]["end"] = e
+    line.update(text=" ".join(new), words=words, confidence="high", source="user", unsureWords=[])
+    return doc

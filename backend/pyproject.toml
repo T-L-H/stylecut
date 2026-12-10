@@ -12,7 +12,7 @@ dependencies = ["numpy>=1.26", "scipy>=1.11", "librosa>=0.10", "soundfile>=0.12"
 [project.optional-dependencies]
 test = ["pytest>=8,<9"]
 # Local audio models for precise beats, drum hits and stems (stylecut/rhythm.py). Without them StyleCut uses librosa.
-audio-models = ["torch>=2.4", "beat-this>=1.1", "demucs>=4.0", "truststore>=0.9"]
+audio-models = ["torch>=2.4", "beat-this>=1.1", "demucs>=4.0", "truststore>=0.9", "mlx-whisper>=0.4"]
 # Optional AI layer (stylecut/reasoning.py, Claude Sonnet 5.5). Off unless ai.json turns it on.
 ai = ["anthropic>=2.19"]
 

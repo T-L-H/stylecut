@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from fractions import Fraction
@@ -164,4 +165,24 @@ def clip(path: str | Path, out_path: str | Path, start_sec: float, duration_sec:
                         str(out_path)], capture_output=True, text=True)
     if r.returncode != 0:
         raise MediaError(f"Clip failed: {r.stderr.strip()[:300]}")
+    return out_path
+
+
+def audio_clip(path: str | Path, out_path: str | Path, start_sec: float, duration_sec: float, caption: str = "",
+               height: int = 640) -> Path:
+    """A phone-playable H.264 clip of a song excerpt: a dark frame (with the words StyleCut heard) and the audio."""
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    w = (height * 9 // 16) // 2 * 2
+    safe = re.sub(r"[^A-Za-z0-9 ,.!?'-]", "", caption)[:60].replace("'", "’")
+    vf = (f"drawtext=text='{safe}':fontcolor=white:fontsize=22:x=(w-tw)/2:y=(h-th)/2" if safe else "null")
+    r = subprocess.run([_bin("ffmpeg"), "-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i",
+                        f"color=c=0x15171c:s={w}x{height}:r=30", "-ss", f"{max(0.0, start_sec):.3f}", "-i", str(path),
+                        "-t", f"{duration_sec:.3f}", "-map", "0:v", "-map", "1:a", "-vf", vf, "-shortest",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                        "-b:a", "128k", "-movflags", "+faststart", str(out_path)], capture_output=True, text=True)
+    if r.returncode != 0 and safe:   # ffmpeg without drawtext (no freetype): the clip without the caption
+        return audio_clip(path, out_path, start_sec, duration_sec, "", height)
+    if r.returncode != 0:
+        raise MediaError(f"Audio clip failed: {r.stderr.strip()[:300]}")
     return out_path

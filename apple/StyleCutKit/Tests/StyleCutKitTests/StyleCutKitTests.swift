@@ -375,6 +375,16 @@ final class UIAssistTests: XCTestCase {
         XCTAssertEqual(it.mediaNames, ["m.mp4", "h.mp4", "b.mp4"])
     }
 
+    func testFixLyricLine() throws {
+        // "Is this what you sing?": the heard words come pre-filled; a fix needs the typed words
+        let it = try JSONDecoder().decode(ReviewItem.self, from: Data(#"{"itemId":"lyric-1","kind":"fix_text","title":"Is this what you sing?","createdAt":"2026-12-09T05:00:00Z","video":"l.mp4","options":["get me any courage"]}"#.utf8))
+        XCTAssertEqual(it.choices, ["approve", "fix", "skip"])
+        let now = "2026-12-09T05:01:00Z"
+        XCTAssertNotNil(ReviewAnswer(itemId: "lyric-1", choice: "fix", note: "  ", answeredAt: now).refusalReason(for: it))
+        XCTAssertNil(ReviewAnswer(itemId: "lyric-1", choice: "fix", note: "get me in the cards", answeredAt: now).refusalReason(for: it))
+        XCTAssertNil(ReviewAnswer(itemId: "lyric-1", choice: "approve", answeredAt: now).refusalReason(for: it))
+    }
+
     func testReviewStore() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("rv-\(UUID().uuidString)")
         let store = ReviewStore(root: root)

@@ -81,7 +81,7 @@ struct ReviewRow: View {
         }
     }
     var icon: String {
-        switch item.kind { case .confirm: "checkmark.seal"; case .tapSubject: "hand.tap"; case .choose: "list.bullet"; case .watchEdit: "play.rectangle"; case .reviewDecisions: "sparkles.rectangle.stack"; case .compare: "rectangle.split.2x1"; case .footageReview: "eye" }
+        switch item.kind { case .confirm: "checkmark.seal"; case .tapSubject: "hand.tap"; case .choose: "list.bullet"; case .watchEdit: "play.rectangle"; case .reviewDecisions: "sparkles.rectangle.stack"; case .compare: "rectangle.split.2x1"; case .footageReview: "eye"; case .fixText: "text.bubble" }
     }
 }
 
@@ -113,6 +113,12 @@ struct ReviewItemView: View {
                     Text(it.title).font(.title3.bold())
                     if let d = it.detail { Text(d).foregroundStyle(.secondary) }
                     media(it)
+                    if it.kind == .fixText {
+                        Text("What do you sing here?").font(.headline)
+                        TextField("The words of this line", text: $note, axis: .vertical)
+                            .textFieldStyle(.roundedBorder).lineLimit(1...4).dismissableKeyboard(text: $note)
+                            .onAppear { if note.isEmpty { note = it.options?.first ?? "" } }
+                    }
                     if it.kind == .confirm || it.kind == .watchEdit {
                         TextField(it.kind == .watchEdit ? "What should change? (needed for Needs changes)" : "Note (optional)", text: $note, axis: .vertical)
                             .textFieldStyle(.roundedBorder).lineLimit(1...4).dismissableKeyboard(text: $note)
@@ -177,6 +183,15 @@ struct ReviewItemView: View {
                 answerButton("Needs changes", "changes", enabled: !note.trimmingCharacters(in: .whitespaces).isEmpty)
             case .reviewDecisions, .footageReview:
                 EmptyView()
+            case .fixText:
+                let heard = it.options?.first ?? ""
+                let typed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+                if typed == heard.trimmingCharacters(in: .whitespacesAndNewlines) {
+                    answerButton("That's right", "approve", prominent: true)
+                } else {
+                    answerButton("Save my fix", "fix", prominent: true, enabled: !typed.isEmpty)
+                }
+                answerButton("Skip for now", "skip", subtle: true)
             case .compare:
                 // an entry with id "master" is the creator's own edit, shown for comparison only (nothing to pick)
                 ForEach(Array((it.entries ?? []).enumerated()).filter { $0.element.id != "master" }, id: \.offset) { i, e in

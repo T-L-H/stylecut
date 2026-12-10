@@ -14,6 +14,8 @@ public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
         case compare            // watch two or more previews (`entries`), pick one: option:<entry id> (an entry "master" is
                                 // the creator's own edit, shown for comparison, not a choice)
         case footageReview = "footage_review"   // footage check: per finding "useful" / "not an issue for me", with clips
+        case fixText = "fix_text"         // "is this what you sing?": approve, or fix with the right words in `note`
+                                          // (`options[0]` is the text StyleCut heard, shown pre-filled)
     }
     public var id: String { itemId }
     public var itemId: String
@@ -56,6 +58,7 @@ public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
         case .watchEdit: return ["approve", "changes"]
         case .reviewDecisions, .footageReview: return ["save", "skip"]
         case .compare: return (entries ?? []).filter { $0.id != "master" }.map { "option:" + $0.id } + ["skip"]
+        case .fixText: return ["approve", "fix", "skip"]
         }
     }
 }
@@ -104,6 +107,7 @@ public struct ReviewAnswer: Codable, Equatable, Sendable {
             guard let p = point, (0...1).contains(p.x), (0...1).contains(p.y) else { return "tap a point on the picture" }
         }
         if let n = note, n.count > 1000 { return "note too long" }
+        if choice == "fix", (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "type the right words" }
         if choice == "save" {
             let ids = Set((item.entries ?? []).map(\.id))
             let what = item.kind == .footageReview ? "finding" : "decision"

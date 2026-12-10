@@ -690,8 +690,15 @@ const actions = {
   "replicate-all": () => task("Make songs", async (prog) => {
     const ids = guide.targetSongs(S).map((s) => s.songId);
     if (!ids.length) throw new Error("This production has only one song.");
-    prog(0, "Planning each song from your master");
-    await doPlan(ids, (p) => prog(p * 0.15));
+    // Songs without lyrics are transcribed on this Mac first (backend transcribe_song: Whisper on the vocals), so
+    // the words in the edit are this song's words; lines it is unsure of go to the phone after the Make.
+    for (const [k, id] of ids.entries()) {
+      prog(0.01 + 0.04 * k / ids.length, `Listening to the words of ${songName(id)}`);
+      try { await (await backend()).run("transcribe_song", { productionDir: S.dir, songId: id }); }
+      catch (e) { console.warn("transcription skipped:", e && e.message); }
+    }
+    prog(0.05, "Planning each song from your master");
+    await doPlan(ids, (p) => prog(0.05 + p * 0.1));
     await generateAll((p, step) => prog(0.15 + p * 0.85, step));
     const res = S.plans.filter((p) => p.result);
     S.lastWarnings = S.plans.flatMap((p) => [
@@ -904,7 +911,16 @@ function askAnchorsInBackground(songId, planPaths, tries = 0) {
     prog(0.1, "Making previews of each reading in Premiere");
     let n = await aq.askAnchorQuestions(root, { productionDir: S.dir, blueprintPath, songId, runJob,
                                                 premiere: premierePreviewMaker(root, runJob) });
-    for (const planPath of planPaths || []) n += await aq.askWordQuestions(root, { productionDir: S.dir, blueprintPath, planPath, runJob });
+    for (const planPath of planPaths || []) {
+      const plan = await storage.readJson(planPath).catch(() => null);
+      if (plan && plan.targetSongId) {
+        const span = (plan.placements || []).map((x) => x.targetEndSec || x.endSec || 0);
+        const lq = await require("./src/lyricQuestions").askLyricQuestions(root, { productionDir: S.dir, songId: plan.targetSongId, runJob,
+          fromSec: 0, toSec: span.length ? Math.max(...span) : null });
+        n += lq.sent;
+      }
+      n += await aq.askWordQuestions(root, { productionDir: S.dir, blueprintPath, planPath, runJob });
+    }
     if (n) toast(`Sent ${n} question${n > 1 ? "s" : ""} to your phone about your edit. Answers apply on the next Make again.`);
   });
 }

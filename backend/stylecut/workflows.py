@@ -1106,3 +1106,121 @@ def trim_previews(params, progress=None, cancel=None):
 
 
 REGISTRY.update({"trim_previews": trim_previews})
+
+
+# ------------------------------------------------------------------ transcription (on-device) and lyric fixes
+
+WHISPER_MODEL = "mlx-community/whisper-large-v3-turbo"
+
+
+def transcriber_available() -> bool:
+    if not rhythm.models_enabled():
+        return False
+    try:
+        import mlx_whisper  # noqa: F401
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _whisper(vocals_wav: Path) -> dict:
+    import mlx_whisper
+    rhythm._trust_system_certificates()
+    return mlx_whisper.transcribe(str(vocals_wav), path_or_hf_repo=WHISPER_MODEL, word_timestamps=True,
+                                  condition_on_previous_text=False)
+
+
+def transcribe_song(params, progress=None, cancel=None):
+    """params: productionDir, songId [, force]. Writes the song's lyrics from an on-device transcript of the separated
+    vocals (Whisper, nothing leaves the Mac). Lyrics the creator supplied or fixed are never replaced unless force.
+    Returns {path, lines, unsure: [line index], transcriber}."""
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    song = prod.song(params["songId"])
+    old = load_lyrics(prod_dir, song["songId"])
+    if old and old.get("source") != "transcript" and not params.get("force"):
+        return {"path": str(prod_dir / "Metadata" / "Lyrics" / f"{song['songId']}.json"), "lines": len(old["lines"]),
+                "unsure": [], "kept": True, "transcriber": None}
+    if not transcriber_available():
+        raise ValueError("On-device transcription is not installed (pip install mlx-whisper, audio models on).")
+    analyze_music({"productionDir": str(prod_dir), "songId": song["songId"]},
+                  progress=(lambda v: progress(0.5 * v)) if progress else None, cancel=cancel)
+    _check(cancel)
+    v = rhythm.cached_vocals(prod_dir / "Metadata" / "Stems" / song["songId"])
+    if v is None:
+        asset = prod.asset_or_none(song.get("audioAssetId"))
+        v = media.decode_audio(prod_dir / asset["relativePath"], sr=rhythm.SR)   # no stems: the full mix
+    import soundfile as sf
+    tmp = prod_dir / "Metadata" / "Stems" / song["songId"] / "vocals-for-transcript.wav"
+    tmp.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(tmp, v, rhythm.SR)
+    try:
+        res = _whisper(tmp)
+    finally:
+        tmp.unlink(missing_ok=True)
+    if progress:
+        progress(0.95)
+    doc = lyrics.from_whisper(res, Production.load(prod_dir).song(song["songId"]).get("durationSec"))
+    if not doc["lines"]:
+        raise ValueError("No singing was found in this song.")
+    if old and old.get("source") == "transcript":   # keep lines the creator already fixed
+        fixed = {(round(l["start"], 1)): l for l in old["lines"] if l.get("source") == "user"}
+        doc["lines"] = [fixed.get(round(l["start"], 1), l) for l in doc["lines"]]
+    out = prod_dir / "Metadata" / "Lyrics" / f"{song['songId']}.json"
+    atomic_write_json(out, doc)
+    unsure = [i for i, l in enumerate(doc["lines"]) if l.get("confidence") == "low" and l.get("source") != "user"]
+    return {"path": str(out), "lines": len(doc["lines"]), "unsure": unsure, "transcriber": WHISPER_MODEL}
+
+
+def lyric_questions(params, progress=None, cancel=None):
+    """params: productionDir, songId, mediaDir [, fromSec, toSec, limit]. One entry per line StyleCut is unsure of
+    (inside the part of the song an edit uses, when given), each with a short clip of the song so the creator can hear
+    it and type the right words. Returns {songName, questions: [{index, text, startSec, endSec, video, unsureWords}]}."""
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    song = prod.song(params["songId"])
+    doc = load_lyrics(prod_dir, song["songId"]) or {"lines": []}
+    lo, hi = float(params.get("fromSec") or 0.0), params.get("toSec")
+    asset = prod.asset_or_none(song.get("audioAssetId"))
+    out = []
+    for i, l in enumerate(doc["lines"]):
+        if l.get("confidence") != "low" or l.get("source") == "user":
+            continue
+        ws = l.get("words") or []
+        end = (ws[-1].get("end") if ws and ws[-1].get("end") else None) or l.get("end") or l["start"] + 2.0
+        if end < lo or (hi is not None and l["start"] > float(hi)):
+            continue
+        name = f"lyric-{song['songId'][:8]}-{i}-{int(l['start'] * 10)}.mp4"
+        s0 = max(0.0, l["start"] - 0.5)
+        try:
+            media.audio_clip(prod_dir / asset["relativePath"], Path(params["mediaDir"]) / name, s0, end - s0 + 0.5,
+                             caption=l["text"])
+        except Exception:  # noqa: BLE001
+            name = None
+        unsure = [l["words"][k]["text"] for k in l.get("unsureWords") or [] if k < len(l.get("words") or [])]
+        out.append({"index": i, "text": l["text"], "startSec": l["start"], "endSec": end, "video": name,
+                    "unsureWords": unsure})
+        if len(out) >= int(params.get("limit") or 12):
+            break
+    return {"songName": song["name"], "questions": out}
+
+
+def fix_lyric_line(params, progress=None, cancel=None):
+    """params: productionDir, songId, index, text (what the creator typed) [, expectText]. Keeps the line's timing."""
+    prod_dir = Path(params["productionDir"])
+    path = prod_dir / "Metadata" / "Lyrics" / f"{params['songId']}.json"
+    doc = read_json(path)
+    i = int(params["index"])
+    if params.get("expectText") and doc["lines"][i]["text"] != params["expectText"]:
+        hit = [k for k, l in enumerate(doc["lines"]) if l["text"] == params["expectText"]]
+        if not hit:
+            raise ValueError("That line has changed since the question was asked.")
+        i = hit[0]
+    lyrics.fix_line(doc, i, params["text"].strip())
+    doc = _word_timing(prod_dir, params["songId"], doc)
+    atomic_write_json(path, doc)
+    return {"path": str(path), "index": i, "text": doc["lines"][i]["text"]}
+
+
+REGISTRY.update({"transcribe_song": transcribe_song, "lyric_questions": lyric_questions,
+                 "fix_lyric_line": fix_lyric_line})
