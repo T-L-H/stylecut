@@ -51,8 +51,12 @@ async function task(label, fn) {
   try { const r = await fn((p, step) => { S.progress = p; if (step !== undefined) S.progressLabel = step; renderProgress(); }); S.log.push({ at: new Date().toISOString(), task: label, ok: true }); return r; }
   catch (e) {
     console.error(e);
-    toast(`${label} failed: ${e.message}`, true);
-    S.log.push({ at: new Date().toISOString(), task: label, ok: false, error: e.message, stack: String(e.stack || "").split("\n").slice(0, 6) });
+    // live finding (2026-12-09): Premiere can reject with a value that is not an Error ("failed: undefined"), so keep
+    // whatever was thrown, and where it came from
+    const msg = (e && e.message) || (e === undefined ? "Premiere stopped the step without saying why (no error given)" : String(e));
+    toast(`${label} failed: ${msg}`, true);
+    S.log.push({ at: new Date().toISOString(), task: label, ok: false, error: msg, thrown: e && e.message ? undefined : (() => { try { return JSON.stringify(e); } catch (x) { return String(e); } })(),
+                 step: S.progressLabel || null, stack: String((e && e.stack) || new Error().stack || "").split("\n").slice(0, 8) });
   }
   finally { S.busy = null; render(); writeDiagnostics(); }
 }

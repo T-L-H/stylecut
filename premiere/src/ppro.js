@@ -37,8 +37,18 @@ function transactWith(proj, label, makeActions) {
 const secs = (s) => ppro.TickTime.createWithTicks(String(Math.round(s * 254016000000)));
 const ticks = (t) => ppro.TickTime.createWithTicks(String(t));
 
+// Live finding (2026-12-09): with another project active, Premiere rejects with a bare string ("Sequence not found
+// with the guid provided") and the panel showed "failed: undefined". Say what to do instead.
 async function sequenceById(proj, guidString) {
-  return proj.getSequence(ppro.Guid.fromString(guidString));
+  let seq = null, why = null;
+  try { seq = await proj.getSequence(ppro.Guid.fromString(guidString)); } catch (e) { why = e; }
+  if (seq) return seq;
+  let projName = null;
+  try { projName = proj && proj.name; } catch (e) { /* ignore */ }
+  const err = new Error(`A sequence StyleCut needs (your master or a made song) is not in the open project${projName ? ` "${projName}"` : ""}. `
+    + "Open the project that has it (Window › Projects), then try again.");
+  err.cause = why;
+  throw err;
 }
 
 async function videoTracks(seq) {
