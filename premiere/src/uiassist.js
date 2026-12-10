@@ -156,11 +156,13 @@ function sameBox(a, b, tol = 1.5) {
 // into streaks, so nothing could be sized or clicked. Look for a frame where the word stands still (the same box two
 // frames later) and can be a word, the way an editor scrubs to where the word has landed. Returns {t, box, capture}.
 async function settledFrame(seq, u, ask) {
-  const len = u.endSec - u.atSec, step = 2 / 30;
+  // Live short2 (STARVING, JUSTICE at 59.94 fps): a VR Spherical Blur transition covered the word for all but its
+  // last 3 frames, so a frame just before its end is tried right after the middle; frames compared 2 frames apart.
+  const len = u.endSec - u.atSec, step = 2 / 60;
+  const times = [0.5, -1, 0.7, 0.35, 0.85, 0.2].map((f) => (f < 0 ? u.endSec - 2.6 / 60 : u.atSec + len * f));
   let tried = 0, blank = 0;
-  for (const f of [0.5, 0.7, 0.35, 0.85, 0.2]) {
-    const t = u.atSec + len * f;
-    if (t + step >= u.endSec) continue;
+  for (const t of times) {
+    if (t < u.atSec || t + step >= u.endSec) continue;
     deselect(seq);
     await seq.setPlayerPosition(P.secs(t));
     await new Promise((r) => setTimeout(r, 1000));
@@ -208,6 +210,32 @@ async function normalBlend(proj, item) {
     return async () => { await set(was); };
   }
   return async () => {};
+}
+
+// How much to scale the new word (box b) to match the editor's word (ref), both measured in the Program Monitor (m).
+// Live short2: the creator sized every word to the frame's width (U 111 pt tall, DONT 64, SUICIDE 34 in a 315 pt
+// frame), so where the editor's word fills the width the new one fills it too (YEAH for SUICIDE was left 57 % wide
+// at SUICIDE's letter height), no taller than the tallest the editor used (a lone letter: about a third of the frame).
+// Otherwise the new word keeps the editor's letter height, no wider than the frame allows.
+function fillTarget(ref, m) {
+  if (!ref || !m || boxW(ref) < 0.9 * m.width) return null;
+  return { width: Math.min(boxW(ref), 0.985 * m.width), maxHeight: Math.max(boxH(ref), 0.36 * m.height) };
+}
+function wordFactor(ref, b, m) {
+  if (!ref || !b || boxH(b) <= 0 || boxW(b) <= 0) return null;
+  // a box as wide as the frame is cut off at its edges: its real width is unknown, so shrink by a step and re-measure
+  const fill = fillTarget(ref, m);
+  if (fill) {
+    if (boxW(b) >= 0.995 * m.width) return 0.85;
+    let f = fill.width / boxW(b);
+    if (boxH(b) * f > fill.maxHeight) f = fill.maxHeight / boxH(b);
+    return f;
+  }
+  let f = boxH(ref) / boxH(b);
+  const maxW = m ? Math.max(boxW(ref), 0.9 * m.width) : null;
+  const clipped = m && boxW(b) >= 0.97 * m.width;
+  if (maxW && (clipped || boxW(b) * f > maxW)) f = Math.min(f, clipped ? 0.75 : maxW / boxW(b));
+  return f;
 }
 
 async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null) {
@@ -290,14 +318,7 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
     // ...but never wider than the frame allows: the editor's words stay inside the picture (live short2: HOMELESS at
     // the letter height of ROCK ran off both sides). The cap is the wider of the master word and 90 % of the frame.
     const maxW = u.monitor ? Math.max(boxW(u.refBox), 0.9 * u.monitor.width) : null;
-    const factor = (b) => {
-      if (!b || boxH(b) <= 0) return null;
-      let f = boxH(u.refBox) / boxH(b);
-      // a box as wide as the frame is cut off at its edges: its real width is unknown, so shrink by a step and re-measure
-      const clipped = u.monitor && boxW(b) >= 0.97 * u.monitor.width;
-      if (maxW && (clipped || boxW(b) * f > maxW)) f = Math.min(f, clipped ? 0.75 : maxW / boxW(b));
-      return f;
-    };
+    const factor = (b) => wordFactor(u.refBox, b, u.monitor);
     // Live short2 (after the panel moved): the "reference word" was a 46x9 strip at the monitor's bottom edge and the
     // "new word" the whole monitor; fitting by that ratio set every word's scale to 0. A box that cannot be a word is
     // not used, and no round may change the size by more than 3x either way.
@@ -374,10 +395,14 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
         }
       }
     }
-    // Fitted: the new word's letters are as tall as the master word's (±4 %).
+    // Fitted: the new word's letters are as tall as the master word's (±4 %); or, where the editor's word fills the
+    // frame's width, the new word fills it too (±4 %, inside the picture) or stands at the tallest the rule allows.
     const rw = boxW(box) / boxW(u.refBox), rh = boxH(box) / boxH(u.refBox);
     const capped = maxW && box && boxW(box) >= maxW * 0.9 && boxW(box) <= maxW * 1.02 && rh < 0.96;
-    const fits = box && ((rh <= 1.04 && rh >= 0.96) || capped) && !(u.monitor && boxW(box) >= 0.97 * u.monitor.width);
+    const fill = fillTarget(u.refBox, u.monitor);
+    const fits = box && (fill
+      ? (Math.abs(boxW(box) / fill.width - 1) <= 0.04 || Math.abs(boxH(box) / fill.maxHeight - 1) <= 0.04) && boxW(box) < 0.995 * u.monitor.width
+      : ((rh <= 1.04 && rh >= 0.96) || capped) && !(u.monitor && boxW(box) >= 0.97 * u.monitor.width));
     u.fit = { reference: u.refBox, now: box, factor: fit, scale: scaled, moved };
     const miss = box ? centreMove(u.refBox, box, null) : null;
     const centred = !miss || Math.max(Math.abs(miss.dx), Math.abs(miss.dy)) <= 3;
@@ -822,4 +847,4 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
   return lines;
 }
 
-module.exports = { runUIAssist, handleAnswers, maskAtPoint, _internal: { centreMove, wordBoxOk, sameBox, settledFrame, rankMaskFrames } };
+module.exports = { runUIAssist, handleAnswers, maskAtPoint, _internal: { centreMove, wordBoxOk, sameBox, settledFrame, rankMaskFrames, wordFactor } };

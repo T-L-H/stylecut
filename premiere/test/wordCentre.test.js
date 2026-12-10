@@ -62,3 +62,31 @@ test("the mask is made on the frame where the person fills most of the picture",
   assert.deepStrictEqual(r.map((f) => Math.round(f.t * 10) / 10), [5.5, 4, 2.5, 8.5]);
   assert.ok(r[0].person);
 });
+
+test("a word blurred by its transition all but its last frames is measured just before its end", async () => {
+  const { _internal: { settledFrame } } = require("../src/uiassist");
+  let now = 0;
+  const seq = { setPlayerPosition: async (t) => { now = t.seconds != null ? t.seconds : t; }, setSelection: () => {} };
+  const u = { atSec: 1.9684, endSec: 2.3354 };
+  const sharpFrom = u.endSec - 3 / 59.94;
+  const box = { x: 680, y: 250, width: 110, height: 60 }, m = { x: 644, y: 114, width: 177, height: 315 };
+  const ask = async () => (now >= sharpFrom
+    ? { status: "done", boxBefore: box, monitor: m, frontApp: "Adobe Premiere Pro 2027" }
+    : { status: "needs_user", detail: "no word visible alone in the Program Monitor", frontApp: "Adobe Premiere Pro 2027" });
+  const r = await settledFrame(seq, u, ask);
+  assert.ok(r && !r.blank && r.t >= sharpFrom, JSON.stringify(r));
+});
+
+test("a word replacing one that fills the frame's width fills it too, inside the picture and not too tall", () => {
+  const { _internal: { wordFactor } } = require("../src/uiassist");
+  const m = { x: 644, y: 114, width: 177, height: 315 };
+  const suicide = { x: 644, y: 260, width: 174.5, height: 34.5 };
+  const yeah = { x: 682, y: 260, width: 99.5, height: 34.5 };            // at SUICIDE's letter height: 57 % wide
+  const f = wordFactor(suicide, yeah, m);
+  assert.ok(Math.abs(yeah.width * f - 0.985 * 177) < 0.5, String(f));    // fills the width
+  const i = { x: 720, y: 250, width: 10, height: 34.5 };                  // one narrow letter: capped in height
+  assert.ok(Math.abs(i.height * wordFactor(suicide, i, m) - 0.36 * 315) < 0.5);
+  assert.strictEqual(wordFactor(suicide, { x: 644, y: 250, width: 177, height: 50 }, m), 0.85);   // cut off: step down
+  const u = { x: 680, y: 223, width: 113, height: 111 };                  // not full width: keep the letter height
+  assert.ok(Math.abs(wordFactor(u, { x: 700, y: 223, width: 40, height: 55.5 }, m) - 2) < 1e-9);
+});
