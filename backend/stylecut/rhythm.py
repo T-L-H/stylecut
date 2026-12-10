@@ -260,6 +260,28 @@ def percussive(y: np.ndarray) -> np.ndarray:
     return librosa.effects.percussive(np.asarray(y, dtype=np.float32))
 
 
+def vocal_onsets(vocals: np.ndarray, sr: int = SR) -> list[float]:
+    """Where the singer starts a sound, from the vocal stem (s, ±3 ms). Used for word-level lyric timing."""
+    import librosa
+    v = np.asarray(vocals, dtype=np.float32)
+    if len(v) < sr // 4 or float(np.max(np.abs(v))) < 1e-4:
+        return []
+    env = librosa.onset.onset_strength(y=v, sr=sr, hop_length=HIT_HOP, lag=2, max_size=3)
+    rms = librosa.feature.rms(y=v, frame_length=256, hop_length=HIT_HOP)[0]
+    fr = librosa.onset.onset_detect(onset_envelope=env, sr=sr, hop_length=HIT_HOP, units="frames", backtrack=True,
+                                    delta=0.08, wait=int(0.05 * sr / HIT_HOP))
+    loud = np.percentile(rms[rms > 0], 20) if (rms > 0).any() else 0
+    last = len(rms) - 1
+    # a sound starting: loud enough (not a breath or bleed) and louder after than before (not a note ending)
+    fr = [f for f in fr if rms[min(last, f + 6)] >= loud and rms[min(last, f + 6)] > 1.15 * rms[max(0, f - 3)]]
+    return [round(float(t), 4) for t in librosa.frames_to_time(np.array(fr, dtype=int), sr=sr, hop_length=HIT_HOP)]
+
+
+def cached_vocals(cache_dir) -> np.ndarray | None:
+    p = Path(cache_dir) / "vocals.npy"
+    return np.load(p).astype(np.float32) if p.exists() else None
+
+
 # ------------------------------------------------------------------ stems
 
 def find_user_stems(audio_path: Path) -> dict:

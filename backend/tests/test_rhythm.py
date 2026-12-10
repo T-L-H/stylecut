@@ -122,3 +122,31 @@ def test_beat_model_on_a_steady_song(monkeypatch, song120):
     b = np.asarray(rh["beatTimes"])
     assert abs(60 / np.median(np.diff(b)) - 120) < 1.0
     assert np.median(np.abs(((b - 0.0) / 0.5) - np.round(b / 0.5))) * 0.5 < 0.02   # on the 0.5 s grid
+
+
+def test_words_line_up_with_the_singing():
+    from stylecut import lyrics
+    # a sung "syllable": a 300 Hz tone with a sharp start
+    rng = np.random.default_rng(1)
+    starts = [1.0, 1.45, 1.8, 2.6, 3.0]
+    y = np.zeros(int(4.5 * SR))
+    for s in starts:
+        t = np.arange(int(0.3 * SR)) / SR
+        i = int(s * SR)
+        fade = np.minimum(1, (t[-1] - t) / 0.08)          # sung notes fade out, they don't stop dead
+        y[i:i + len(t)] += 0.5 * np.sin(2 * np.pi * 300 * t) * np.minimum(1, t * 200) * np.exp(-t * 4) * fade
+    y = (y + rng.normal(0, 1e-4, len(y))).astype(np.float32)
+    on = rhythm.vocal_onsets(y)
+    assert all(min(abs(o - s) for o in on) < 0.02 for s in starts)
+    doc = {"lines": [{"start": 0.95, "end": 2.4, "text": "one two three", "words": []},
+                     {"start": 2.5, "end": 4.0, "text": "four five",
+                      "words": [{"text": "four", "start": 2.52, "end": None}, {"text": "five", "start": 3.09, "end": None}]}]}
+    out = lyrics.refine_words(doc, on)
+    w1 = out["lines"][0]["words"]
+    assert [w["text"] for w in w1] == ["one", "two", "three"]
+    assert all(abs(w["start"] - s) < 0.02 for w, s in zip(w1, starts[:3]))
+    w2 = out["lines"][1]["words"]
+    assert abs(w2[0]["start"] - 2.6) < 0.02 and abs(w2[1]["start"] - 3.0) < 0.02   # moved onto the singing
+    assert all(w["end"] > w["start"] for l in out["lines"] for w in l["words"])
+    assert out["wordTiming"]["placed"] == 3 and out["wordTiming"]["moved"] == 2
+    assert doc["lines"][0]["words"] == []                                          # the input is not changed

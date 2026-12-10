@@ -316,3 +316,52 @@ def replacement(role: dict, mapped_t: float, tgt_lyrics: dict | None, tgt_song_n
     if role.get("lyricSynced") and len(lw) == len(words) and span:
         out.update(start=lw[s]["start"], end=lw[s + len(span) - 1]["end"])
     return out
+
+
+# ------------------------------------------------------------------ word timing from the vocal stem
+
+def refine_words(doc: dict, onsets: list[float], *, tol: float = 0.12) -> dict:
+    """Word-level timing from where the singer actually starts each sound (rhythm.vocal_onsets on the vocal stem).
+      * words that have a time (LRC word stamps, Premiere's transcript) move to the vocal onset within `tol`;
+      * lines without word times get one word per onset inside the line, in order (spread evenly when the line has
+        fewer onsets than words).
+    Measurements only: which words get on-screen treatment stays the creator's decision. Returns a new doc with
+    `wordTiming` saying how many words moved / were placed."""
+    import bisect
+    on = sorted(float(t) for t in onsets)
+    out = json.loads(json.dumps(doc))
+    moved = placed = 0
+
+    def near(t):
+        i = bisect.bisect_left(on, t)
+        c = [on[j] for j in (i - 1, i) if 0 <= j < len(on)]
+        best = min(c, key=lambda x: abs(x - t)) if c else None
+        return best if best is not None and abs(best - t) <= tol else None
+
+    for li, l in enumerate(out["lines"]):
+        texts = l["text"].split()
+        ws = l.get("words") or []
+        if ws and len(ws) == len(texts):
+            prev = l["start"] - tol
+            for w in ws:
+                n = near(w["start"])
+                if n is not None and n > prev:
+                    moved += abs(n - w["start"]) > 1e-3
+                    w["start"] = round(n, 4)
+                prev = w["start"]
+        elif texts:
+            inside = [t for t in on if l["start"] - tol <= t < l["end"]]
+            if len(inside) >= len(texts):
+                # first onset per word: the words take the earliest onsets in order, the extras are held notes
+                step = len(inside) / len(texts)
+                starts = [inside[int(k * step)] for k in range(len(texts))]
+            else:
+                starts = [l["start"] + k * (l["end"] - l["start"]) / len(texts) for k in range(len(texts))]
+            l["words"] = [{"text": t, "start": round(s, 4), "end": None, "placedBy": "vocal onsets"}
+                          for t, s in zip(texts, starts)]
+            placed += len(texts)
+        for j, w in enumerate(l.get("words") or []):
+            nxt = l["words"][j + 1]["start"] if j + 1 < len(l["words"]) else l["end"]
+            w["end"] = round(max(w["start"] + 0.05, nxt), 4)
+    out["wordTiming"] = {"source": "vocal stem onsets", "moved": moved, "placed": placed}
+    return out

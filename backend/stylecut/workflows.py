@@ -105,6 +105,13 @@ def analyze_music(params, progress=None, cancel=None):
     song["durationSec"] = result["durationSec"]
     song["bpm"] = result["tempoBpm"]
     prod.save(prod_dir)
+    lyr_doc = load_lyrics(prod_dir, song["songId"])
+    if lyr_doc and not lyr_doc.get("wordTiming"):
+        try:
+            atomic_write_json(prod_dir / "Metadata" / "Lyrics" / f"{song['songId']}.json",
+                              _word_timing(prod_dir, song["songId"], lyr_doc))
+        except Exception:  # noqa: BLE001  word timing is a refinement; the song analysis stands without it
+            pass
     return {"path": str(out_path), "cached": False, "analysis": result}
 
 
@@ -150,10 +157,19 @@ def set_lyrics(params, progress=None, cancel=None):
         raise ValueError("Provide lrc, lyricsText + transcriptJson, transcriptJson, or lines")
     if not doc["lines"]:
         raise ValueError("No timed lyric lines could be read")
+    doc = _word_timing(prod_dir, song["songId"], doc)
     out = prod_dir / "Metadata" / "Lyrics" / f"{song['songId']}.json"
     atomic_write_json(out, doc)
     low = sum(1 for l in doc["lines"] if l.get("confidence") == "low")
     return {"path": str(out), "lines": len(doc["lines"]), "lowConfidenceLines": low, "source": doc["source"]}
+
+
+def _word_timing(prod_dir: Path, song_id: str, doc: dict) -> dict:
+    """Words lined up with the singing on the vocal stem, when song analysis has separated it (rhythm.py)."""
+    v = rhythm.cached_vocals(prod_dir / "Metadata" / "Stems" / song_id)
+    if v is None:
+        return doc
+    return lyrics.refine_words(doc, rhythm.vocal_onsets(v))
 
 
 def load_music(prod_dir: Path, song_id: str) -> dict | None:
