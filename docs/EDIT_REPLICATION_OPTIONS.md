@@ -1,0 +1,149 @@
+# Replicating your edit on other songs: what to use (research, 2026-12-09)
+
+This page is research and a recommendation only. **Nothing has been installed or built.** It covers four goals:
+- cuts that adapt to the new song's beats;
+- text animations that follow the new lyrics;
+- effects that land on the new song's musical hits;
+- timing that follows your movements and reactions in the new footage.
+
+## Bottom line
+
+Use **a combination**, with the parts in this order of importance:
+
+1. **Audio analysis by neural models running on the Mac.** This covers beats, downbeats, separated drums and vocals, drum hits, and word-level lyric timing. These are AI models, but they're used as measuring tools: deterministic, free and offline. This is where most of the accuracy will come from.
+2. **Traditional programming for your decisions.** For each cut, effect and text event in your master, StyleCut works out **what it's locked to**: the downbeat, the snare, the word "baby", the moment you turn. It then finds **the same thing** in the new song and the new take. The rules come from your own edit, statistically, and you approve them on the phone. Code applies them exactly.
+3. **Computer vision for movement.** Apple Vision body, hand and face tracking runs on the Mac in StyleCut Bridge for free. It finds your gestures, turns, jumps, holds and head movements, so a cut or hit on a move can land on the matching move in the new take.
+4. **Generative AI (language or vision models) only at the edges**, and optional:
+   - putting the rules it found into plain words for you to approve ("in choruses you cut on the snare");
+   - judging "reactions" that tracking points can't capture.
+
+   It's never used to decide where things go.
+
+**Why not "let an AI do the edit":**
+- No available model takes a Premiere edit and returns the same edit adapted to another song.
+- Language models can't place things frame-accurately, and they invent things, which conflicts with StyleCut's rule that the AI never invents creative decisions.
+- Training a model on your style would need many edits by you. You make one master per production.
+
+## 1. What the code does today, and the gaps
+
+| Goal | Today | Gap |
+|---|---|---|
+| **Cuts → new beats** | `plan.py` `map_song_time`: a cut keeps its section and occurrence (e.g. 2nd chorus) and its fractional beat inside that section. It falls back to the same beat number, then to proportional scaling. The beat grid is librosa's (`music.py`), with a tempo correction; downbeats and section labels are heuristics you can correct. | It knows *where* a cut is in beats, not *what it's locked to*: a downbeat, a snare, an off-beat accent, a vocal entry, a move. The beat grid itself misses the real hits by 1–2 frames (measured below). |
+| **Text → new lyrics** | `lyrics.py`: each text layer is classified as a lyric line, lyric words, the song title or static text. Timing comes from an LRC file, or from your pasted lyrics aligned to Premiere's transcript, which is weak on singing. The target line replaces the words, with line start and end. | No reliable **word-level** timing on sung vocals, so word-by-word animations can't follow the new song's words. A text layer's keyframes are copied relative to the clip's start, not to the words. Premiere 27.0 can't read Type-tool text through its API (a live finding). |
+| **Effects → musical hits** | `generator.js` `keyframeTime`: effect stacks and keyframes are rebuilt at the same offset from the clip's start in source media. Adjustment layers are placed like cuts, by section and beat. | A flash or shake on a drum hit lands at the same offset from the cut, **not on the new song's hit**. Hits aren't detected for placement. `music.py` computes onsets, but nothing uses them. |
+| **Timing → your movements** | Takes are locked to the song for lip-sync (`sync.py`), which works well. `video.py` and `footage.py` measure motion and faces with OpenCV. | Nothing knows your moves. A cut on your clap or turn becomes "beat 13 of the chorus" and lands wherever beat 13 falls in the new take. |
+| **Your decisions** | `decisions.py` records each cut, shot, look, text, mask and transition, with section, beat, "on the beat" and evidence. `inferredObjective` is empty. | It doesn't record the *reason* a decision sits where it does. That reason is what decides where it goes in the new song. |
+
+**Measured on your two real songs** (current librosa analysis, iPhone_Test_4): in both songs, only about 44% of the tracked beats have a strong drum hit within 150 ms. Where they do:
+
+| Song | Median gap to the hit | More than 1 frame off (30 fps) | More than 2 frames off | Average bias |
+|---|---|---|---|---|
+| back to u (145 BPM) | 35 ms | 52% | 21% | 12 ms late |
+| movinoug (156 BPM) | 35 ms | 58% | 22% | 36 ms late |
+
+Library-standard beat accuracy (±70 ms) still allows 2 frames of error, and an editor often notices that on a flash or a hard cut. **Locking to the actual hit, not just the beat grid, is the single biggest precision gain available.**
+
+The proxy here is crude: hits were detected on the drum-like part of the full mix. A separated drum track would be more precise.
+
+## 2. The core idea: what each decision is locked to
+
+1. **Collect candidates.** For every cut, effect keyframe, text appearance and transition in the master, list the nearby things it could be locked to, each with its distance in milliseconds:
+
+   | Kind | Examples | Detector |
+   |---|---|---|
+   | Grid | beat, downbeat, half-beat, bar start, section start | Beat This! (or librosa as a fallback) plus section analysis |
+   | Hit | kick, snare, clap, cymbal crash, drop or energy jump | Hits found on the separated drum track, plus loudness |
+   | Lyric | line start, a specific word, a held note's end | Your lyrics aligned to the separated vocals |
+   | Movement | a gesture's peak, a clap, a turn, a jump, a pause, head snap, mouth open | Apple Vision body, hand and face tracking on the take |
+   | Picture | a flash in the source, your own scene change | OpenCV (in place today) |
+
+2. **Choose the explanation that fits the whole edit**, not each event alone. For example, if 9 of 11 chorus cuts sit within 15 ms of a snare, "chorus cuts are on the snare" is a rule with strong evidence. Each event gets its most likely anchor and a confidence.
+3. **Ask when it's unclear.** "Was this cut on the snare or on the word 'tonight'?" goes to the phone as a question, using the same kind of review screen as the Footage check. Your answer becomes an approved decision and goes into your preferences. This is how StyleCut learns, and the only way.
+4. **Rebuild in the target.**
+   - Map the time as today (section, then beat) to get a search window.
+   - Within that window, find the **same kind of anchor**: the nearest snare, the corresponding word, the matching move in the target take.
+   - Place the event there, frame-snapped.
+   - Keyframes are time-warped between anchors. For example, a word-by-word text animation stretches so each keyframe lands on the new song's word; a shake's peak lands on the new hit, with its decay kept.
+   - When no matching anchor exists, it falls back to the beat with lower confidence and says so. Nothing is invented.
+
+This builds on the Decision Record (`decisions.py`): each decision gains an `anchor`, a `confidence` and alternatives. Everything stays explainable ("placed on the snare at 1:02.413, 11 ms from the beat"). Both Strict and Adaptive modes keep working: Strict ignores anchors, Adaptive uses them.
+
+## 3. Options per part
+
+Cost is $0 for everything local. Disk and time are for this Mac (M4, 16 GB, Python 3.10, **about 24 GB of free disk**). Time and accuracy figures marked "est." are my estimates, to be measured.
+
+### Beats and downbeats
+| Option | Accuracy | Complexity | Notes |
+|---|---|---|---|
+| librosa (current) | Weakest. Its tempo is quantised (fixed in code); downbeats are a heuristic; about 23 ms steps. | Already in place | Keep as the fallback |
+| **Beat This! (CPJKU, 2024)** | Recent state of the art for beats and especially downbeats. In one comparison it was about 2.7 times faster and used half the memory of madmom. Weak on rubato and classical music. | Low to medium: PyTorch plus a model of about 80 MB (est.); an ONNX version exists | **Recommended.** MIT licence. |
+| madmom | Still wins some beat benchmarks | Medium to high: old and hard to install on current Python | Second opinion only |
+| All-In-One (allin1) | Beats plus *named* sections (verse, chorus) | High: heavy dependencies, hard on a Mac | Section names are tempting, but your corrections already cover them |
+
+### Separating drums and vocals (for hits and lyrics)
+| Option | Accuracy | Complexity | Notes |
+|---|---|---|---|
+| **Your own stems from your music software** | Exact | None, if you export them | **Best of all.** These are your own songs (LANDR masters), so with stems no separation is needed and drum hits are exact. |
+| htdemucs (Meta) | Good; separates drums well | Low: pip, about 80 MB model; roughly 1–2 minutes per song on the M4 (est.) | Recommended if there are no stems |
+| BS-RoFormer / Mel-RoFormer (via audio-separator) | Best vocal quality (about +1 dB over htdemucs in 2026 comparisons) | Medium: models of several hundred MB, slower | Worth it only if lyric timing on htdemucs vocals isn't good enough |
+
+### Drum hits and musical accents
+| Option | Accuracy | Complexity |
+|---|---|---|
+| **Onset detection on the drum stem (librosa, already installed), split into low, mid and high bands for kick, snare and hats** | Good on stems: about 5–15 ms (est.) | Low |
+| A drum-transcription model (e.g. ADTOF) | Labelled kick, snare and hats | Medium; only if the band split confuses them |
+| Energy and novelty for drops and impacts (`music.py` already has loudness) | Good for big moments | Low |
+
+### Lyrics, word by word
+| Option | Accuracy | Complexity | Notes |
+|---|---|---|---|
+| Premiere transcript plus your lyrics (current) | Weak on singing; good enough for lines | In place | Keep as the fallback |
+| Whisper or WhisperX transcription | Transcription errors on singing, ad-libs and held notes | Medium | Not needed: you already have the words |
+| **Forced alignment of your own lyrics to the separated vocals** (wav2vec2 / MMS character aligner in torchaudio) | The best fit: the words are known, only the timing is found. Typically within 50–100 ms per word on clean vocals (est.); held notes and ad-libs are the hard part. | Medium: PyTorch plus about 1 GB model | **Recommended.** Each word carries a confidence; low ones are asked about or fixed in a tap-to-correct screen. |
+| An LRC file with word timings | Exact if you have one | None | Already supported |
+
+### Movements and reactions
+| Option | What it gives | Complexity | Notes |
+|---|---|---|---|
+| **Apple Vision (in StyleCut Bridge, Swift)**: body pose (19 joints), hand pose, face landmarks | Gesture peaks (wrist speed), claps (hands meeting), turns (shoulder width collapsing or face lost), jumps (hips), holds, head snaps, mouth open | Medium. Free; uses the M4's built-in AI hardware; fast enough for every frame of every take (est.). The Bridge is already a Swift app. | **Recommended.** No downloads; nothing leaves the Mac. |
+| MediaPipe Pose (Python) | Similar landmarks | Medium | Alternative if it has to run in the backend |
+| YOLO pose models | Strong | Medium | **AGPL licence**: a problem for a product you might sell |
+| OpenCV motion (current) | How much movement there is, not which body part | In place | Keep for shake and blur |
+| A vision language model on frames (see `VISION_MODEL_OPTIONS.md`) | "A surprised reaction", "leans into the camera" | Low effort, cents per production, uploads frames | Optional, for reactions tracking points miss |
+
+### Understanding your decisions
+| Option | Role | Cost |
+|---|---|---|
+| **Statistics over anchors (code)** | Finds your rules with evidence and counts; repeatable; testable | $0 |
+| A language model (Claude through `reasoning.py`, or local) | Turns the found rules into plain sentences and good questions; must cite the decision ids (already enforced) | Cents per production; optional |
+| An end-to-end AI editor (research: CutClaw, BEAT, editing transfer) | Research prototypes; not reliable to the frame; invents | Not recommended |
+
+## 4. Recommended order (each step usable on its own)
+
+| Step | What | Visible result | Complexity | Cost |
+|---|---|---|---|---|
+| 1 | Separated stems (or yours) + hits on the drum stem + Beat This! beats and downbeats; librosa as fallback | Cuts and effect hits on the real hit, not about 1 frame off | Medium | $0 · about 1.5 GB of software and models |
+| 2 | Anchors in the Decision Record + rule finding + phone questions for unclear ones | "In choruses you cut on the snare (9 of 11)" shown to you for approval | Medium | $0 |
+| 3 | Placement by anchor in `plan.py`, and keyframes time-warped between anchors (generator) | Flashes and shakes land on the new song's hits | Medium to high | $0 |
+| 4 | Forced alignment of your lyrics on the separated vocals; word-anchored text keyframes | Word-by-word text follows the new song's words | Medium | $0 · about 1 GB model |
+| 5 | Apple Vision movement events per take (Bridge), as anchors | A cut on your clap lands on your clap in the new take | Medium to high | $0 |
+| 6 | Optional: a language model to phrase the rules; a vision model for reactions | Plain-language summary; "reaction" anchors | Low | Cents |
+
+**Constraints to plan for:**
+- **Free disk space.** 24 GB is free, and PyTorch plus the models need about 2.5–3 GB.
+- **Premiere 27.0 can't read Type-tool text through its API.** That path already uses a Bridge recipe; word timing still applies.
+- **The Premiere API sometimes reports success before an edit is actually applied** (reported for 26.3). The generator already batches and verifies.
+
+## 5. How to know it works (before trusting it)
+
+- **Round trip:** generate the master's *own* song from its blueprint. Every cut, hit and word should land within 1 frame of the master. This is free and automatic.
+- **Your judgment:** for one other song, make (or keep) a hand edit of a short section. Measure how far StyleCut's cuts and hits land from yours. Target: 90% within 1 frame and 100% within 2.
+- **Beat and lyric checks:** tap-along beats on 2–3 of your songs, and 20 checked words per song. Run every detector against them, and keep a detector only if it beats the current one.
+
+## Sources
+- Beat This! vs madmom: speed, memory and accuracy notes: https://github.com/shanikn/Chords_Recognizer/pull/4 · https://github.com/thecrateapp/crate/pull/395 · https://arxiv.org/pdf/2605.12287
+- Beat-tracking benchmark disagreement: https://arxiv.org/pdf/2611.11137
+- Source separation in 2026 (htdemucs vs BS-RoFormer): https://aistemsplitter.org/blog/htdemucs-vs-bs-roformer-vs-spleeter-2026-benchmark · https://github.com/openmirlab/bs-roformer-infer · https://arxiv.org/pdf/2609.04224
+- Lyric alignment tools: https://github.com/mikezzb/lyrics-sync · https://github.com/wickeddoc/syncalong · https://arxiv.org/pdf/2606.18466
+- Edit transfer and beat-matching research: https://arxiv.org/pdf/2105.06988 · https://arxiv.org/pdf/2303.01884 · https://arxiv.org/pdf/2609.12769
+- Premiere UXP API changes and known issues: https://developer.adobe.com/premiere-pro/uxp/changelog · https://forums.creativeclouddeveloper.com/t/premiere-26-3-api-updates/12009
