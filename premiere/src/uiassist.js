@@ -99,7 +99,8 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
   const restore = await soloTrack(seq, u.trackIndex);
   try {
     deselect(seq);
-    await new Promise((r) => setTimeout(r, 800));
+    // live (short2): after 0.8 s the footage was sometimes still drawn behind the word (Premiere had not redrawn)
+    await new Promise((r) => setTimeout(r, 1500));
     if (u.readFirst && !u.text) {
       // The master's words, read on screen (this layer still shows them), then this song's words for that spot.
       const seen = await ask("");

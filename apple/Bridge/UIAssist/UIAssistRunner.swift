@@ -151,6 +151,14 @@ final class UIAssistRunner: ObservableObject {
         }
         app.activate()
         try? await Task.sleep(nanoseconds: 400_000_000)
+        // Live (short2, 2026-12-09): another app came to the front while a speed step typed, the dialog stayed open,
+        // and as a modal it made every later step fail. A dialog left open is closed (Cancel: no change) first.
+        if Input.window(of: app, titleContaining: "speed") != nil {
+            if await !closeSpeedDialog(app) {
+                return .init(requestId: req.requestId, status: .needsUser,
+                             detail: "Premiere's Speed/Duration dialog is open and could not be closed: press Cancel in it")
+            }
+        }
         switch req.action {
         case .objectMask: return await objectMask(req)
         case .setSpeed: return await setSpeed(req)
@@ -564,6 +572,24 @@ final class UIAssistRunner: ObservableObject {
         return .init(requestId: req.requestId, status: .done, detail: "speed \(value) % entered")
     }
 
+    /// Close Premiere's Clip Speed/Duration dialog without changes: its buttons are not exposed to Accessibility, so
+    /// the "Cancel" label is found on screen inside the dialog's frame and clicked (Premiere in front).
+    private func closeSpeedDialog(_ app: NSRunningApplication) async -> Bool {
+        for _ in 0..<3 {
+            guard let dlg = Input.window(of: app, titleContaining: "speed") else { return true }
+            Input.press(button: "Cancel", in: dlg)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard let still = Input.window(of: app, titleContaining: "speed") else { return true }
+            guard await Input.bringToFront(app), let frame = Input.frame(of: still), let shot = await captureScreen() else { continue }
+            let area = UIRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height)
+            if let img = Self.crop(shot, to: area), let box = Self.findText(in: img, matching: { $0.trimmingCharacters(in: .whitespaces) == "Cancel" }) {
+                Input.click(at: UIPoint(x: area.x + box.midX * area.width, y: area.y + (1 - box.midY) * area.height))
+                try? await Task.sleep(nanoseconds: 600_000_000)
+            }
+        }
+        return Input.window(of: app, titleContaining: "speed") == nil
+    }
+
     /// Type new words into the Type-tool graphic the panel selected (live 27.0, short2_1 copy). The panel first hides
     /// every other video track, so the word is the only thing drawn (on black) and the only thing a click can hit:
     /// with the adjustment layers visible, clicks in the Program Monitor picked the full-frame Mister Horse layer.
@@ -578,12 +604,15 @@ final class UIAssistRunner: ObservableObject {
         try? await Task.sleep(nanoseconds: 500_000_000)
         guard let shot = await captureScreen() else { return .init(requestId: req.requestId, status: .needsUser, detail: "screen capture failed") }
         guard let before = Self.brightBox(in: shot, monitor: view) else {
-            return .init(requestId: req.requestId, status: .needsUser, detail: "no word visible alone in the Program Monitor (are the other tracks hidden?)")
+            let cap = Self.crop(shot, to: view).flatMap { saveDebug($0, name: req.requestId) } ?? "-"
+            return .init(requestId: req.requestId, status: .needsUser, detail: "no word visible alone in the Program Monitor (are the other tracks hidden?) (capture: \(cap))")
         }
         let words = (req.text ?? "").trimmingCharacters(in: .whitespaces)
         if words.isEmpty {
             var r = UIAssistResult(requestId: req.requestId, status: .done, detail: "measured", boxBefore: before)
-            r.textRead = Self.crop(shot, to: view).flatMap { Self.readText(in: $0) }
+            let img = Self.crop(shot, to: view)
+            r.textRead = img.flatMap { Self.readText(in: $0) }
+            if r.textRead == nil, let img { r.detail = "measured; nothing readable (capture: \(saveDebug(img, name: req.requestId) ?? "-"))" }
             return r
         }
         guard let program = Self.findText(in: shot.image, matching: { $0.hasPrefix("Program") }),
@@ -592,7 +621,12 @@ final class UIAssistRunner: ObservableObject {
         }
         let programTab = shot.toScreen(CGRect(x: program.minX + program.width * 0.1, y: program.minY, width: 0, height: program.height))
         let effectsTab = shot.toScreen(CGRect(x: effects.minX + effects.width * 0.2, y: effects.minY, width: 0, height: effects.height))
-        let centre = UIPoint(x: before.x + before.width / 2, y: before.y + before.height / 2)
+        // Live (short2): a word with a glow measured the frame's full width; its middle was not on the letters, so the
+        // triple-click missed and nothing was replaced. Click the middle of the words Vision found, when it found any.
+        var centre = UIPoint(x: before.x + before.width / 2, y: before.y + before.height / 2)
+        if let img = Self.crop(shot, to: view), let w = Self.readWords(in: img) {
+            centre = UIPoint(x: view.x + w.box.midX * view.width, y: view.y + (1 - w.box.midY) * view.height)
+        }
         Input.click(at: programTab)
         try? await Task.sleep(nanoseconds: 300_000_000)
         guard Input.isFrontmost(app) else { return .init(requestId: req.requestId, status: .needsUser, detail: "Premiere lost focus; nothing was typed") }
@@ -845,17 +879,30 @@ final class UIAssistRunner: ObservableObject {
     }
 
     /// All words in the image, top to bottom, left to right (the word alone on black in the Program Monitor).
-    static func readText(in image: CGImage) -> String? {
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = false
-        try? VNImageRequestHandler(cgImage: image).perform([req])
-        let obs = (req.results ?? []).filter { ($0.topCandidates(1).first?.confidence ?? 0) >= 0.3 }
-            .sorted { abs($0.boundingBox.midY - $1.boundingBox.midY) > 0.02 ? $0.boundingBox.midY > $1.boundingBox.midY
-                                                                              : $0.boundingBox.minX < $1.boundingBox.minX }
-        let words = obs.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-            .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        return words.isEmpty ? nil : words
+    // Live (short2): stylised, textured words came back with Vision's lowest confidence (0.3) or not at all in one
+    // mode; only the word is on screen here, so every reading counts, and the fast mode is tried when accurate finds none.
+    static func readText(in image: CGImage) -> String? { readWords(in: image)?.text }
+
+    /// The word layer's words and their box (normalised, bottom-left origin). Live (short2): when the footage still
+    /// showed behind a word, the small logo text on the performer's cap was read with it ("ml.tntist WIT U"); only
+    /// lines at least half as tall as the tallest one count.
+    static func readWords(in image: CGImage) -> (text: String, box: CGRect)? {
+        for level in [VNRequestTextRecognitionLevel.accurate, .fast] {
+            let req = VNRecognizeTextRequest()
+            req.recognitionLevel = level
+            req.usesLanguageCorrection = false
+            req.minimumTextHeight = 0
+            try? VNImageRequestHandler(cgImage: image).perform([req])
+            let all = req.results ?? []
+            let tallest = all.map { $0.boundingBox.height }.max() ?? 0
+            let obs = all.filter { $0.boundingBox.height >= tallest * 0.5 }
+                .sorted { abs($0.boundingBox.midY - $1.boundingBox.midY) > 0.02 ? $0.boundingBox.midY > $1.boundingBox.midY
+                                                                                  : $0.boundingBox.minX < $1.boundingBox.minX }
+            let words = obs.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            if !words.isEmpty { return (words, obs.map { $0.boundingBox }.reduce(obs[0].boundingBox) { $0.union($1) }) }
+        }
+        return nil
     }
 
     static func findText(in image: CGImage, matching: (String) -> Bool) -> CGRect? {
@@ -1014,6 +1061,14 @@ enum Input {
         let windows = (attr(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute as String) as? [AXUIElement]) ?? []
         return windows.first { title($0).lowercased().contains(needle.lowercased()) }
     }
+    /// A window's frame in screen points (top-left origin), from Accessibility.
+    static func frame(of e: AXUIElement) -> CGRect? {
+        guard let p = attr(e, kAXPositionAttribute as String), let z = attr(e, kAXSizeAttribute as String) else { return nil }
+        var pt = CGPoint.zero, sz = CGSize.zero
+        guard AXValueGetValue(p as! AXValue, .cgPoint, &pt), AXValueGetValue(z as! AXValue, .cgSize, &sz) else { return nil }
+        return CGRect(origin: pt, size: sz)
+    }
+
     static func focusedWindow(of app: NSRunningApplication) -> AXUIElement? {
         guard let w = attr(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute as String) else { return nil }
         return (w as! AXUIElement)
