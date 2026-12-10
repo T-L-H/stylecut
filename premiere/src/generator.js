@@ -817,6 +817,21 @@ async function placeTextLayers(live, texts, kept, plan, report) {
     const pl = need[base] === 1 && texts.find((t) => baseSlot(t.slotId) === base);
     if (pl && Math.abs(pl.startSec - loc.start) <= EPS && Math.abs(pl.endSec - pl.startSec - loc.dur) <= EPS) stays.add(loc);
   }
+  // 0. transitions copied with the master's words (on the word tracks) are removed before anything moves: moving a
+  // layer leaves its transition behind, still joined to it (live short2: transitions left at the parking spots, and
+  // re-added at the master's cuts, joined words that were no longer neighbours; every word between them vanished from
+  // the Timeline and the picture). Transitions that belong to this song are added afterwards (addTransitions).
+  let removedOwn = false;   // then no layer keeps the copy's own transition: addTransitions adds every planned one
+  if ([...kept.values()].some((loc) => !stays.has(loc))) {
+    const tracks = [...new Set(texts.map((t) => t.trackIndex))];
+    await soft(() => live.run("removing the master's word transitions", async ({ proj, seq }) => {
+      const items = [];
+      for (const ti of tracks) for (const tr of P.transitionItems(await seq.getVideoTrack(ti))) items.push(tr);
+      if (items.length) P.removeItems(proj, seq, items, "StyleCut: remove word transitions");
+      report.wordTransitionsRemoved = items.length;
+      removedOwn = items.length > 0;
+    }), null);
+  }
   // 1. park every other kept layer far beyond the end, 1000 s apart, so later moves never collide (moves are relative)
   const parks = [...kept.values()].filter((loc) => !stays.has(loc)).map((loc, k) => ({ key: `park${k}`, loc, target: far + 1000 * k }));
   try {
@@ -1024,6 +1039,7 @@ async function placeTextLayers(live, texts, kept, plan, report) {
     }
   }
   // layers that never moved and kept their words' slot: their transitions in the copy are the reference's own
+  if (removedOwn) return [];
   return [...stays].filter((loc) => used.has(loc)).map((loc) => ({ trackIndex: loc.trackIndex, start: loc.start, end: loc.start + loc.dur }));
 }
 

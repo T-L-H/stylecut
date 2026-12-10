@@ -522,6 +522,17 @@ def words_from_scratch(p: dict, blueprint: dict, words: dict) -> dict:
             "text": text, "uiAssist": [], "mappingMethod": f"words_from_scratch:{e['kind']}",
             "confidence": "medium", "warnings": [], "decisionModes": {"cut": "words_from_scratch"},
         })
+    # The master's word-to-word transitions sat at the master's cuts; with new words they would join words that are
+    # no longer next to each other (live short2: a transition from 0.48 s to 2.77 s hid every word in between).
+    top = blueprint.get("referenceSequenceId")
+    word_tracks = {(slots[i].get("sequenceId") or top, slots[i]["trackIndex"]) for i in learned
+                   if i in slots and slots[i]["trackKind"] == "video"}
+    before = len(p.get("transitions") or [])
+    p["transitions"] = [t for t in p.get("transitions") or []
+                        if not (t.get("trackKind") == "video" and (t.get("sequenceId") or top, t.get("trackIndex")) in word_tracks)]
+    if len(p["transitions"]) < before:
+        p["warnings"].append(f"{before - len(p['transitions'])} transition(s) between the master's words left out: "
+                             "the new song's words fall at other cuts.")
     for sk in words.get("skipped") or []:
         p["warnings"].append(f"Word {sk['text']}: no emphasis copies ({sk['why']}).")
     sm = words.get("summary") or {}

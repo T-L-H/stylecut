@@ -134,6 +134,8 @@ public struct UIAssistResult: Codable, Equatable, Sendable {
     /// app that was in front, for the watcher (an AI that checks steps the rules could not verify).
     public var afterImage: String?
     public var frontApp: String?
+    /// The calibrated Program Monitor picture (screen points): set_text keeps a new word inside the frame.
+    public var monitor: UIRect?
     /// replay: how many steps were performed, and whether Premiere's window looked different afterwards.
     public var stepsDone: Int?
     public var screenChanged: Bool?

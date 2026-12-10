@@ -176,6 +176,7 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
         await new Promise((r) => setTimeout(r, 1000));
         const m = await ask("");
         const b = m.status === "done" ? m.boxBefore : null;
+        if (m.monitor) u.monitor = m.monitor;
         if (b && last && Math.abs(b.width - last.width) <= 1 && Math.abs(b.height - last.height) <= 1) return b;
         last = b;
       }
@@ -186,7 +187,17 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
     const tp = clip ? await textScaleParams(clip) : null;
     // The new word keeps the master word's letter height (its font size). Live (short2): fitting it into the old
     // word's box ("I" -> "MAMA,") shrank it to 14 %; a longer word is simply wider, as when the editor typed it.
-    const factor = (b) => (b && boxH(b) > 0 ? boxH(u.refBox) / boxH(b) : null);
+    // ...but never wider than the frame allows: the editor's words stay inside the picture (live short2: HOMELESS at
+    // the letter height of ROCK ran off both sides). The cap is the wider of the master word and 90 % of the frame.
+    const maxW = u.monitor ? Math.max(boxW(u.refBox), 0.9 * u.monitor.width) : null;
+    const factor = (b) => {
+      if (!b || boxH(b) <= 0) return null;
+      let f = boxH(u.refBox) / boxH(b);
+      // a box as wide as the frame is cut off at its edges: its real width is unknown, so shrink by a step and re-measure
+      const clipped = u.monitor && boxW(b) >= 0.97 * u.monitor.width;
+      if (maxW && (clipped || boxW(b) * f > maxW)) f = Math.min(f, clipped ? 0.8 : maxW / boxW(b));
+      return f;
+    };
     const fit = factor(box);
     let scaled = null;
     if (fit && tp && Math.abs(fit - 1) > 0.02) {
@@ -197,7 +208,7 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
         u.detail = `${typed.detail}; the word's scale is animated, so fit it by hand (×${fit.toFixed(2)})`;
       } else {
         // Up to 3 rounds: scale by the measured factor, measure again (the text scales about its own anchor).
-        for (let round = 0; round < 3; round++) {
+        for (let round = 0; round < 5; round++) {
           const f = factor(box);
           if (!f || Math.abs(f - 1) <= 0.02) break;
           scaled = now * f;
@@ -213,7 +224,8 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
     }
     // Fitted: the new word's letters are as tall as the master word's (±4 %).
     const rw = boxW(box) / boxW(u.refBox), rh = boxH(box) / boxH(u.refBox);
-    const fits = box && rh <= 1.04 && rh >= 0.96;
+    const capped = maxW && box && boxW(box) >= maxW * 0.9 && boxW(box) <= maxW * 1.02 && rh < 0.96;
+    const fits = box && ((rh <= 1.04 && rh >= 0.96) || capped) && !(u.monitor && boxW(box) >= 0.97 * u.monitor.width);
     u.fit = { reference: u.refBox, now: box, factor: fit, scale: scaled };
     u.status = typed.textSeen && fits ? "verified" : "unverified";
     u.detail = `${u.detail || typed.detail}; size ${box ? `${(rw * 100).toFixed(0)} % × ${(rh * 100).toFixed(0)} %` : "not measured"} of the reference word` +

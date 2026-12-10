@@ -167,6 +167,7 @@ final class UIAssistRunner: ObservableObject {
         case .replay: r = await replay(req)
         }
         r.frontApp = NSWorkspace.shared.frontmostApplication?.localizedName
+        r.monitor = monitorView
         r.afterImage = await watcherCapture(app, name: req.requestId)
         return r
     }
