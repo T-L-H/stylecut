@@ -1,5 +1,10 @@
+import os
+
 import numpy as np
 import pytest
+
+# Local audio models (rhythm.py: Beat This!, Demucs) are off in tests unless a test turns them on itself.
+os.environ.setdefault("STYLECUT_AUDIO_MODELS", "0")
 
 SR = 22050
 

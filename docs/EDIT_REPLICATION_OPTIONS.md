@@ -150,6 +150,12 @@ What's being built is **a personal editing assistant made of three layers**. It 
 | **2. Understanding** (AI: a model that reads text and frames) | Explain what each master decision is *for* and what its equivalent is in the new song: which words get the treatment, which hit is "the drop", which person was masked, what an unfamiliar trick does | Claude or Gemini through `reasoning.py`, given the facts from layer 1 and your memory. It must cite the facts it used (already enforced). Cents per song. |
 | **3. You** (phone) | Approve, correct, or explain. Every answer is stored and asked again only if the situation changes | The existing phone review loop |
 
+**Your edit, not a "better" one (your rule, 2026-12-09):** StyleCut only uses the tools and techniques you used, the way you used them. It never adds an effect, transition or tool you didn't use, and never "improves" your editing. Precise detection is only for finding your reference points:
+- If your cut sits 2 frames after the snare, the new song's cut sits 2 frames after its snare.
+- If your text comes in early, it comes in just as early.
+
+Each anchor stores your exact offset from it, and that offset is reproduced. The preview options on the phone are only different readings of what *you* did, never alternatives StyleCut made up.
+
 **Rules that don't change:** layer 2 only proposes. Code (layer 1 facts plus your rules) places every edit to the frame. A proposal goes into Premiere only when it's backed by your master, an approved rule, or your answer, and the uncertain ones are asked first.
 
 ### Several people in the frame
@@ -194,7 +200,7 @@ Step 6 of the revised order ("questions during generation") now includes these p
 ### Revised order
 | Step | What |
 |---|---|
-| 1 | Hits and better beats (section 4, step 1). Needs approval for downloads, or your exported stems. |
+| 1 | **Done 2026-12-09.** Hits and better beats: `backend/stylecut/rhythm.py`, results in VALIDATION_RESULTS.md "Beats and drum hits". |
 | 2 | Anchors in the Decision Record + rule finding + phone questions |
 | 3 | Placement by anchor + keyframe time-warping in the generator |
 | 4 | Word-level lyric timing + **AI choice of which words get the treatment** (asked on the phone) |

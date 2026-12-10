@@ -20,7 +20,7 @@ import json
 from pathlib import Path
 
 from . import blueprint as bp
-from . import calibration, capture, learning, lyrics, mapping, media, music, plan, sync, techniques, video
+from . import calibration, capture, learning, lyrics, mapping, media, music, plan, rhythm, sync, techniques, video
 from .production import Production
 from .util import atomic_write_json, now_iso, read_json, sha256_file
 
@@ -86,11 +86,16 @@ def analyze_music(params, progress=None, cancel=None):
     digest = sha256_file(audio_path)
     if out_path.exists() and not params.get("force"):
         cached = read_json(out_path)
-        if cached.get("audioSha256") == digest:
+        if cached.get("audioSha256") == digest and cached.get("analysisVersion") == music.ANALYSIS_VERSION:
             return {"path": str(out_path), "cached": True, "analysis": cached}
     _check(cancel)
     y = media.decode_audio(audio_path, sr=music.DEFAULT_SR)
-    result = music.analyze(y, music.DEFAULT_SR, progress=progress)
+    stems_dir = prod_dir / "Metadata" / "Stems" / song["songId"]
+    rh = rhythm.analyze(y, music.DEFAULT_SR, audio_path, stems_dir, digest,
+                        progress=(lambda v: progress(0.6 * v)) if progress else None, cancel=cancel)
+    _check(cancel)
+    result = music.analyze(y, music.DEFAULT_SR, progress=(lambda v: progress(0.6 + 0.4 * v)) if progress else None,
+                           rhythm=rh)
     result["audioSha256"] = digest
     if out_path.exists():  # keep user corrections across re-analysis
         old = read_json(out_path)

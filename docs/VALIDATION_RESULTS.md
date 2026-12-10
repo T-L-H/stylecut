@@ -1123,3 +1123,36 @@ Asked for at the end of the iPhone walkthrough (step 15). Tapping **+** now asks
 - Answers only change the order next time. A check you called "not an issue" 3+ times is listed last with the reason, never hidden. Production.json is never changed (tested).
 - Tests: backend 86, panel 22, Kit 23.
 
+
+## Beats and drum hits (2026-12-09)
+
+This is step 1 of the replication plan (EDIT_REPLICATION_OPTIONS.md §6). Song analysis now has:
+- beats and downbeats from **Beat This!**, a local model;
+- drum and vocal **stems** from the creator's own `Audio/Stems/` folder, or else from **Demucs htdemucs** (local);
+- **drum hits** found on the drum stem, each with a time (±3 ms), a kind (kick, snare or hat) and a strength.
+
+New analysis fields: `beatSource`, `hits`, `hitSource`, `stemsSource`, `beatCleaning`, `notes` and `analysisVersion` (2). An analysis cached at version 1 is redone once. Everything falls back to librosa if the models aren't installed; this is the `audio-models` extra in pyproject.
+
+These are measurements only. They find the creator's reference points. They never move or "fix" the creator's edits (the creator's rule, 2026-12-09).
+
+Measured on the creator's two songs, using a copy of iPhone_Test_4. Each row asks: of the strong kick and snare hits that fall on a beat, how far is the nearest beat?
+
+| Song | Old (librosa) | New |
+|---|---|---|
+| back to u (146 bpm) | median 35 ms off; 47 % within one frame; 14 % of hits sat half a beat off the grid | median 0 ms; **90 % within one frame**; 1 % half a beat off |
+| movinoug (155 bpm) | median 33 ms; 50 % within one frame | median 0 ms; **89 % within one frame** |
+
+Speed:
+- First run: about 30 s per song. Demucs takes about 25–30 s on the CPU, Beat This! 1–3 s.
+- After that the stems are cached (float16 .npy under `Metadata/Stems/<song>`): about 3 s.
+- Cached analysis: instant.
+- Model weights: Beat This! 80 MB, plus htdemucs (both one-time downloads).
+
+Findings fixed along the way:
+- Python from python.org had no CA certificates, so the model download failed. Downloads now use the system trust store (truststore).
+- Demucs fails on Apple's GPU ("Output channels > 65536"), so it runs on the CPU.
+- In sparse parts of the songs, Beat This! put stray beats 0.1 s apart (82 in "back to u", 44 in "movinoug") and left gaps. They are removed and filled, and the analysis note asks the creator to check the grid there.
+- A local-median period halved "movinoug" to 86 bpm. The period now comes from the most common beat interval.
+- Snapping each beat to its nearest hit bent the grid onto syncopated kicks in "movinoug". Instead, the whole grid is now shifted onto the drums (+44 ms in "back to u"), smoothed, and only snapped where a kick or snare is already within 25 ms.
+
+Not done yet: per-song visible checks in the panel (hits on the timeline). Hits are not yet used by the generator; that is step 2/3, anchors.

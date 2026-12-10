@@ -38,24 +38,42 @@ def refine_tempo(tempo: float, beat_times: np.ndarray) -> float:
     return refined if abs(refined - tempo) / tempo < 0.08 else tempo
 
 
+ANALYSIS_VERSION = 2   # 2: Beat This! beats snapped to drum hits, drum hits, stems (rhythm.py)
+
+
 def analyze(y: np.ndarray, sr: int = DEFAULT_SR, *, beats_per_bar: int = 4, n_sections: int | None = None,
-            progress=None) -> dict:
+            progress=None, rhythm: dict | None = None) -> dict:
+    """`rhythm`: rhythm.analyze() output. Its beats and downbeats replace librosa's when present; its drum hits are
+    kept as `hits`. Sections are always computed here, on whichever beats are used."""
     if y.ndim > 1:
         y = librosa.to_mono(y)
     duration = len(y) / sr
     _p(progress, 0.05)
 
     onset_env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=HOP)
-    tempo, beat_frames = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr, hop_length=HOP, units="frames")
-    tempo = float(np.atleast_1d(tempo)[0])
-    beat_times = librosa.frames_to_time(beat_frames, sr=sr, hop_length=HOP)
-    tempo = refine_tempo(tempo, beat_times)
+    rhythm = rhythm or {}
+    given = rhythm.get("beatTimes")
+    if given is not None and len(given) >= 8:
+        beat_times = np.asarray(given, dtype=float)
+        beat_frames = librosa.time_to_frames(beat_times, sr=sr, hop_length=HOP)
+        tempo = refine_tempo(60.0 / float(np.median(np.diff(beat_times))), beat_times)
+        beat_source = rhythm.get("beatSource") or "model"
+    else:
+        tempo, beat_frames = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr, hop_length=HOP, units="frames")
+        tempo = float(np.atleast_1d(tempo)[0])
+        beat_times = librosa.frames_to_time(beat_frames, sr=sr, hop_length=HOP)
+        tempo = refine_tempo(tempo, beat_times)
+        beat_source = "librosa"
     _p(progress, 0.35)
 
     onsets = librosa.onset.onset_detect(onset_envelope=onset_env, sr=sr, hop_length=HOP, units="time", backtrack=False)
     rms = librosa.feature.rms(y=y, hop_length=HOP)[0]
 
-    downbeats, db_conf = estimate_downbeats(y, sr, beat_frames, onset_env, beats_per_bar)
+    given_db = rhythm.get("downbeatTimes")
+    if beat_source != "librosa" and given_db is not None and len(given_db) >= 2:
+        downbeats, db_conf = np.asarray(given_db, dtype=float), "high"
+    else:
+        downbeats, db_conf = estimate_downbeats(y, sr, beat_frames, onset_env, beats_per_bar)
     _p(progress, 0.55)
 
     sections = segment(y, sr, beat_frames, rms, n_sections=n_sections, downbeats=downbeats)
@@ -80,6 +98,13 @@ def analyze(y: np.ndarray, sr: int = DEFAULT_SR, *, beats_per_bar: int = 4, n_se
         "sections": sections,
         "manualCorrections": {},
         "estimates": True,
+        "analysisVersion": ANALYSIS_VERSION,
+        "beatSource": beat_source,
+        "hits": rhythm.get("hits") or [],
+        "hitSource": rhythm.get("hitSource"),
+        "stemsSource": rhythm.get("stemsSource"),
+        "beatCleaning": rhythm.get("beatCleaning"),
+        "notes": rhythm.get("notes") or [],
     }
 
 
