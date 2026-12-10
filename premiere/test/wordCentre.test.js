@@ -83,10 +83,28 @@ test("a word replacing one that fills the frame's width fills it too, inside the
   const suicide = { x: 644, y: 260, width: 174.5, height: 34.5 };
   const yeah = { x: 682, y: 260, width: 99.5, height: 34.5 };            // at SUICIDE's letter height: 57 % wide
   const f = wordFactor(suicide, yeah, m);
-  assert.ok(Math.abs(yeah.width * f - 0.985 * 177) < 0.5, String(f));    // fills the width
+  assert.ok(Math.abs(yeah.width * f - 0.92 * 177) < 0.5, String(f));     // fills the width, with a margin
+  // once its shape is known, a word run off one side while scaling is sized by its letter height
+  const off = { x: 700, y: 250, width: 121, height: 70 };
+  assert.ok(Math.abs(70 * wordFactor(suicide, off, m, 99.5 / 34.5) - 0.92 * 177 / (99.5 / 34.5)) < 1e-6);
+  assert.strictEqual(wordFactor(suicide, off, m), 0.85);                 // shape not known yet: step down
   const i = { x: 720, y: 250, width: 10, height: 34.5 };                  // one narrow letter: capped in height
   assert.ok(Math.abs(i.height * wordFactor(suicide, i, m) - 0.36 * 315) < 0.5);
+  assert.ok(Math.abs(i.height * wordFactor(suicide, i, m, 10 / 34.5) - 0.36 * 315) < 0.5);
   assert.strictEqual(wordFactor(suicide, { x: 644, y: 250, width: 177, height: 50 }, m), 0.85);   // cut off: step down
   const u = { x: 680, y: 223, width: 113, height: 111 };                  // not full width: keep the letter height
   assert.ok(Math.abs(wordFactor(u, { x: 700, y: 223, width: 40, height: 55.5 }, m) - 2) < 1e-9);
+});
+
+test("a word its transition covers entirely is measured on its last frame", async () => {
+  const { _internal: { settledFrame } } = require("../src/uiassist");
+  let now = 0, n = 0;
+  const seq = { setPlayerPosition: async (t) => { now = t.seconds; }, setSelection: () => {} };
+  const u = { atSec: 9.7419, endSec: 10.0255 };
+  const m = { x: 644, y: 114, width: 177, height: 315 };
+  // a blurred word: a plausible box that changes every frame, sharp enough only on the last frame
+  const ask = async () => ({ status: "done", monitor: m, frontApp: "Adobe Premiere Pro 2027",
+    boxBefore: { x: 650, y: 250 + (n++ % 2) * 6, width: 160, height: 50 + (now > u.endSec - 1 / 60 ? 0 : 8) } });
+  const r = await settledFrame(seq, u, ask);
+  assert.ok(r && r.lastFrame && r.t > u.endSec - 1.5 / 60, JSON.stringify(r));
 });
