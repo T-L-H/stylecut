@@ -162,3 +162,15 @@ def test_the_watcher_is_off_without_a_model_that_sees(tmp_path):
     assert out["available"] is False and out["results"] == {}
     (tmp_path / ".backend" / "ai.json").write_text(json.dumps({"provider": "ollama", "model": "llama3.1"}))
     assert workflows.watch_steps({"root": str(tmp_path), "steps": []})["available"] is False
+
+
+def test_watch_steps_runs_as_a_backend_job(tmp_path, monkeypatch):
+    import threading
+    (tmp_path / ".backend").mkdir()
+    pic = tmp_path / "a.png"
+    pic.write_bytes(b"\x89PNG")
+    fake = FakeEyes({"verdict": "done", "seen": "ok", "cause": "none", "recovery": "none", "tellUser": "Done."})
+    monkeypatch.setattr(reasoning, "provider_from_config", lambda cfg: fake)
+    out = workflows.watch_steps({"root": str(tmp_path), "steps": [{"id": "a", "goal": "x", "image": str(pic)}]},
+                                progress=lambda f: None, cancel=threading.Event())
+    assert out["available"] and out["results"]["a"]["verdict"] == "done"

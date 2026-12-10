@@ -1300,7 +1300,7 @@ def watch_steps(params, progress=None, cancel=None):
     steps = (params.get("steps") or [])[:20]
     out = {}
     for n, st in enumerate(steps):
-        if cancel and cancel():
+        if cancel is not None and cancel.is_set():
             break
         out[st["id"]] = reasoning.watch_step(st, st.get("image"), prov)
         if progress:

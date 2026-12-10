@@ -74,6 +74,8 @@ async function paramNumber(param) {
   return typeof n === "number" ? n : null;
 }
 
+// The word's own track is switched on while the Bridge reads and types (in case its output was off), and every track
+// is put back as it was afterwards.
 async function soloTrack(seq, keep) {
   const was = [];
   const n = await seq.getVideoTrackCount();
@@ -81,17 +83,44 @@ async function soloTrack(seq, keep) {
     const t = await seq.getVideoTrack(i);
     was.push(await safe(() => t.isMuted(), false));
     if (i !== keep && !was[i]) await safe(() => t.setMute(true), null);
+    if (i === keep && was[i]) await safe(() => t.setMute(false), null);
   }
   return async () => {
     for (let i = 0; i < n; i++) {
       const t = await seq.getVideoTrack(i);
       if (i !== keep && !was[i]) await safe(() => t.setMute(false), null);
+      if (i === keep && was[i]) await safe(() => t.setMute(true), null);
     }
   };
 }
 
 const deselect = (seq) => ppro.TrackItemSelection.createEmptySelection((sel) => seq.setSelection(sel));
 const boxW = (b) => (b ? b.width : 0), boxH = (b) => (b ? b.height : 0);
+
+// Live (short2, seen by the watcher): words blended into the footage (Opacity › Blend Mode 18, Hard Mix) are invisible
+// on black, so a word shown alone could not be read or clicked. While the Bridge works on it the word is drawn Normal;
+// the editor's blend mode is put back afterwards (and checked).
+async function normalBlend(proj, item) {
+  const chain = item ? await item.getComponentChain() : null;
+  if (!chain) return async () => {};
+  for (let i = 0; i < chain.getComponentCount(); i++) {
+    const c = chain.getComponentAtIndex(i);
+    if ((await safe(() => c.getMatchName(), "")) !== "AE.ADBE Opacity") continue;
+    let blend = null;
+    for (let k = 0; k < c.getParamCount(); k++) {
+      const p = c.getParam(k);
+      if (p.displayName === "Blend Mode") { blend = p; break; }
+    }
+    if (!blend) return async () => {};
+    const was = await paramNumber(blend);
+    if (was == null || was === 0 || (await safe(() => blend.isTimeVarying(), false))) return async () => {};
+    const set = async (v) => safe(() => P.transactWith(proj, "StyleCut: blend mode while typing", () =>
+      [blend.createSetValueAction(blend.createKeyframe(v), true)]), null);
+    await set(0);
+    return async () => { await set(was); };
+  }
+  return async () => {};
+}
 
 async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null) {
   const ask = async (text) => {
@@ -100,6 +129,7 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
     return waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), 120000, signal);
   };
   const restore = await soloTrack(seq, u.trackIndex);
+  const restoreBlend = await normalBlend(proj, await clipAt(seq, u.trackIndex, u.atSec + 0.01));
   try {
     deselect(seq);
     // live (short2): after 0.8 s the footage was sometimes still drawn behind the word (Premiere had not redrawn)
@@ -183,6 +213,7 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
     u.detail = `${u.detail || typed.detail}; size ${box ? `${(rw * 100).toFixed(0)} % × ${(rh * 100).toFixed(0)} %` : "not measured"} of the reference word` +
       (scaled != null ? ` (text scale set to ${scaled.toFixed(1)})` : "");
   } finally {
+    await restoreBlend();
     await restore();
   }
 }
