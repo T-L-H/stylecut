@@ -380,6 +380,9 @@ def analyze(y: np.ndarray, sr: int, audio_path: Path | None = None, cache_dir: P
             shift = 0.0
             sb, al = align_grid(cb, res["hits"])
             shift = al["shiftMs"] / 1000.0
+            # live finding (Demo Song B): shifting the grid onto the drums can move the first beat before 0 s
+            dur = len(y) / sr
+            sb = sb[(sb >= 0) & (sb < dur)]
             res["beatTimes"] = sb
             res["downbeatTimes"] = clean_downbeats(np.asarray(d) + shift, sb, tol=0.06)
             res["beatSource"] = "Beat This! (cleaned, aligned to the drum hits)"

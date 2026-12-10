@@ -150,3 +150,9 @@ def test_words_line_up_with_the_singing():
     assert all(w["end"] > w["start"] for l in out["lines"] for w in l["words"])
     assert out["wordTiming"]["placed"] == 3 and out["wordTiming"]["moved"] == 2
     assert doc["lines"][0]["words"] == []                                          # the input is not changed
+
+
+def test_given_beats_outside_the_song_are_dropped(song120):
+    beats = [-0.02] + list(np.arange(0.5, 40.0, 0.5))
+    a = music.analyze(song120, SR, rhythm={"beatTimes": beats, "downbeatTimes": beats[1::4], "beatSource": "Beat This!"})
+    assert min(a["beatTimes"]) >= 0 and a["sections"]

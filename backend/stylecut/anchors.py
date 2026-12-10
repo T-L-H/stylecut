@@ -84,13 +84,15 @@ def find_rule(measures: list[dict]) -> dict:
     counts = {c: 0 for c in ("both", "hit_only", "beat_only", "free")}
     for m in measures:
         counts[_cls(m)] += 1
-    h, b = counts["hit_only"], counts["beat_only"]
+    h, b, both = counts["hit_only"], counts["beat_only"], counts["both"]
     if h >= 2 and h >= 2 * b:
         rule, source = "hit", "rule"
-    elif b >= 2 and b >= 2 * h:
+    elif (b >= 1 and h == 0) or (b >= 2 and b >= 2 * h):
         rule, source = "beat", "rule"
-    elif counts["both"] + h + b == 0:
+    elif h + b + both == 0:
         rule, source = "beat", "nothing musical"
+    elif h + b == 0 and both < 2:
+        rule, source = "beat", "too few to tell"     # live (Demo): one text layer is no reason to ask
     else:
         rule, source = "beat", "ask"      # the master can't tell; the beat grid is kept until the creator answers
     return {"rule": rule, "source": source, "counts": counts,
@@ -193,9 +195,9 @@ def open_questions(record: dict | None, fps: float | None = None) -> list[dict]:
     for kind, r in ((record or {}).get("anchorRules") or {}).items():
         if r.get("source") != "ask":
             continue
-        what = "cuts" if kind == "cut" else "text"
         qs.append({"questionId": f"anchor-{kind}", "kind": kind, "topic": "anchor",
-                   "text": f"Are your {what} timed to the drums or to the beat?",
+                   "text": "Are your cuts timed to the drums or to the beat?" if kind == "cut"
+                           else "Is your text timed to the drums or to the beat?",
                    "why": f"In your master: {r['evidence']}.",
                    "options": [{"id": "hit", "label": "To the drums", "detail": "Each one lands at the same distance "
                                 "from the same drum hit (kick, snare…) in the new song."},

@@ -55,6 +55,7 @@ def analyze(y: np.ndarray, sr: int = DEFAULT_SR, *, beats_per_bar: int = 4, n_se
     given = rhythm.get("beatTimes")
     if given is not None and len(given) >= 8:
         beat_times = np.asarray(given, dtype=float)
+        beat_times = beat_times[(beat_times >= 0) & (beat_times < len(y) / sr)]
         beat_frames = librosa.time_to_frames(beat_times, sr=sr, hop_length=HOP)
         tempo = refine_tempo(60.0 / float(np.median(np.diff(beat_times))), beat_times)
         beat_source = rhythm.get("beatSource") or "model"
