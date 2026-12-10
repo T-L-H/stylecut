@@ -143,6 +143,7 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
         return;
       }
       u.refBox = seen.boxBefore;
+      u.refCapture = u.refCapture || seen.afterImage;
       const pick = chooseWords ? await chooseWords(u, seen.textRead) : null;
       u.original = seen.textRead;
       if (!pick) { u.status = "unverified"; u.detail = `read "${seen.textRead}"; no words chosen for this song`; return; }
@@ -155,6 +156,11 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
       u.text = pick.text;
       u.readFirst = false;
       u.chosen = { kind: pick.kind, confidence: pick.confidence, note: pick.note };
+    }
+    if (!u.refCapture && !u.refBox) {
+      // a picture of the editor's word alone, before typing: the watcher compares the new word's size with it
+      const pre = await ask("");
+      if (pre.status === "done") { u.refCapture = pre.afterImage; u.refBox = u.refBox || pre.boxBefore; }
     }
     const typed = await ask(u.text);
     if (typed.status !== "done" || !typed.boxBefore) { u.status = "unverified"; u.detail = typed.detail; u.bridgeStatus = typed.status; return; }
@@ -270,38 +276,38 @@ function goalOf(u) {
   return `replay the editor's recorded steps ${where}`;
 }
 
-// After a pass, the watcher (an AI that sees the Bridge's picture of Premiere after each step) looks at every step the
-// rules could not verify: done or not, why, and whether running it again is likely to work. Steps it says to retry run
-// once more; its words go next to the step for the editor. It judges clicks only: it never changes what is made.
+// The watcher (an AI that sees the Bridge's picture of Premiere after each step) checks every step as soon as it is
+// done: done or not, why, whether a new word's size matches the editor's word, and whether running the step again is
+// likely to work. A step it says to retry runs again at once (once). Its sentence goes next to the step for the editor.
+// It judges clicks only: it never changes what is made.
 async function runUIAssist(root, result, plan, referenceSequenceId, opts = {}) {
-  await runPass(root, result, plan, referenceSequenceId, opts);
-  if (!opts.watch) return result.uiAssist;
-  const look = async (items) => {
-    const steps = items.filter((u) => u.status !== "verified" && u.capture)
-      .map((u) => ({ id: u.slotId + ":" + u.action + ":" + u.atSec, goal: goalOf(u), bridgeDetail: u.detail, frontApp: u.frontApp,
-                     status: u.status, image: u.capture }));
-    if (!steps.length) return {};
+  const watchStep = opts.watch ? async (u) => {
+    if (!u.capture) return false;
+    if (u.status === "verified" && u.action !== "set_text") return false;   // speeds and masks verified by Premiere's API
+    if (u.status === "verified" && u.action === "set_text" && !u.text) return false;   // a word kept as it is
+    const id = u.slotId + ":" + u.action + ":" + u.atSec;
     let r;
-    try { r = await opts.watch(steps); } catch (e) { return {}; }
-    if (!r || !r.available) return {};
-    const byId = r.results || {};
-    for (const u of items) {
-      const w = byId[u.slotId + ":" + u.action + ":" + u.atSec];
-      if (w && w.aiUsed) u.watcher = { verdict: w.verdict, seen: w.seen, cause: w.cause, recovery: w.recovery, tellUser: w.tellUser };
+    try {
+      r = await opts.watch([{ id, goal: goalOf(u), bridgeDetail: u.detail, frontApp: u.frontApp, status: u.status,
+                              image: u.capture, before: u.action === "set_text" ? u.refCapture : undefined }]);
+    } catch (e) { return false; }
+    const w = r && r.available ? (r.results || {})[id] : null;
+    if (!w || !w.aiUsed) return false;
+    u.watcher = { verdict: w.verdict, seen: w.seen, cause: w.cause, recovery: w.recovery, sizeLooks: w.sizeLooks, tellUser: w.tellUser };
+    if (w.verdict !== "done" && u.status === "verified") u.status = "unverified";   // e.g. a word clearly too small
+    if (w.verdict !== "done" && w.recovery === "retry" && !u.retried) {
+      u.retried = true;
+      u.status = "pending";
+      if (u.action === "set_text" && !u.text) u.readFirst = true;
+      return true;
     }
-    return byId;
-  };
-  await look(result.uiAssist);
-  const again = result.uiAssist.filter((u) => u.status !== "verified" && u.watcher && u.watcher.recovery === "retry" && !u.retried);
-  if (again.length && !(opts.signal && opts.signal.aborted)) {
-    for (const u of again) { u.retried = true; u.status = "pending"; if (u.action === "set_text" && !u.text) u.readFirst = true; }
-    await runPass(root, { ...result, uiAssist: again }, plan, referenceSequenceId, { ...opts, onProgress: null });
-    await look(again);
-  }
+    return false;
+  } : null;
+  await runPass(root, result, plan, referenceSequenceId, { ...opts, watchStep });
   return result.uiAssist;
 }
 
-async function runPass(root, result, plan, referenceSequenceId, { onProgress, signal, askPhone = true, chooseWords = null } = {}) {
+async function runPass(root, result, plan, referenceSequenceId, { onProgress, signal, askPhone = true, chooseWords = null, watchStep = null } = {}) {
   const proj = await P.project();
   // Never the reference or any of its nested sequences (nests: each entry names the copied sequence it lives in).
   const refs = new Set([referenceSequenceId, ...(result.referenceSequenceIds || [])]);
@@ -363,6 +369,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
     if (u.action === "replay") {
       await replayStep(root, seq, u, req, signal);
       keepPicture();
+      if (watchStep && (await watchStep(u))) { i--; continue; }
       if (onProgress) onProgress((i + 1) / items.length);
       if (signal && signal.aborted) break;
       continue;
@@ -370,6 +377,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
     if (u.action === "set_text") {
       await setTextStep(root, proj, seq, u, { ...req, atSec: u.atSec }, signal, chooseWords);
       keepPicture();
+      if (watchStep && (await watchStep(u))) { i--; continue; }
       if (onProgress) onProgress((i + 1) / items.length);
       if (signal && signal.aborted) break;
       continue;
@@ -454,6 +462,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
       u.status = res.status;  // refused / failed
     }
     keepPicture();
+    if (watchStep && (await watchStep(u))) { i--; continue; }
     if (u.action === "object_mask" && (u.status !== "verified" || u.review) && askPhone) {
       await askAboutMask(root, u, res, { sequenceId: seqId, sequenceName: seq.name, frameSec, referenceSequenceIds: [...refs] });
     }

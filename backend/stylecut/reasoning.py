@@ -358,9 +358,10 @@ WATCH_SCHEMA = {
         "seen": {"type": "string"},
         "cause": {"type": "string", "enum": WATCH_CAUSES},
         "recovery": {"type": "string", "enum": ["none", "retry", "ask_user"]},
+        "sizeLooks": {"type": "string", "enum": ["right", "too_small", "too_big", "not_applicable"]},
         "tellUser": {"type": "string"},
     },
-    "required": ["verdict", "seen", "cause", "recovery", "tellUser"],
+    "required": ["verdict", "seen", "cause", "recovery", "sizeLooks", "tellUser"],
     "additionalProperties": False,
 }
 WATCH_SYSTEM = (
@@ -369,24 +370,33 @@ WATCH_SYSTEM = (
     "reported. Say only what the picture shows: whether the step's result is visible (verdict), what you see that "
     "matters (seen, one sentence), the most likely cause when it did not work, and whether simply running the same step "
     "again is likely to work (retry: e.g. another app or a dialog was in the way, Premiere was busy, nothing was "
-    "selected) or a person must look (ask_user). tellUser: one short plain sentence for the editor. You never choose "
+    "selected) or a person must look (ask_user). When the step replaced a word and a picture of the editor's original "
+    "word is given first, sizeLooks says whether the new word's letters look as big as the original's (right, too_small, "
+    "too_big); otherwise not_applicable. A word that is clearly too small or too big is not done. "
+    "tellUser: one short plain sentence for the editor. You never choose "
     "edits, words, effects or styles, and you never suggest changing the editor's work. Reply with JSON only."
 )
 
 
 def watch_step(step: dict, image: str | None, provider) -> dict:
-    """step: {"goal", "bridgeDetail", "frontApp", "status"}; image: picture of Premiere's window after the step.
-    Returns {verdict, seen, cause, recovery, tellUser, aiUsed, status}; with no model or no picture, aiUsed False."""
+    """step: {"goal", "bridgeDetail", "frontApp", "status", "before"?}; image: picture of Premiere's window after the
+    step; before: picture of the editor's original (e.g. the master's word alone) to compare with.
+    Returns {verdict, seen, cause, recovery, sizeLooks, tellUser, aiUsed, status}; no model or no picture: aiUsed False."""
     if not image or not Path(image).exists():
         return {"aiUsed": False, "status": "no picture of the step"}
-    user = (f"Step meant to: {step.get('goal')}\n"
+    before = step.get("before")
+    images = ([before] if before and Path(before).exists() else []) + [image]
+    user = (("Picture 1: the editor's original before the step. Picture 2: after the step.\n" if len(images) == 2 else "")
+            + f"Step meant to: {step.get('goal')}\n"
             f"Bridge reported: {step.get('bridgeDetail') or '-'}\n"
             f"App in front after the step: {step.get('frontApp') or 'unknown'}\n"
             f"StyleCut's own check: {step.get('status') or '-'}")
-    raw, why = _ask(provider, WATCH_SYSTEM, user, WATCH_SCHEMA, images=[image])
+    raw, why = _ask(provider, WATCH_SYSTEM, user, WATCH_SCHEMA, images=images)
     if not raw:
         return {"aiUsed": False, "status": why}
-    out = {k: raw.get(k) for k in ("verdict", "seen", "cause", "recovery", "tellUser")}
+    out = {k: raw.get(k) for k in ("verdict", "seen", "cause", "recovery", "sizeLooks", "tellUser")}
+    if out["sizeLooks"] not in ("right", "too_small", "too_big", "not_applicable"):
+        out["sizeLooks"] = "not_applicable"
     if out["verdict"] not in ("done", "not_done", "unclear"):
         return {"aiUsed": False, "status": "the model's answer was not usable"}
     if out["recovery"] not in ("none", "retry", "ask_user"):

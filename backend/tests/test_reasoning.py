@@ -143,7 +143,8 @@ def test_the_watcher_looks_at_the_step_picture_and_only_judges_the_step(tmp_path
     pic = tmp_path / "after.png"
     pic.write_bytes(b"\x89PNG")
     fake = FakeEyes({"verdict": "not_done", "seen": "A Claude window covers Premiere.", "cause": "covered_by_other_app",
-                     "recovery": "retry", "tellUser": "Another app was in front; trying again."})
+                     "recovery": "retry", "sizeLooks": "not_applicable",
+                     "tellUser": "Another app was in front; trying again."})
     out = reasoning.watch_step({"goal": "set the clip's speed to 60 %", "bridgeDetail": "Premiere lost focus",
                                 "frontApp": "Claude", "status": "unverified"}, str(pic), fake)
     assert out["aiUsed"] and out["recovery"] == "retry" and out["cause"] == "covered_by_other_app"
@@ -174,3 +175,14 @@ def test_watch_steps_runs_as_a_backend_job(tmp_path, monkeypatch):
     out = workflows.watch_steps({"root": str(tmp_path), "steps": [{"id": "a", "goal": "x", "image": str(pic)}]},
                                 progress=lambda f: None, cancel=threading.Event())
     assert out["available"] and out["results"]["a"]["verdict"] == "done"
+
+
+def test_the_watcher_compares_a_new_word_with_the_original(tmp_path):
+    a, b = tmp_path / "before.png", tmp_path / "after.png"
+    a.write_bytes(b"\x89PNG"); b.write_bytes(b"\x89PNG")
+    fake = FakeEyes({"verdict": "not_done", "seen": "MAMA, is far smaller than I was.", "cause": "other",
+                     "recovery": "retry", "sizeLooks": "too_small", "tellUser": "The new word came out too small."})
+    out = reasoning.watch_step({"goal": "replace the word", "before": str(a)}, str(b), fake)
+    user, images = fake.calls[0]
+    assert images == [str(a), str(b)] and user.startswith("Picture 1")
+    assert out["sizeLooks"] == "too_small" and out["verdict"] == "not_done"
