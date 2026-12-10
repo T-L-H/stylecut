@@ -140,6 +140,52 @@ Cost is $0 for everything local. Disk and time are for this Mac (M4, 16 GB, Pyth
 - **Your judgment:** for one other song, make (or keep) a hand edit of a short section. Measure how far StyleCut's cuts and hits land from yours. Target: 90% within 1 frame and 100% within 2.
 - **Beat and lyric checks:** tap-along beats on 2–3 of your songs, and 20 checked words per song. Run every detector against them, and keep a detector only if it beats the current one.
 
+## 6. The full system: precise tools, an AI that understands, and you deciding (agreed 2026-12-09)
+
+What's being built is **a personal editing assistant made of three layers**. It is not a new neural network trained from scratch: that would need thousands of your edits and wouldn't be more accurate. What makes it unique is **your memory layer**: every decision you made or approved, with its evidence, used as rules and examples. It improves with every production because your answers accumulate, not because a model is retrained. It never makes creative decisions and never generates footage.
+
+| Layer | Job | Built from |
+|---|---|---|
+| **1. Detection tools** (precise, local, free) | Measure: beats, drum hits, word timings, the people in the frame and who is who, your moves, every change in Premiere | Section 3 tools + Apple Vision + the existing Learning Session capture and snapshots |
+| **2. Understanding** (AI: a model that reads text and frames) | Explain what each master decision is *for* and what its equivalent is in the new song: which words get the treatment, which hit is "the drop", which person was masked, what an unfamiliar trick does | Claude or Gemini through `reasoning.py`, given the facts from layer 1 and your memory. It must cite the facts it used (already enforced). Cents per song. |
+| **3. You** (phone) | Approve, correct, or explain. Every answer is stored and asked again only if the situation changes | The existing phone review loop |
+
+**Rules that don't change:** layer 2 only proposes. Code (layer 1 facts plus your rules) places every edit to the frame. A proposal goes into Premiere only when it's backed by your master, an approved rule, or your answer, and the uncertain ones are asked first.
+
+### Several people in the frame
+- **Detect:** Apple Vision person masks (up to 4 people) and body tracking per take, so each person is followed through the take.
+- **Identify:** match people across takes and angles by appearance (Apple Vision image fingerprints). The AI layer checks hard cases ("the person in the red hoodie at back left").
+- **Understand the master:** for each person, what was done to them: Object Mask (who and when), blur, darken, crop, placed in front of or behind text.
+- **Replicate:** the same treatment on the same person in the new take. If identity or position is unclear, the phone asks: "This person was masked in your master. Which one is it here?" with a frame to tap (it extends today's "Tap the performer").
+
+### New tricks you haven't described yet
+The Learning Session already records *how* the master was made: screen video, clicks and menus, keys, and the before/after of every change (`capture.py`, `recipes.py` sort each one into API / built-in action / replay). On top of that:
+1. **Notice the unfamiliar.** Any change or action pattern that isn't a known decision kind becomes a "new trick".
+2. **Understand it.** The AI layer reads the screen-recording frames around the actions, the menus used and the before/after values. It writes what it thinks the trick does and what it's timed to (from the anchors in section 2).
+3. **Ask once.** The phone gets the screen clip and its reading: "You duplicated the clip, added Gaussian Blur and lowered opacity on beat 1 of each chorus. A glow on the drop? Name it?" You confirm, correct or explain in your own words.
+4. **Reuse.** It becomes a named technique with a recipe (API rebuild when Premiere exposes it, otherwise a verified replay) and anchor rules. It's used in the next generation, and asked about again only in a new situation.
+
+### Questions while it edits
+Generation works through the song in order. When a step is below the confidence threshold, it **sends the question to the phone and carries on** with everything that doesn't depend on the answer, so nothing is blocked. Each question shows:
+- the frame or clip;
+- what it would do and why;
+- the alternatives.
+
+When the answer arrives, the remaining work is applied. Nothing uncertain is ever applied without an answer. Answers go to the memory layer, so the same question isn't asked twice.
+
+### Revised order
+| Step | What |
+|---|---|
+| 1 | Hits and better beats (section 4, step 1). Needs approval for downloads, or your exported stems. |
+| 2 | Anchors in the Decision Record + rule finding + phone questions |
+| 3 | Placement by anchor + keyframe time-warping in the generator |
+| 4 | Word-level lyric timing + **AI choice of which words get the treatment** (asked on the phone) |
+| 5 | **AI understanding layer** in `reasoning.py`: reads facts and frames, proposes with citations, writes the questions |
+| 6 | **Questions during generation** (non-blocking queue) |
+| 7 | Movement anchors (Apple Vision in the Bridge) |
+| 8 | **Several people**: detection, identity across takes, per-person treatment |
+| 9 | **New tricks**: notice → understand → ask → reuse |
+
 ## Sources
 - Beat This! vs madmom: speed, memory and accuracy notes: https://github.com/shanikn/Chords_Recognizer/pull/4 · https://github.com/thecrateapp/crate/pull/395 · https://arxiv.org/pdf/2605.12287
 - Beat-tracking benchmark disagreement: https://arxiv.org/pdf/2611.11137
