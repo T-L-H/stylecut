@@ -34,6 +34,7 @@ class Report {
     return { placed: this.placed, failed: this.failed, unsupported: this.unsupported, warnings: this.warnings,
              uiAssist: this.uiAssist, texts: this.texts || [], staleRetries: this.staleRetries,
              transitionsAdded: this.transitionsAdded || 0, transitionsKept: this.transitionsKept || 0,
+             textTracks: this.textTracks, refusedSteps: trace.filter((t) => t.err).slice(-40).map((t) => ({ label: t.label, attempt: t.attempt, err: t.err })),
              status: this.failed.length === 0 ? (this.unsupported.length ? "partial" : "succeeded") : this.placed ? "partial" : "failed" };
   }
 }
@@ -997,6 +998,30 @@ async function placeTextLayers(live, texts, kept, plan, report) {
       for (const loc of spare) { const it = await locate(seq, loc); if (it) items.push(it); }
       if (items.length) P.removeItems(proj, seq, items, "StyleCut: remove unused text");
     });
+  }
+  // 6. final check (live short2: 32 words reported placed, V2 showed 8): every placed word must still start at its
+  // time once everything above is done; one that does not is reported as failed, with what the track holds instead.
+  const tracks = [...new Set(ok.filter((t) => !t.failed).map((t) => t.loc.trackIndex))];
+  const final = await live.read("final text check", async ({ seq }) => {
+    const out = {};
+    for (const ti of tracks) {
+      out[ti] = [];
+      for (const it of P.clipItems(await seq.getVideoTrack(ti))) {
+        out[ti].push([(await it.getStartTime()).seconds, (await it.getEndTime()).seconds]);
+      }
+    }
+    return out;
+  });
+  report.textTracks = Object.fromEntries(Object.entries(final).map(([k, v]) => [k, v.map(([a, b]) => [+a.toFixed(3), +b.toFixed(3)])]));
+  for (const t of ok) {
+    if (t.failed) continue;
+    const there = (final[t.loc.trackIndex] || []).some(([a]) => Math.abs(a - t.pl.startSec) <= EPS * 2);
+    if (!there) {
+      report.placed -= 1;
+      report.texts = report.texts.filter((x) => x.slotId !== t.pl.slotId);
+      report.uiAssist = report.uiAssist.filter((u) => u.slotId !== t.pl.slotId);
+      report.fail(t.pl, "word layer missing from its track after placing (final check)");
+    }
   }
   // layers that never moved and kept their words' slot: their transitions in the copy are the reference's own
   return [...stays].filter((loc) => used.has(loc)).map((loc) => ({ trackIndex: loc.trackIndex, start: loc.start, end: loc.start + loc.dur }));
