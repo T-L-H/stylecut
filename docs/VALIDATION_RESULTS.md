@@ -1276,3 +1276,14 @@ the word underneath) are left alone and no longer count as misses.
 - Words unchanged from run 4: 29 judged done; RATHER (1.67) unclear; STARVING (1.97), JUSTICE (9.74), MISS (8.66)
   not visible alone. Speeds 5/5.
 - Premiere crashed once on a panel reload (report not sent); the project reopened from Premiere's recovery copy.
+
+## Runs 6–8 (2026-12-10 evening): every UI Assist step passes
+
+- Run 6: STARVING fixed (a frame just before the word's end, outside its VR Spherical Blur transition). The
+  fill-the-width rule made 4 words touch the frame edges (the word grows from its corner and ran off one side while
+  scaling); now sized by letter height once its shape is known, with a 4 % margin.
+- Run 7: all 32 words judged done and the right size (JUSTICE measured on its last frame: its transition covers the
+  whole word). The IMG_4955 mask was on the performer but the watcher could not tell on the whole-window picture.
+- Run 8 (sequence "movinoug - StyleCut", project saved 18:03): 32/32 words done, 3/3 masks verified (the third by
+  the watcher on the Program Monitor close-up), 5/5 speeds, 16 adjustment layers left as the editor made them.
+- Panel reloads in UXP Developer Tools crashed Premiere twice; Unload then Load does not.
