@@ -190,12 +190,18 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
   const { runUIAssist } = require("../src/uiassist");
   const root = path.join(dir, "root");
   const inbox = path.join(root, ".backend/uiassist/inbox"), outbox = path.join(root, ".backend/uiassist/outbox");
-  const requests = [];
+  const requests = [], looks = [];
   const bridge = setInterval(() => {
     if (!fs.existsSync(inbox)) return;
     for (const f of fs.readdirSync(inbox).filter((x) => x.endsWith(".json"))) {
       const req = JSON.parse(fs.readFileSync(path.join(inbox, f), "utf-8"));
       fs.unlinkSync(path.join(inbox, f));
+      fs.mkdirSync(outbox, { recursive: true });
+      if (req.lookOnly) {   // only looking for the frame to mask on: a person filling a fifth of the picture
+        looks.push(req);
+        fs.writeFileSync(path.join(outbox, `${req.requestId}.json`), JSON.stringify({ requestId: req.requestId, status: "done", detail: "person detected", subjectShare: 0.2, onPersonDetected: true }));
+        continue;
+      }
       requests.push(req);
       // simulate Premiere after the click: the selected clip gets a mask effect, the sequence reports a mask
       const target = gen.video[req.trackIndex].getTrackItems(1).find((c) => req.atSec >= c.start - 0.01 && req.atSec < c.end);
@@ -210,6 +216,8 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
     const ua = await runUIAssist(root, res, plan, ref.guid.toString());
     assert.strictEqual(ua[0].status, "verified", JSON.stringify(ua));
     assert.strictEqual(requests.length, 1);
+    assert.strictEqual(looks.length, 6, "frames looked at before the mask click");
+    assert.ok(looks.every((l) => !l.tracking), "a look never tracks");
     assert.strictEqual(requests[0].sequenceId, res.sequenceId);
     assert.notStrictEqual(requests[0].sequenceId, requests[0].referenceSequenceId);
     assert.ok(requests[0].subject && requests[0].frameWidth === 1080);

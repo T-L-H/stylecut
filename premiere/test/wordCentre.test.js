@@ -41,3 +41,24 @@ test("a layer that shows nothing alone at every point of its time is not typed i
   const covered = async () => ({ status: "needs_user", detail: "no word visible alone", frontApp: "Claude" });
   assert.strictEqual(await settledFrame(seq, { atSec: 2.49, endSec: 2.75 }, covered), null);
 });
+
+test("the mask is made on the frame where the person fills most of the picture", async () => {
+  const { _internal: { rankMaskFrames } } = require("../src/uiassist");
+  rankMaskFrames.settleMs = 0;
+  const at = [];
+  const seq = { setPlayerPosition: async (t) => { at.push(t); } };
+  // 6 looks: nothing, a small person, a big foreground object, a big person, a dark frame, a small object
+  const answers = [
+    { status: "done", subjectShare: 0 },
+    { status: "done", subjectShare: 0.05, onPersonDetected: true },
+    { status: "done", subjectShare: 0.15, onPersonDetected: false },
+    { status: "done", subjectShare: 0.12, onPersonDetected: true },
+    { status: "failed", detail: "cancelled" },
+    { status: "done", subjectShare: 0.02, onPersonDetected: false },
+  ];
+  let i = 0;
+  const r = await rankMaskFrames(seq, { atSec: 0, endSec: 10 }, async () => answers[i++]);
+  assert.strictEqual(at.length, 6);
+  assert.deepStrictEqual(r.map((f) => Math.round(f.t * 10) / 10), [5.5, 4, 2.5, 8.5]);
+  assert.ok(r[0].person);
+});

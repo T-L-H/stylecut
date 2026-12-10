@@ -285,6 +285,14 @@ final class UIAssistRunner: ObservableObject {
                 frameWidth: req.frameWidth, frameHeight: req.frameHeight, monitorView: view)
             how = "estimated subject position (no person detected on screen)"
         }
+        if req.lookOnly == true {
+            // Only looking: the panel is choosing the frame to mask on. Nothing is pressed or clicked.
+            var r = UIAssistResult(requestId: req.requestId, status: .done,
+                                   detail: found.map { $0.isPerson ? "person detected" : "foreground object (no person detected)" } ?? "no subject found",
+                                   onPersonDetected: found?.isPerson)
+            r.subjectShare = found?.share ?? 0
+            return r
+        }
         // The clean frame, for the phone to show if the mask cannot be made here.
         let cleanFrame = saveMonitorJPEG(shot, view: view, name: "frame-" + req.requestId)
         guard let point else {
@@ -295,6 +303,13 @@ final class UIAssistRunner: ObservableObject {
         let masksBefore = Self.countText(in: shot.image, matching: Self.isMaskLabel)
         Input.pressShortcut(objectMaskShortcut)
         try? await Task.sleep(nanoseconds: 300_000_000)
+        // Live 27.0 (NS05 V1, 2026-12-10): when the shortcut switched from the Selection tool to the Object Mask tool,
+        // every click on the frame was ignored; when the tool was already on (after a click on the Program tab), the
+        // first click made the mask. So the Program tab is clicked again after the shortcut, before the hover.
+        if Input.isFrontmost(app) {
+            Input.click(at: tabPoint)
+            try? await Task.sleep(nanoseconds: 400_000_000)
+        }
         guard Input.isFrontmost(app) else {
             return .init(requestId: req.requestId, status: .needsUser, detail: "Premiere lost focus, so nothing was clicked")
         }
@@ -313,17 +328,18 @@ final class UIAssistRunner: ObservableObject {
         }
         var seen = false, clicks = 0, previewSeen = false
         Input.hover(at: point)
-        round: for _ in 0..<3 {
+        // Live 27.0 (2026-12-10): right after the tool is switched on, Premiere analyses the clip and ignores clicks
+        // for a while (a nest took 3 rounds, ~30 s); 5 rounds give it ~70 s.
+        round: for _ in 0..<5 {
             let hoverStart = Date()
-            var k = 0
             while Date().timeIntervalSince(hoverStart) < 8 {
                 try? await Task.sleep(nanoseconds: 700_000_000)
                 guard Input.isFrontmost(app) else {
                     return .init(requestId: req.requestId, status: .needsUser, detail: "Premiere lost focus, so nothing more was clicked",
                                  clickedAt: clicks > 0 ? point : nil, maskSeen: false)
                 }
-                k += 1
-                Input.move(to: UIPoint(x: point.x + Double(k % 2), y: point.y))
+                // Live 27.0 (NS05 V1, 2026-12-10): a 1 pt nudge every 0.7 s kept Premiere's busy pointer up and every
+                // click was ignored, while a real pointer held still made the mask on the first click. Rest still.
                 if let s = await captureScreen(), Self.redShift(from: baseline, to: Self.monitorPixels(in: s, monitor: view)) > 0.02 {
                     previewSeen = true
                     break
@@ -908,7 +924,7 @@ final class UIAssistRunner: ObservableObject {
 
     /// The largest person Vision finds inside the calibrated Program Monitor area of a screenshot, as a screen point on
     /// the upper body (where Premiere's Object Mask tool picks the person rather than the background).
-    static func personPoint(in shot: Shot, monitor view: UIRect) -> (point: UIPoint, isPerson: Bool)? {
+    static func personPoint(in shot: Shot, monitor view: UIRect) -> (point: UIPoint, isPerson: Bool, share: Double)? {
         let scale = CGFloat(shot.image.width) / shot.frame.width
         let crop = CGRect(x: (view.x - shot.frame.minX) * scale, y: (view.y - shot.frame.minY) * scale,
                           width: view.width * scale, height: view.height * scale).integral
@@ -918,17 +934,18 @@ final class UIAssistRunner: ObservableObject {
         try? VNImageRequestHandler(cgImage: img).perform([req])
         if let best = (req.results ?? []).max(by: { $0.boundingBox.width * $0.boundingBox.height < $1.boundingBox.width * $1.boundingBox.height }) {
             let b = best.boundingBox   // normalised, bottom-left origin
-            return (UIPoint(x: view.x + b.midX * view.width, y: view.y + (1 - (b.minY + b.height * 0.62)) * view.height), true)
+            return (UIPoint(x: view.x + b.midX * view.width, y: view.y + (1 - (b.minY + b.height * 0.62)) * view.height), true,
+                    Double(b.width * b.height))
         }
         // Live (short2_1, Nested Sequence 05): a dark, blue-lit performer half out of frame at the right edge; the
         // human-rectangle, body-pose and face detectors found nothing, the foreground subject mask found him.
         guard let p = foregroundPoint(in: img) else { return nil }
-        return (UIPoint(x: view.x + p.x * view.width, y: view.y + p.y * view.height), false)
+        return (UIPoint(x: view.x + p.point.x * view.width, y: view.y + p.point.y * view.height), false, p.share)
     }
 
     /// The largest foreground subject Vision separates from the background, as a normalised top-left-origin point
     /// that lies ON the subject (its centroid, moved to the nearest subject pixel when the shape is hollow there).
-    static func foregroundPoint(in img: CGImage) -> CGPoint? {
+    static func foregroundPoint(in img: CGImage) -> (point: CGPoint, share: Double)? {
         let req = VNGenerateForegroundInstanceMaskRequest()
         let handler = VNImageRequestHandler(cgImage: img)
         guard (try? handler.perform([req])) != nil, let obs = req.results?.first, !obs.allInstances.isEmpty else { return nil }
@@ -949,7 +966,7 @@ final class UIAssistRunner: ObservableObject {
         guard let b = best, Double(b.area) / Double(b.w * b.h / 4) >= 0.01 else { return nil }
         let cx = b.sx / Double(b.area), cy = b.sy / Double(b.area)
         let on = b.pts.min(by: { pow(Double($0.0) - cx, 2) + pow(Double($0.1) - cy, 2) < pow(Double($1.0) - cx, 2) + pow(Double($1.1) - cy, 2) })!
-        return CGPoint(x: Double(on.0) / Double(b.w), y: Double(on.1) / Double(b.h))
+        return (CGPoint(x: Double(on.0) / Double(b.w), y: Double(on.1) / Double(b.h)), Double(b.area) / Double(b.w * b.h / 4))
     }
 
     /// All words in the image, top to bottom, left to right (the word alone on black in the Program Monitor).

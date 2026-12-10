@@ -570,6 +570,23 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
     // shown while the Bridge masks it (the way set_text shows only the word); every track is put back afterwards.
     const restoreTracks = u.action === "object_mask" ? await safe(() => soloTrack(seq, u.trackIndex), null) : null;
     if (restoreTracks) await new Promise((r) => setTimeout(r, 800));
+    // Live short2 (2026-12-10): at 90 % of the clip the performer was half out of frame and dark, and the mask went on
+    // the couch. Like an editor scrubbing to where the subject is clear, the Bridge first only looks at a few frames;
+    // the mask is made on the frame where the person fills most of the picture, then the next best ones.
+    let frames = null;
+    if (u.action === "object_mask") {
+      const look = async () => {
+        const id = uuid();
+        await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${id}.json`), { ...req, requestId: id, lookOnly: true, tracking: undefined });
+        return waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${id}.json`), 60000, signal);
+      };
+      frames = await rankMaskFrames(seq, u, look, signal);
+      if (frames.length) {
+        frameSec = frames[0].t;
+        await seq.setPlayerPosition(P.secs(frameSec));
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+    }
     await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${requestId}.json`), req);
     let res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), waitMs, signal);
     if (res.status === "needs_user" && /not available/i.test(res.detail || "")) {
@@ -589,9 +606,10 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
       // live: the frame half a second into a nest clip was almost black (the person lit up later); look at other
       // frames of the clip before giving up, the way an editor scrubs to a frame where the subject is clear.
       const len = u.endSec - u.atSec;
-      for (const f of [0.5, 0.25, 0.75, 0.9]) {
+      const next = frames && frames.length > 1 ? frames.slice(1, 4).map((f) => f.t) : [0.5, 0.25, 0.75, 0.9].map((f) => u.atSec + len * f);
+      for (const t of next) {
         if (signal && signal.aborted) break;
-        frameSec = u.atSec + len * f;
+        frameSec = t;
         await seq.setPlayerPosition(P.secs(frameSec));
         await new Promise((r) => setTimeout(r, 1200));
         const tryId = uuid();
@@ -660,6 +678,25 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
   }
   return result.uiAssist;
 }
+
+// The frames of a clip to mask on, best first: the Bridge only looks (no click) and says how much of the picture the
+// subject fills; a detected person counts double a foreground object. Frames with nothing found are left out.
+const MASK_LOOK_POINTS = [0.1, 0.25, 0.4, 0.55, 0.7, 0.85];
+// `look()` asks the Bridge to look at the frame at the playhead and returns its answer.
+async function rankMaskFrames(seq, u, look, signal) {
+  const len = u.endSec - u.atSec, out = [];
+  for (const f of MASK_LOOK_POINTS) {
+    if (signal && signal.aborted) break;
+    const t = u.atSec + len * f;
+    await seq.setPlayerPosition(P.secs(t));
+    await new Promise((r) => setTimeout(r, rankMaskFrames.settleMs));
+    const r = await look();
+    if (!r || r.status !== "done" || !(r.subjectShare > 0)) continue;
+    out.push({ t, share: r.subjectShare, person: r.onPersonDetected === true, score: r.subjectShare * (r.onPersonDetected ? 2 : 1) });
+  }
+  return out.sort((a, b) => b.score - a.score);
+}
+rankMaskFrames.settleMs = 1000;
 
 // What the phone is asked when an Object Mask needs the user (no babysitting at the Mac): the frame the Bridge saw.
 //  - no mask could be made → "tap the performer" (the Bridge then masks at that point and tracks it);
@@ -785,4 +822,4 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
   return lines;
 }
 
-module.exports = { runUIAssist, handleAnswers, maskAtPoint, _internal: { centreMove, wordBoxOk, sameBox, settledFrame } };
+module.exports = { runUIAssist, handleAnswers, maskAtPoint, _internal: { centreMove, wordBoxOk, sameBox, settledFrame, rankMaskFrames } };

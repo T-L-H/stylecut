@@ -81,6 +81,9 @@ public struct UIAssistRequest: Codable, Equatable, Sendable {
     /// object_mask: where to click, as 0…1 of the calibrated Program Monitor view (the picture the phone showed,
     /// tapped by the user) — instead of looking for the person.
     public var clickNorm: UIPoint?
+    /// object_mask: only look (no key, no click): report the person found on the frame being shown and how much of the
+    /// picture they fill, so the panel can choose the frame to mask on, as an editor scrubs to where the subject is clear.
+    public var lookOnly: Bool?
 
     public init(requestId: String, action: Action, sequenceId: String, referenceSequenceId: String, slotId: String,
                 atSec: Double, trackIndex: Int, subject: UIPoint? = nil, sourceWidth: Double? = nil, sourceHeight: Double? = nil,
@@ -151,6 +154,9 @@ public struct UIAssistResult: Codable, Equatable, Sendable {
     /// object_mask: a JPEG of the Program Monitor view (file name in .backend/review/media/) — the clean frame when no
     /// mask could be made (for the phone's "tap the performer"), or the tracked mask when it needs the user's eye.
     public var frameImage: String?
+    /// object_mask lookOnly: share of the picture the subject fills (0…1); with `onPersonDetected` telling whether
+    /// Vision saw a person there or only a foreground object.
+    public var subjectShare: Double?
     public init(requestId: String, status: Status, detail: String, clickedAt: UIPoint? = nil, maskSeen: Bool? = nil,
                 boxBefore: UIRect? = nil, boxAfter: UIRect? = nil, textSeen: Bool? = nil,
                 stepsDone: Int? = nil, screenChanged: Bool? = nil,
