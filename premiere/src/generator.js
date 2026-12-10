@@ -915,7 +915,12 @@ async function placeTextLayers(live, texts, kept, plan, report) {
   for (const t of jobs) if (lenFailed.has(t.key)) report.warnings.push(`Text "${t.pl.text.text || t.pl.name || t.pl.slotId}" keeps the reference length (${lenFailed.get(t.key)}).`);
   const landed = await live.read("checking text", async ({ seq }) => {
     const out = [];
-    for (const t of jobs) out.push(Boolean(await locate(seq, { trackIndex: t.loc.trackIndex, start: t.pl.startSec, dur: Math.min(t.loc.dur, t.pl.endSec - t.pl.startSec) })));
+    // the layer must START at its time (live short2: a neighbour covering the spot passed the old check while the
+    // word itself had been cut away by another layer's move)
+    for (const t of jobs) {
+      const it = await locate(seq, { trackIndex: t.loc.trackIndex, start: t.pl.startSec, dur: Math.min(t.loc.dur, t.pl.endSec - t.pl.startSec) });
+      out.push(Boolean(it) && Math.abs((await it.getStartTime()).seconds - t.pl.startSec) <= EPS * 2);
+    }
     return out;
   });
   const ok = [];
