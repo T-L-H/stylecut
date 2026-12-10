@@ -486,6 +486,9 @@ def words_from_scratch(p: dict, blueprint: dict, words: dict) -> dict:
     learned = set(words.get("layers") or [])
     master_words = {pl["slotId"]: pl for pl in p["placements"] if pl["role"] == "text"}
     out = [pl for pl in p["placements"] if not (pl["role"] == "text" and pl["slotId"].split("~")[0] in learned)]
+    # the master's words are replaced: what retiming them said ("no room left") no longer applies
+    stale = {f"{slots[i].get('name') or i}: no room left after following this song's timing; left out." for i in learned if i in slots}
+    p["warnings"] = [w for w in p["warnings"] if w not in stale]
     uses: dict[str, int] = {}
     for e in words["events"]:
         slot = slots.get(e["template"])

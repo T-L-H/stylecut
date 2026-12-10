@@ -869,6 +869,29 @@ async function placeTextLayers(live, texts, kept, plan, report) {
     if (!loc) { report.fail(pl, "text layer not found in the cloned sequence"); continue; }
     jobs.push({ key: `text${jobs.length}`, pl, loc });
   }
+  // Words from scratch (live short2): a layer moved with the master's length (a line-ending word lasts 2.6 s) ran
+  // into the next word and the move failed. Layers that get shorter are shortened first, while still parked.
+  const shortFailed = await batchEdit(live, "StyleCut: shorten text", async ({ seq }) => {
+    const entries = [];
+    for (const t of jobs) {
+      const want = t.pl.endSec - t.pl.startSec;
+      if (Math.abs(t.loc.start - t.pl.startSec) <= EPS || want >= t.loc.dur - EPS) continue;
+      const it = await locate(seq, t.loc);
+      if (it) entries.push({ key: t.key, make: () => [it.createSetEndAction(P.secs(t.loc.start + want))] });
+    }
+    return entries;
+  });
+  const shortened = await live.read("checking shortened text", async ({ seq }) => {
+    const out = new Set();
+    for (const t of jobs) {
+      const want = t.pl.endSec - t.pl.startSec;
+      if (Math.abs(t.loc.start - t.pl.startSec) <= EPS || want >= t.loc.dur - EPS || shortFailed.has(t.key)) continue;
+      const it = await locate(seq, { ...t.loc, dur: want });
+      if (it && Math.abs((await it.getEndTime()).seconds - (t.loc.start + want)) <= EPS) out.add(t.key);
+    }
+    return out;
+  });
+  for (const t of jobs) if (shortened.has(t.key)) { t.origDur = t.loc.dur; t.loc.dur = t.pl.endSec - t.pl.startSec; }
   // Moves and lengths are two transactions: live (27.0), a createSetEndAction made in the same compound as the move
   // is checked against the layer's parked start and refused ("Invalid parameter."), which sank the move with it.
   const moveFailed = await batchEdit(live, "StyleCut: place text", async ({ seq }) => {
@@ -900,7 +923,7 @@ async function placeTextLayers(live, texts, kept, plan, report) {
     if (!landed[k]) { report.fail(t.pl, moveFailed.get(t.key) || "text layer could not be moved to its time"); return; }
     const want = t.pl.endSec - t.pl.startSec;
     if (lenFailed.has(t.key)) { t.loc.start = t.pl.startSec; ok.push(t); return; }
-    if (want < t.loc.dur - EPS) report.warnings.push(`Text "${t.pl.text.text || t.pl.name || t.pl.slotId}" is shorter than in the reference; check its out-animation.`);
+    if (want < (t.origDur || t.loc.dur) - EPS) report.warnings.push(`Text "${t.pl.text.text || t.pl.name || t.pl.slotId}" is shorter than in the reference; check its out-animation.`);
     t.loc.start = t.pl.startSec; t.loc.dur = want;
     ok.push(t);
   });
