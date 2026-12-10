@@ -62,10 +62,12 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
                ref_music: dict | None, tgt_music: dict | None, *, aspect_ratio: dict | None = None,
                fps: float | None = None, fill_unmatched_sections: bool = False, name_suffix: str = "",
                tgt_lyrics: dict | None = None, mode: str | None = None, decision_modes: dict | None = None,
-               rejected: dict | None = None, anchors: dict | None = None) -> dict:
+               rejected: dict | None = None, anchors: dict | None = None, word_choices: dict | None = None) -> dict:
     """rejected: decisions.rejections(record) — what the user marked "not my style" is left out or flagged.
     anchors: anchors.slot_anchors(record) — in Adaptive, each cut / text edge lands at the creator's exact offset from
-    the same kind of drum hit or beat in this song (anchors.py). Strict and fixed slots keep their times."""
+    the same kind of drum hit or beat in this song (anchors.py). Strict and fixed slots keep their times.
+    word_choices: {slotId: {"wordStart", "wordCount"}} — which words of this song's line a "some words" text shows,
+    as the creator answered on the phone (otherwise the same position in the line as in the master)."""
     target = production.song(target_song_id)
     rej_slots = (rejected or {}).get("slots") or {}
     modes = resolve_modes(mode, decision_modes)
@@ -163,7 +165,13 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             conf = _worst(conf, "low")
             text = {"text": None, "kind": "unreadable", "original": None, "note": note}
         elif slot["role"] == "text" and slot.get("text"):
-            rep = lyr.replacement(slot["text"], ts, tgt_lyrics, target["name"], window=(ts, te))
+            role = slot["text"]
+            wc = (word_choices or {}).get(slot["slotId"])
+            if wc and role.get("kind") == "lyric_words":
+                role = {**role, "wordStart": int(wc["wordStart"]), "wordCount": int(wc["wordCount"]), "fromEnd": 10 ** 6}
+            rep = lyr.replacement(role, ts, tgt_lyrics, target["name"], window=(ts, te))
+            if wc and role is not slot["text"]:
+                rep["note"] = f"{rep['note']} (your pick on the phone)"
             if rep["confidence"] == "manual_review" and not rep["text"]:
                 warnings.append(f"Text '{slot['text']['original']}' at {seq_s:.1f}s dropped: {rep['note']}.")
                 return None

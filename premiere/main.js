@@ -859,17 +859,20 @@ async function doPlan(songIds, prog) {
     }
     // Questions while editing: anything the master can't settle goes to the phone; planning never waits for it.
     const first = r.plans.find((x) => x.planPath);
-    if (first) askAnchorsInBackground(first.songId);
+    if (first) askAnchorsInBackground(first.songId, r.plans.filter((x) => x.planPath).map((x) => x.planPath));
   }
 }
 
-function askAnchorsInBackground(songId) {
+function askAnchorsInBackground(songId, planPaths) {
   const root = S.settings.root || deriveRoot(S.dir);
-  require("./src/anchorQuestions").askAnchorQuestions(root, {
-    productionDir: S.dir, blueprintPath: S.reference.blueprintPath, songId,
-    runJob: async (name, params) => (await backend()).run(name, params),
-  }).then((n) => { if (n) toast(`Sent ${n} question${n > 1 ? "s" : ""} to your phone about how your edit is timed.`); })
-    .catch((e) => console.warn("anchor questions:", e && e.message));
+  const aq = require("./src/anchorQuestions");
+  const runJob = async (name, params) => (await backend()).run(name, params);
+  const blueprintPath = S.reference.blueprintPath;
+  (async () => {
+    let n = await aq.askAnchorQuestions(root, { productionDir: S.dir, blueprintPath, songId, runJob });
+    for (const planPath of planPaths || []) n += await aq.askWordQuestions(root, { productionDir: S.dir, blueprintPath, planPath, runJob });
+    if (n) toast(`Sent ${n} question${n > 1 ? "s" : ""} to your phone about your edit. Keep working; answers apply on the next Make again.`);
+  })().catch((e) => console.warn("questions:", e && e.message));
 }
 
 async function updateTechnique(id, changes) {

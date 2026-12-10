@@ -539,6 +539,10 @@ def test_cuts_follow_the_drums_at_the_creators_exact_offset(world, tmp_path):
     said = {a["says"] for d in rec["decisions"] for a in (d.get("anchor") or {}).values()}
     assert "2 frames after the snare" in said
     assert "I cut on the snare" in (prod_dir / "Metadata" / "Tips.jsonl").read_text()
+    r = workflows.plan_generation(params)
+    wq = workflows.word_questions({"productionDir": str(prod_dir), "planPath": r["plans"][0]["planPath"],
+                                   "blueprintPath": str(tmp_path / "bp.json")})
+    assert wq["questions"] == [] and wq["cases"] == 0          # no "some words" text in this master: nothing to ask
 
 
 def test_anchor_previews_show_your_master_and_both_readings(world, tmp_path):

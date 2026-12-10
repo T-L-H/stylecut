@@ -91,3 +91,12 @@ def test_empty_premiere_transcript_keeps_existing_lyrics(tmp_path):
         workflows.set_lyrics({"productionDir": str(tmp_path), "songId": s["songId"], "lyricsText": "a line",
                               "transcriptJson": '{"language":"und-zz","segments":[],"speakers":[]}'})
     assert not (tmp_path / "Metadata" / "Lyrics" / f"{s['songId']}.json").exists()
+
+
+def test_your_word_pick_is_used_in_the_plan_text():
+    """plan.build_plan(word_choices=...) overrides the master's position for a "some words" text."""
+    tgt = lyrics.parse_lrc("[00:12.00]Dancing in the pouring rain\n", duration=25)
+    role = {"kind": "lyric_words", "original": "lights", "wordStart": 5, "wordCount": 1, "fromEnd": 0}
+    assert lyrics.replacement(role, 13.0, tgt, "x")["text"] == "rain"                     # same place: last word
+    picked = {**role, "wordStart": 3, "wordCount": 1, "fromEnd": 10 ** 6}               # what plan.py does
+    assert lyrics.replacement(picked, 13.0, tgt, "x")["text"] == "pouring"

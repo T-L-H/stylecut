@@ -507,8 +507,14 @@ def _song_plan(prod_dir: Path, prod: Production, blue: dict, song_id: str, ref_m
                         fill_unmatched_sections=bool(params.get("fillUnmatchedSections")),
                         tgt_lyrics=load_lyrics(prod_dir, song_id),
                         mode=mode or params.get("mode"), decision_modes=None if mode else params.get("decisionModes"),
-                        rejected=rejected, anchors=_anchors_for(prod_dir, params))
+                        rejected=rejected, anchors=_anchors_for(prod_dir, params),
+                        word_choices=_word_choices(prod_dir, song_id))
     return p, m
+
+
+def _word_choices(prod_dir: Path, song_id: str) -> dict:
+    p = prod_dir / "Metadata" / "WordChoices" / f"{song_id}.json"
+    return read_json(p) if p.exists() else {}
 
 
 def _anchors_for(prod_dir: Path, params: dict) -> dict | None:
@@ -854,12 +860,30 @@ REGISTRY = {
 
 # ------------------------------------------------------------------ anchors: questions with previews (anchors.py)
 
+def _provider(prod_dir: Path):
+    from . import reasoning
+    return reasoning.provider_from_config(reasoning.load_config(_stylecut_root(prod_dir)))
+
+
+def _tips(prod_dir: Path) -> list[dict]:
+    return _read_jsonl(prod_dir / "Metadata" / "Tips.jsonl")
+
+
 def replication_questions(params, progress=None, cancel=None):
-    """params: productionDir. Open questions about how the master is timed (drums or beat, per kind)."""
-    from . import anchors
-    p = Path(params["productionDir"]) / "Metadata" / "DecisionRecord.json"
+    """params: productionDir. Open questions about how the master is timed (drums or beat, per kind). When an AI
+    model is set up, each question carries its reading of the evidence (`aiLean`), shown as unconfirmed."""
+    from . import anchors, reasoning
+    prod_dir = Path(params["productionDir"])
+    p = prod_dir / "Metadata" / "DecisionRecord.json"
     rec = read_json(p) if p.exists() else None
-    return {"questions": anchors.open_questions(rec), "rules": (rec or {}).get("anchorRules") or {}}
+    qs = anchors.open_questions(rec)
+    ai = {"status": "nothing to ask"}
+    if qs:
+        ai = reasoning.read_anchors(rec, [q["kind"] for q in qs], _provider(prod_dir), _tips(prod_dir))
+        for q in qs:
+            if q["kind"] in ai.get("readings", {}):
+                q["aiLean"] = ai["readings"][q["kind"]]
+    return {"questions": qs, "rules": (rec or {}).get("anchorRules") or {}, "ai": {k: v for k, v in ai.items() if k != "readings"}}
 
 
 def anchor_previews(params, progress=None, cancel=None):
@@ -958,3 +982,93 @@ REGISTRY.update({
     "anchor_previews": anchor_previews,
     "set_anchor_rule": set_anchor_rule,
 })
+
+
+# ------------------------------------------------------------------ which words a "some words" text shows
+
+def word_questions(params, progress=None, cancel=None):
+    """params: productionDir, planPath. For each text in the plan that shows only some words of the sung line
+    (lyric_words), the word(s) at the master's position and, when AI is set up, Claude's proposal by the master's
+    logic (rhyme, the word on the snare…). Only when they differ is there a question. Returns questions for the phone."""
+    from . import anchors, reasoning
+    prod_dir = Path(params["productionDir"])
+    pl = read_json(params["planPath"])
+    song_id = pl["targetSongId"]
+    blue_slots = {}
+    ref = read_json(prod_dir / "Metadata" / "Reference.json") if (prod_dir / "Metadata" / "Reference.json").exists() else {}
+    bpath = params.get("blueprintPath") or ref.get("blueprintPath")
+    blue = read_json(bpath) if bpath and Path(bpath).exists() else None
+    if blue:
+        blue_slots = {s["slotId"]: s for s in blue["slots"]}
+    ref_song = (blue or {}).get("referenceSongId")
+    ref_lyr = load_lyrics(prod_dir, ref_song) if ref_song else None
+    tgt_lyr = load_lyrics(prod_dir, song_id)
+    ref_music, tgt_music = (load_music(prod_dir, ref_song) if ref_song else None), load_music(prod_dir, song_id)
+    lead = (blue or {}).get("songStartSec", 0.0)
+    cases = []
+    for p in pl["placements"]:
+        t = p.get("text") or {}
+        slot = blue_slots.get(p["slotId"].split("~")[0])
+        if t.get("kind") != "lyric_words" or not slot or not ref_lyr or not tgt_lyr:
+            continue
+        role = slot["text"]
+        mline = ref_lyr["lines"][role["lineIndex"]] if role.get("lineIndex") is not None and role["lineIndex"] < len(ref_lyr["lines"]) else None
+        _, tline = lyrics.line_at(tgt_lyr, p["startSec"] - lead, tolerance=0.6)
+        if not mline or not tline or not tline.get("words"):
+            continue
+
+        def ws(line, music):
+            return [{"text": w["text"], "start": w["start"],
+                     "onHit": bool((anchors.measure(w["start"], music) or {}).get("hit"))} for w in line.get("words") or []]
+        default = lyrics.replacement(role, p["startSec"] - lead, tgt_lyr, "")
+        words = tline["text"].split()
+        dstart = next((i for i in range(len(words)) if " ".join(words[i:i + role.get("wordCount", 1)]).upper() ==
+                       (default.get("text") or "").upper()), None)
+        cases.append({"id": p["slotId"], "default": dstart, "lineStart": tline["start"],
+                      "master": {"shown": role["original"], "line": mline["text"], "wordStart": role.get("wordStart", 0),
+                                 "wordCount": role.get("wordCount", 1), "words": ws(mline, ref_music)},
+                      "target": {"line": tline["text"], "words": ws(tline, tgt_music)}})
+    ai = reasoning.choose_words(cases, _provider(prod_dir))
+    qs = []
+    for c in cases:
+        n = c["master"]["wordCount"]
+        words = c["target"]["line"].split()
+        opts = []
+        if c["default"] is not None:
+            opts.append({"wordStart": c["default"], "wordCount": n, "label": f"“{' '.join(words[c['default']:c['default'] + n])}” "
+                         f"(same place in the line as in your master)", "source": "position"})
+        pick = ai.get("choices", {}).get(c["id"])
+        if pick and pick["wordIndex"] != c["default"]:
+            opts.append({"wordStart": pick["wordIndex"], "wordCount": pick["wordCount"],
+                         "label": f"“{' '.join(words[pick['wordIndex']:pick['wordIndex'] + pick['wordCount']])}” "
+                                  f"(Claude's reading: {pick['reason']})", "source": "ai"})
+        if len(opts) < 2:
+            continue   # nothing to choose between: the master's position stands
+        qs.append({"questionId": f"words-{c['id']}", "slotId": c["id"], "songId": song_id,
+                   "text": f"Which word gets “{c['master']['shown']}”'s treatment?",
+                   "why": f"In your master the line was “{c['master']['line']}” and you showed “{c['master']['shown']}”. "
+                          f"Here the line is “{c['target']['line']}”.", "options": opts})
+    return {"questions": qs, "cases": len(cases), "ai": {k: v for k, v in ai.items() if k != "choices"}}
+
+
+def set_word_choice(params, progress=None, cancel=None):
+    """params: productionDir, songId, slotId, wordStart, wordCount. The creator's pick; plans use it from now on."""
+    prod_dir = Path(params["productionDir"])
+    p = prod_dir / "Metadata" / "WordChoices" / f"{params['songId']}.json"
+    cur = read_json(p) if p.exists() else {}
+    cur[params["slotId"]] = {"wordStart": int(params["wordStart"]), "wordCount": int(params["wordCount"]),
+                             "source": "you", "at": now_iso()}
+    atomic_write_json(p, cur)
+    return {"slotId": params["slotId"], **cur[params["slotId"]]}
+
+
+REGISTRY.update({"word_questions": word_questions, "set_word_choice": set_word_choice})
+
+
+def add_tip(params, progress=None, cancel=None):
+    """params: productionDir, topic, note. A tip the creator typed on the phone, kept for the AI layer."""
+    _add_tip(Path(params["productionDir"]), {"topic": params.get("topic"), "note": params["note"]})
+    return {"ok": True}
+
+
+REGISTRY.update({"add_tip": add_tip})

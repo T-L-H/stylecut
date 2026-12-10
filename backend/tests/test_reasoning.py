@@ -20,7 +20,7 @@ class Fake:
     def available(self):
         return True, "fake model"
 
-    def complete(self, system, user):
+    def complete(self, system, user, schema=None):
         self.calls.append(user)
         return self.raw
 
@@ -50,7 +50,7 @@ def test_external_and_remote_providers_are_refused_unless_allowed():
     assert reasoning.Ollama("llama3.1", "http://example.com:11434").available() == (
         False, "the local-model address must be on this Mac (127.0.0.1)")
     assert isinstance(reasoning.provider_from_config({}), reasoning.NoModel)
-    assert reasoning.provider_from_config({"provider": "anthropic"}).model == "claude-opus-5-5"
+    assert reasoning.provider_from_config({"provider": "anthropic"}).model == "claude-sonnet-5-5"
 
 
 def test_interpret_master_workflow_writes_interpretation(tmp_path):
@@ -86,3 +86,48 @@ def test_decision_previews_share_clips_and_add_the_target_song(tmp_path):
     assert out[0]["context"] == "chorus · beat 0.0 · on the beat" and out[2]["approved"] is True
     assert len(cuts) == 3 and cuts[0][2] == 8.5 and cuts[0][3] == 4.0   # 1.5 s before, 4 s long
     assert "targetVideo" not in out[2]
+
+
+# ---- anchors and word choice (Claude Sonnet proposes, the creator decides on the phone)
+
+ANCH_REC = {"decisions": [{"decisionId": "d1", "kind": "cut", "observed": "Wide starts at 2.00s", "context": {},
+                           "anchor": {"start": {"says": "2 frames after the snare"}}}],
+            "anchorRules": {"cut": {"rule": "beat", "source": "ask", "evidence": "0 on a drum hit between beats"}}}
+
+
+def test_anchor_reading_must_cite_facts_and_includes_tips():
+    fake = Fake({"readings": [{"kind": "cut", "lean": "hit", "reason": "Every cut sits 2 frames after a snare.",
+                               "basedOn": ["D1", "T1"]},
+                              {"kind": "text", "lean": "beat", "reason": "not asked", "basedOn": ["D1"]},
+                              {"kind": "cut", "lean": "hit", "reason": "no evidence", "basedOn": ["X9"]}]})
+    out = reasoning.read_anchors(ANCH_REC, ["cut"], fake, tips=[{"note": "I always cut on the snare"}])
+    assert out["readings"] == {"cut": {"lean": "hit", "reason": "Every cut sits 2 frames after a snare.",
+                                       "basedOn": ["D1", "T1"]}}
+    sent = fake.calls[0]
+    assert "2 frames after the snare" in sent and "I always cut on the snare" in sent and "A-cut" in sent
+    assert reasoning.read_anchors(ANCH_REC, ["cut"], reasoning.NoModel())["readings"] == {}
+
+
+def test_failing_model_never_breaks_the_question():
+    class Broken(Fake):
+        def complete(self, system, user, schema=None):
+            raise RuntimeError("401 not signed in")
+    out = reasoning.read_anchors(ANCH_REC, ["cut"], Broken(None))
+    assert out["readings"] == {} and "could not answer" in out["status"]
+
+
+def test_word_choice_is_validated_against_the_new_line():
+    case = {"id": "s1", "default": 4,
+            "master": {"shown": "LIGHTS", "line": "We run through the city lights", "wordStart": 5, "wordCount": 1,
+                       "words": [{"text": w, "start": i, "onHit": w == "lights"} for i, w in enumerate("We run through the city lights".split())]},
+            "target": {"line": "Dancing in the pouring rain", "words": [{"text": w, "start": i, "onHit": w == "pouring"}
+                                                                         for i, w in enumerate("Dancing in the pouring rain".split())]}}
+    fake = Fake({"choices": [{"id": "s1", "wordIndex": 3, "wordCount": 1, "reason": "The master shows the word on the snare.",
+                              "basedOn": ["M-s1", "C-s1"], "confidence": 0.7},
+                             {"id": "s1", "wordIndex": 2, "wordCount": 3, "reason": "too many words", "basedOn": ["M-s1"],
+                              "confidence": 0.5}]})
+    out = reasoning.choose_words([case], fake)
+    assert out["choices"]["s1"]["wordIndex"] == 3 and out["choices"]["s1"]["wordCount"] == 1
+    assert "(on a drum hit)" in fake.calls[0]
+    bad = Fake({"choices": [{"id": "s1", "wordIndex": 9, "wordCount": 1, "reason": "x", "basedOn": ["C-s1"], "confidence": 1}]})
+    assert reasoning.choose_words([case], bad)["choices"] == {}

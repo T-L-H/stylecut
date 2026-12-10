@@ -9,8 +9,15 @@ says otherwise.
 Providers (config: <StyleCut root>/.backend/ai.json, e.g. {"provider": "ollama", "model": "llama3.1"}):
   none       default. No model; the interpretation lists observed facts only.
   ollama     a local model on this Mac (http://127.0.0.1:11434 only). Nothing leaves the computer.
-  anthropic  Claude through the official SDK (`pip install anthropic`). Sends clip names, timings and on-screen words
-             to Anthropic, so it only runs when the config also says "allowExternal": true.
+  anthropic  Claude (Sonnet 5.5 unless ai.json names another model) through the official SDK. Sends clip names, timings,
+             drum-hit / beat measurements and on-screen words to Anthropic, so it only runs when the config also says
+             "allowExternal": true. Credentials: `ant auth login` (or ANTHROPIC_API_KEY).
+
+What the model may do (each output is validated here; anything citing no observed fact is dropped):
+  interpret      objective + cited inferences about the master edit
+  read_anchors   which reading (drums or beat) the facts point to, as a lean shown next to the phone question
+  choose_words   which word(s) of a new song's line get the on-screen treatment the creator gave a word in the master
+It never decides: every proposal is shown as unconfirmed and the creator answers on the phone.
 """
 from __future__ import annotations
 
@@ -20,7 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
-DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5"
+DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"   # the creator chose Sonnet (2026-12-09)
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 OUTPUT_SCHEMA = {
@@ -60,7 +67,7 @@ class NoModel:
     def available(self) -> tuple[bool, str]:
         return True, "AI is off; StyleCut shows what it observed."
 
-    def complete(self, system: str, user: str) -> dict | None:
+    def complete(self, system: str, user: str, schema: dict | None = None) -> dict | None:
         return None
 
 
@@ -84,8 +91,8 @@ class Ollama:
             return False, f"model {self.model} is not installed locally"
         return True, f"local model {self.model}"
 
-    def complete(self, system: str, user: str) -> dict | None:
-        body = json.dumps({"model": self.model, "stream": False, "format": OUTPUT_SCHEMA,
+    def complete(self, system: str, user: str, schema: dict | None = None) -> dict | None:
+        body = json.dumps({"model": self.model, "stream": False, "format": schema or OUTPUT_SCHEMA,
                            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}).encode()
         req = urllib.request.Request(f"{self.url}/api/chat", data=body, headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=self.timeout) as r:
@@ -107,17 +114,19 @@ class Anthropic:
             return False, "the anthropic package is not installed (pip install anthropic)"
         return True, f"Claude ({self.model}), sends edit details to Anthropic"
 
-    def complete(self, system: str, user: str) -> dict | None:
+    def complete(self, system: str, user: str, schema: dict | None = None) -> dict | None:
         import anthropic
-        client = anthropic.Anthropic()   # credentials from the environment / `ant auth login`
-        resp = client.beta.messages.create(
+        client = anthropic.Anthropic()   # credentials from `ant auth login` or ANTHROPIC_API_KEY
+        with client.messages.stream(
             model=self.model, max_tokens=16000, system=system,
             messages=[{"role": "user", "content": user}],
-            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
-            betas=["server-side-fallback-2026-07-01"], fallbacks="default",
-        )
+            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": schema or OUTPUT_SCHEMA}},
+        ) as stream:
+            resp = stream.get_final_message()
         if resp.stop_reason == "refusal":
             raise ProviderUnavailable("the model declined this request")
+        if resp.stop_reason == "max_tokens":
+            raise ProviderUnavailable("the answer was cut off (too long)")
         text = next((b.text for b in resp.content if b.type == "text"), None)
         if text is None:
             raise ProviderUnavailable(f"no answer (stop reason {resp.stop_reason})")
@@ -151,12 +160,36 @@ def build_facts(record: dict | None, session_analysis: dict | None, limit: int =
     for i, d in enumerate((record or {}).get("decisions", [])[:limit]):
         ctx = d.get("context") or {}
         extra = ", ".join(f"{k}={v}" for k, v in ctx.items() if k in ("section", "beatInSection", "onBeat"))
+        anc = "; ".join(f"{edge}: {a['says']}" for edge, a in (d.get("anchor") or {}).items() if a.get("says"))
         facts.append({"id": f"D{i + 1}", "ref": d["decisionId"], "kind": d["kind"],
-                      "text": d["observed"] + (f" [{extra}]" if extra else "")})
+                      "text": d["observed"] + (f" [{extra}]" if extra else "") + (f" (timing: {anc})" if anc else "")})
+    for kind, r in ((record or {}).get("anchorRules") or {}).items():
+        facts.append({"id": f"A-{kind}", "ref": None, "kind": "anchor_rule",
+                      "text": f"{'cuts' if kind == 'cut' else 'text'} across the whole master: {r.get('evidence')}"
+                              + (f"; the creator said: timed to {'the drums' if r['rule'] == 'hit' else 'the beat'}"
+                                 if r.get("source") == "you" else "")})
     for i, e in enumerate((session_analysis or {}).get("experiments", [])[:limit]):
         facts.append({"id": f"E{i + 1}", "ref": e.get("experimentId"), "kind": "experiment",
                       "text": f"while editing, tried {e.get('subject', 'a change')} on a clip: {e.get('experimentStatus', '').replace('_', ' ')}"})
     return facts
+
+
+def add_tips(facts: list[dict], tips: list[dict] | None) -> list[dict]:
+    """The creator's own notes from the phone, as facts the model may cite (T1, T2…)."""
+    for i, t in enumerate(tips or []):
+        if t.get("note"):
+            facts.append({"id": f"T{i + 1}", "ref": None, "kind": "tip", "text": f"the creator wrote: {t['note']}"})
+    return facts
+
+
+def _ask(provider, system: str, user: str, schema: dict) -> tuple[dict | None, str]:
+    ok, why = provider.available()
+    if not ok or isinstance(provider, NoModel):
+        return None, why
+    try:
+        return provider.complete(system, user, schema), why
+    except Exception as e:  # noqa: BLE001  any model or network failure leaves StyleCut working without it
+        return None, f"the model could not answer: {str(e)[:200]}"
 
 
 def _validate(raw: dict | None, facts: list[dict]) -> tuple[dict, list[str]]:
@@ -198,3 +231,107 @@ def interpret(record: dict | None, session_analysis: dict | None, provider) -> d
                   status=f"{len(clean['inferences'])} unconfirmed reading(s) from {why}"
                          + (f"; {len(dropped)} dropped for citing nothing observed" if dropped else ""))
     return result
+
+
+# ------------------------------------------------------------------ anchors: a second opinion for the phone question
+
+ANCHOR_SCHEMA = {
+    "type": "object",
+    "properties": {"readings": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"kind": {"type": "string", "enum": ["cut", "text"]},
+                       "lean": {"type": "string", "enum": ["hit", "beat", "unclear"]},
+                       "reason": {"type": "string"}, "basedOn": {"type": "array", "items": {"type": "string"}}},
+        "required": ["kind", "lean", "reason", "basedOn"], "additionalProperties": False}}},
+    "required": ["readings"], "additionalProperties": False,
+}
+
+ANCHOR_SYSTEM = (
+    "You help a music-video editor's tool replicate the editor's own edit on another song. Numbered facts describe "
+    "the editor's master edit: each cut or text with how far it sits from the nearest drum hit (kick, snare, hat) and "
+    "the nearest beat, plus notes the editor wrote. For each kind asked about, say whether the facts lean to the "
+    "editor timing that kind to the drums ('hit') or to the beat grid ('beat'), or 'unclear'. Give a one-sentence "
+    "reason in plain words and cite the fact ids it rests on. The editor decides; you only point at the evidence. "
+    "Never suggest changing or improving the editor's timing. Reply with JSON only."
+)
+
+
+def read_anchors(record: dict | None, kinds: list[str], provider, tips: list[dict] | None = None) -> dict:
+    """{kind: {"lean", "reason", "basedOn"}} for the kinds the master can't settle; {} with AI off or on failure."""
+    facts = add_tips(build_facts(record, None), tips)
+    if not kinds or not facts:
+        return {"readings": {}, "status": "nothing to ask"}
+    user = ("Kinds to read: " + ", ".join(kinds) + "\nFacts:\n" + "\n".join(f"{f['id']}: {f['text']}" for f in facts))
+    raw, why = _ask(provider, ANCHOR_SYSTEM, user, ANCHOR_SCHEMA)
+    ids = {f["id"] for f in facts}
+    out = {}
+    for r in (raw or {}).get("readings") or []:
+        based = [b for b in r.get("basedOn") or [] if b in ids]
+        if r.get("kind") in kinds and based and r.get("lean") in ("hit", "beat", "unclear") and str(r.get("reason", "")).strip():
+            out[r["kind"]] = {"lean": r["lean"], "reason": r["reason"].strip(), "basedOn": based}
+    return {"readings": out, "status": why, "aiUsed": raw is not None, "provider": provider.name,
+            "model": getattr(provider, "model", None)}
+
+
+# ------------------------------------------------------------------ which word gets the treatment
+
+WORD_SCHEMA = {
+    "type": "object",
+    "properties": {"choices": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"id": {"type": "string"}, "wordIndex": {"type": "integer"}, "wordCount": {"type": "integer"},
+                       "reason": {"type": "string"}, "basedOn": {"type": "array", "items": {"type": "string"}},
+                       "confidence": {"type": "number"}},
+        "required": ["id", "wordIndex", "wordCount", "reason", "basedOn", "confidence"], "additionalProperties": False}}},
+    "required": ["choices"], "additionalProperties": False,
+}
+
+WORD_SYSTEM = (
+    "A music-video editor put some words of a sung line on screen in their master edit (for example only the last "
+    "word, or a word that lands on the snare). The tool is now making the same edit for another song, where the line "
+    "is different. For each case (id), facts M describe what the editor showed in the master and facts C the new "
+    "song's line, word by word (0-based index, time, and whether it lands on a drum hit). Propose which word(s) of the "
+    "new line correspond to the editor's choice, by the same logic the master shows (position, rhyme, the word on the "
+    "hit, a repeated word, a name...). Give wordIndex (0-based), wordCount, a one-sentence reason, a confidence 0..1, "
+    "and cite the fact ids. Never pick more words than the editor did, never invent words, and do not try to make the "
+    "edit better. Reply with JSON only."
+)
+
+
+def choose_words(cases: list[dict], provider) -> dict:
+    """cases: [{"id", "master": {"shown", "line", "wordStart", "wordCount", "words": [{text, start, onHit}]},
+                "target": {"line", "words": [{text, start, onHit}]}, "default": wordStart}]
+    Returns {id: {"wordIndex", "wordCount", "reason", "basedOn", "confidence"}} for valid proposals only."""
+    facts, user_lines = [], []
+    for c in cases:
+        m, t = c["master"], c["target"]
+        mid, cid = f"M-{c['id']}", f"C-{c['id']}"
+        facts += [{"id": mid}, {"id": cid}]
+        mw = ", ".join(f"{i}:{w['text']}" + (" (on a drum hit)" if w.get("onHit") else "") for i, w in enumerate(m["words"]))
+        tw = ", ".join(f"{i}:{w['text']}" + (" (on a drum hit)" if w.get("onHit") else "") for i, w in enumerate(t["words"]))
+        user_lines += [f"case {c['id']}:",
+                       f"{mid}: master line \"{m['line']}\" words [{mw}]; the editor showed \"{m['shown']}\" "
+                       f"(words {m['wordStart']}..{m['wordStart'] + m['wordCount'] - 1})",
+                       f"{cid}: new line \"{t['line']}\" words [{tw}]"]
+    if not cases:
+        return {"choices": {}, "status": "nothing to choose"}
+    raw, why = _ask(provider, WORD_SYSTEM, "\n".join(user_lines), WORD_SCHEMA)
+    by_id = {c["id"]: c for c in cases}
+    ids = {f["id"] for f in facts}
+    out = {}
+    for ch in (raw or {}).get("choices") or []:
+        c = by_id.get(ch.get("id"))
+        if not c:
+            continue
+        n = len(c["target"]["words"])
+        i, k = ch.get("wordIndex"), ch.get("wordCount")
+        based = [b for b in ch.get("basedOn") or [] if b in ids]
+        if not (isinstance(i, int) and isinstance(k, int) and 0 <= i and 1 <= k <= c["master"]["wordCount"] and i + k <= n):
+            continue
+        if not based or not str(ch.get("reason", "")).strip():
+            continue
+        conf = ch.get("confidence")
+        out[c["id"]] = {"wordIndex": i, "wordCount": k, "reason": ch["reason"].strip(), "basedOn": based,
+                        "confidence": round(min(1.0, max(0.0, float(conf))), 2) if isinstance(conf, (int, float)) else 0.0}
+    return {"choices": out, "status": why, "aiUsed": raw is not None, "provider": provider.name,
+            "model": getattr(provider, "model", None)}

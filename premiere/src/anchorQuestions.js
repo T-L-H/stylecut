@@ -18,8 +18,11 @@ async function askAnchorQuestions(root, { productionDir, blueprintPath, songId, 
     const r = await runJob("anchor_previews", { productionDir, blueprintPath, songId, kind: question.kind,
                                                 mediaDir: review.paths(root).media });
     if (r.same) continue;   // both readings give the same edit in this song: nothing to ask yet
-    const detail = [`${question.why}`, `${r.songName}, from ${Math.round(r.startSec)}s: ${r.differ} moment(s) differ.`,
-      "Watch What you did, then pick the reading that matches it. You can add a note.", r.note, ...(r.warnings || [])].join(" ");
+    const lean = question.aiLean && question.aiLean.lean !== "unclear"
+      ? `Claude's reading (unconfirmed): ${LABEL[question.aiLean.lean]}. ${question.aiLean.reason}` : null;
+    const detail = [`${question.why}`, lean, `${r.songName}, from ${Math.round(r.startSec)}s: ${r.differ} moment(s) differ.`,
+      "Watch What you did, then pick the reading that matches it. You can add a note.", r.note, ...(r.warnings || [])]
+      .filter(Boolean).join(" ");
     await review.ask(root, { itemId, kind: "compare", title: question.text, detail, entries: r.entries,
                              context: { for: "anchor_rule", productionDir, kind: question.kind, songId } });
     sent++;
@@ -40,4 +43,36 @@ async function handleAnchorAnswer(root, item, answer, runJob) {
   return { line: `${what}: timed ${LABEL[rule]}, as you said on the phone. Make again to use it.`, rule };
 }
 
-module.exports = { askAnchorQuestions, handleAnchorAnswer };
+// "Which word gets the treatment?" for texts that show only some words of the sung line. Options: the master's
+// position in the line and, when AI is set up, Claude's reading of the master's logic. Plans use the master's
+// position until the creator picks.
+async function askWordQuestions(root, { productionDir, blueprintPath, planPath, runJob }) {
+  const r = await runJob("word_questions", { productionDir, blueprintPath, planPath });
+  let sent = 0;
+  for (const q of r.questions || []) {
+    const itemId = `${q.questionId}-${q.songId}`.replace(/[^A-Za-z0-9_-]/g, "_");
+    const old = await review.readItem(root, itemId);
+    if (old && old.state === "open") continue;
+    await review.ask(root, { itemId, kind: "choose", title: q.text, detail: q.why, options: q.options.map((o) => o.label),
+                             context: { for: "word_choice", productionDir, songId: q.songId, slotId: q.slotId, options: q.options } });
+    sent++;
+  }
+  return sent;
+}
+
+async function handleWordAnswer(root, item, answer, runJob) {
+  const ctx = item.context || {};
+  const label = answer.choice.startsWith("option:") ? answer.choice.slice(7) : null;
+  const opt = (ctx.options || []).find((o) => o.label === label);
+  if (!opt) {
+    await review.close(root, item.itemId, "handled", "skipped");
+    return { line: "Word choice: kept the same place in the line (skipped)" };
+  }
+  await runJob("set_word_choice", { productionDir: ctx.productionDir, songId: ctx.songId, slotId: ctx.slotId,
+                                    wordStart: opt.wordStart, wordCount: opt.wordCount });
+  if (answer.note) await runJob("add_tip", { productionDir: ctx.productionDir, topic: "words", note: answer.note });
+  await review.close(root, item.itemId, "handled", `picked ${label}`);
+  return { line: `Words: ${label.split(" (")[0]}, as you picked on the phone. Make again to use it.` };
+}
+
+module.exports = { askAnchorQuestions, handleAnchorAnswer, askWordQuestions, handleWordAnswer };
