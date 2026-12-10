@@ -1262,3 +1262,17 @@ the word underneath) are left alone and no longer count as misses.
   clicked but Premiere did not commit a mask.
 - Premiere 2027 crashed once between runs; the recovered project came back under a new project id, so the footage
   looked "not imported" until re-linked (now automatic, 6323f7c).
+
+## Run 5 (2026-12-10 afternoon): Object Masks
+
+- Cause of the masks not being made: Premiere ignores Object Mask clicks while it is still analysing the clip after
+  the tool is switched on, and the Bridge's 1 pt pointer nudge during the hover kept it busy. Fixed: no nudge, the
+  Program tab is clicked again after the shortcut, 5 click rounds (masks took 2–5 clicks).
+- Wrong subject (the couch at 90 % of the clip): the Bridge now looks at 6 frames first and the mask is made on the
+  frame where the person fills most of the picture.
+- Result: 3 of 3 masks made and tracked both ways (run 4: 1 of 3). Two on a detected person (100 % of the outline
+  on him while tracking); the IMG_4955 one on the performer half out of frame (Vision: foreground object), so it
+  stays "check it" for the phone.
+- Words unchanged from run 4: 29 judged done; RATHER (1.67) unclear; STARVING (1.97), JUSTICE (9.74), MISS (8.66)
+  not visible alone. Speeds 5/5.
+- Premiere crashed once on a panel reload (report not sent); the project reopened from Premiere's recovery copy.
