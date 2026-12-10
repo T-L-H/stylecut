@@ -151,6 +151,7 @@ def learn(layers: list[dict], sung: list[dict], music: dict | None, edit_start: 
                                       if ly["_m"] is not None and sung[ly["_m"] + len((ly["text"] or "").split()) - 1]["last"]], 0.0), 4),
         "allCaps": sum(1 for ly in main if (ly["text"] or "").isupper()) >= max(1, len([l for l in main if l["text"]])) / 2,
         "templates": [ly["id"] for ly in main],
+        "templateText": {ly["id"]: ly["text"] for ly in main if ly.get("text")},
         # the creator's own layers for each kind of word (a line's last word often has its own look and hold)
         "templatesByRole": {r: ids for r in ("line_last", "inside", "line_first")
                             if (ids := [ly["id"] for ly in main if ly["_m"] is not None
@@ -325,9 +326,18 @@ def plan(rules: dict, sung: list[dict], music: dict | None, edit_start: float, e
             text = caps(re.sub(r"[^\w']+$", "", w["text"]))
             by_role = rules.get("templatesByRole") or {}
             pool = by_role.get(_role(w)) or (by_role.get("inside") if _role(w) == "line_first" else None) or tpl
-            used_n[id(pool)] = used_n.get(id(pool), -1) + 1
+            # Of the creator's layers for this place in the line, the one whose word is closest in length (live,
+            # short2 -> movinoug: HOMELESS copied from the one-letter "U" layer had to shrink to a third of its height
+            # to fit the frame; the creator's own long words sit in layers already sized for them). Ties: least used.
+            ttext = rules.get("templateText") or {}
+            n_new = len(re.sub(r"[^\w]", "", text))
+            def fit(t):
+                o = ttext.get(t)
+                return abs(len(re.sub(r"[^\w]", "", o)) - n_new) if o else 99
+            pick = min(pool, key=lambda t: (fit(t), used_n.get(t, 0), pool.index(t)))
+            used_n[pick] = used_n.get(pick, 0) + 1
             events.append({"kind": "word", "text": text, "start": round(start, 4), "end": round(end, 4),
-                           "template": pool[used_n[id(pool)] % len(pool)], "track": rules["mainTrack"], "sung": i})
+                           "template": pick, "track": rules["mainTrack"], "sung": i})
             stack = None if rules.get("emphasisGrid") else (rules.get("emphasis") or {}).get(_role(w))
             if stack:
                 st0 = stack[0]

@@ -84,3 +84,12 @@ def test_word_transitions_follow_the_place_in_the_line():
     out = wordplan.plan(r, wordplan.sung_words(new, 20, 26), None, 20.0, 26.0)
     words = {e["start"]: e["text"] for e in out["events"] if e["kind"] == "word"}
     assert sorted(words[t["at"]] for t in out["transitions"]) == ["DUMB", "STREETS"]
+
+
+def test_a_new_word_uses_the_creators_layer_of_a_similar_length():
+    r = wordplan.learn(_layers(), wordplan.sung_words(MASTER, 10, 16), MUSIC, 10.0)
+    new = _lyr([[("a", 20.0), ("homeless", 20.6), ("me", 21.2), ("x", 21.8)]])
+    out = wordplan.plan(r, wordplan.sung_words(new, 20, 26), None, 20.0, 26.0)
+    t = r["templateText"]
+    got = {e["text"]: t[e["template"]] for e in out["events"] if e["kind"] == "word"}
+    assert len(got["HOMELESS"]) >= 4 and len(got["A"]) <= 2

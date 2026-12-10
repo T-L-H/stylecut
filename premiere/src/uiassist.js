@@ -219,7 +219,7 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
       let f = boxH(u.refBox) / boxH(b);
       // a box as wide as the frame is cut off at its edges: its real width is unknown, so shrink by a step and re-measure
       const clipped = u.monitor && boxW(b) >= 0.97 * u.monitor.width;
-      if (maxW && (clipped || boxW(b) * f > maxW)) f = Math.min(f, clipped ? 0.8 : maxW / boxW(b));
+      if (maxW && (clipped || boxW(b) * f > maxW)) f = Math.min(f, clipped ? 0.75 : maxW / boxW(b));
       return f;
     };
     // Live short2 (after the panel moved): the "reference word" was a 46x9 strip at the monitor's bottom edge and the
@@ -244,7 +244,7 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
         u.detail = `${typed.detail}; the word's scale is animated, so fit it by hand (×${fit.toFixed(2)})`;
       } else {
         // Up to 3 rounds: scale by the measured factor, measure again (the text scales about its own anchor).
-        for (let round = 0; round < 5; round++) {
+        for (let round = 0; round < 7; round++) {
           const f = plausible(box) ? factor(box) : null;
           if (!f || Math.abs(f - 1) <= 0.02 || f < 1 / 3 || f > 3) break;
           scaled = now * f;

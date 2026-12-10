@@ -372,7 +372,9 @@ WATCH_SYSTEM = (
     "again is likely to work (retry: e.g. another app or a dialog was in the way, Premiere was busy, nothing was "
     "selected) or a person must look (ask_user). When the step replaced a word and a picture of the editor's original "
     "word is given first, sizeLooks says whether the new word's letters look as big as the original's (right, too_small, "
-    "too_big); otherwise not_applicable. A word that is clearly too small or too big is not done. "
+    "too_big); otherwise not_applicable. A longer word than the original has to be drawn with smaller letters to stay "
+    "inside the frame: it is the right size when it spans about the width the frame allows, with margins like the "
+    "original's. A word that is clearly smaller than that, too big, or cut off by the frame's edges is not done. "
     "tellUser: one short plain sentence for the editor. You never choose "
     "edits, words, effects or styles, and you never suggest changing the editor's work. Reply with JSON only."
 )
