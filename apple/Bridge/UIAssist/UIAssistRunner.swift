@@ -622,6 +622,9 @@ final class UIAssistRunner: ObservableObject {
         guard let app = premiereApp(), await Input.bringToFront(app) else {
             return .init(requestId: req.requestId, status: .needsUser, detail: "Could not bring Premiere to the front; nothing was done")
         }
+        // Live (short2): the pointer, left on the "Effect Controls" tab by the previous word's click, hid letters of
+        // the label ("Eff|ct Controls") and the next word was not typed. Rest it just below the monitor's picture.
+        Input.move(to: UIPoint(x: view.x + view.width / 2, y: view.y + view.height + 6))
         try? await Task.sleep(nanoseconds: 500_000_000)
         guard let shot = await captureScreen() else { return .init(requestId: req.requestId, status: .needsUser, detail: "screen capture failed") }
         guard let before = Self.brightBox(in: shot, monitor: view) else {
@@ -640,8 +643,8 @@ final class UIAssistRunner: ObservableObject {
         // ("Source: (no clips)  Effect Controls", "Program: movinoug - StyleCut ≡"). Match loosely, case-insensitive.
         // "Program:" (the tab reads "Program: <sequence>"); the highest match is the tab, never StyleCut's own messages
         // lower down, which also say "Program Monitor" and "Effect Controls".
-        guard let program = Self.findLabel(in: shot.image, needle: "Program:"),
-              let effects = Self.findLabel(in: shot.image, needle: "Effect Controls") else {
+        guard let program = Self.findLabel(in: shot.image, needle: "Program:") ?? Self.findLabel(in: shot.image, needle: "Program"),
+              let effects = Self.findLabel(in: shot.image, needle: "Effect Controls") ?? Self.findLabel(in: shot.image, needle: "Controls") else {
             let cap = saveDebug(shot.image, name: req.requestId + "-labels") ?? "-"
             return .init(requestId: req.requestId, status: .needsUser, detail: "Program Monitor or Effect Controls tab not visible; nothing was typed (capture: \(cap))")
         }
@@ -665,6 +668,7 @@ final class UIAssistRunner: ObservableObject {
         try? await Task.sleep(nanoseconds: 500_000_000)
         Input.click(at: effectsTab)            // ends the text edit
         try? await Task.sleep(nanoseconds: 600_000_000)
+        Input.move(to: UIPoint(x: view.x + view.width / 2, y: view.y + view.height + 6))   // off the labels again
         if Input.isFrontmost(app) { Input.pressShortcut("v") }
         try? await Task.sleep(nanoseconds: 1_000_000_000)
         guard let after = await captureScreen() else {
