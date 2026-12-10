@@ -268,9 +268,15 @@ def classify(text: str, song_t: float, lyrics: dict | None, song_name: str | Non
             synced = abs(song_t - line["start"]) <= 0.35
             return {"kind": "lyric_line", "original": text, "lineIndex": i, "lyricSynced": synced,
                     "allCaps": text.isupper(), "match": round(r, 3)}
-        # contiguous span of the line (e.g. a single emphasised word)
+        # contiguous span of the line (e.g. a single emphasised word). Words read off the screen (StyleCut Bridge) and
+        # the transcript rarely agree letter for letter ("ROCK WIT U" / "rock with you"): a word matches when it is
+        # close enough.
+        def same(a, b):
+            return a == b or (min(len(a), len(b)) >= 3 and difflib.SequenceMatcher(a=a, b=b).ratio() >= 0.75) \
+                or (len(a) <= 2 and len(b) >= 2 and b.startswith(a))
         for start in range(len(lt)):
-            if lt[start:start + len(tt)] == tt:
+            span = lt[start:start + len(tt)]
+            if len(span) == len(tt) and all(same(a, b) for a, b in zip(tt, span)):
                 return {"kind": "lyric_words", "original": text, "lineIndex": i, "wordStart": start, "wordCount": len(tt),
                         "fromEnd": len(lt) - (start + len(tt)), "allCaps": text.isupper(),
                         "lyricSynced": bool(line.get("words")) and abs(song_t - line["words"][start]["start"]) <= 0.35}

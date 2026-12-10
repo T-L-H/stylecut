@@ -127,6 +127,9 @@ public struct UIAssistResult: Codable, Equatable, Sendable {
     public var boxBefore: UIRect?
     public var boxAfter: UIRect?
     public var textSeen: Bool?
+    /// set_text, measuring: the words read on screen (Apple Vision) while the word is the only visible layer. Premiere's
+    /// API cannot read Type-tool text, so this is how StyleCut learns the master's words.
+    public var textRead: String?
     /// replay: how many steps were performed, and whether Premiere's window looked different afterwards.
     public var stepsDone: Int?
     public var screenChanged: Bool?

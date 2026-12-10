@@ -904,8 +904,16 @@ async function placeTextLayers(live, texts, kept, plan, report) {
     t.loc.start = t.pl.startSec; t.loc.dur = want;
     ok.push(t);
   });
-  // 4. new words, one transaction, then read back
-  const wording = ok.filter((t) => t.pl.text.text !== t.pl.text.original);
+  // 4. new words, one transaction, then read back.
+  // Words the API cannot read (Type-tool text) and that StyleCut has not seen yet: StyleCut Bridge reads them on
+  // screen first (they are still the master's words in this copy), then types this song's words (UI assist).
+  for (const t of ok) {
+    if (t.pl.text.kind !== "unreadable") continue;
+    report.uiAssist.push({ slotId: t.pl.slotId, name: t.pl.name || "word", action: "set_text", text: null, readFirst: true,
+                           original: null, atSec: t.pl.startSec, endSec: t.pl.endSec,
+                           trackIndex: t.loc.trackIndex, sequenceId: live.seqId, status: "pending" });
+  }
+  const wording = ok.filter((t) => t.pl.text.kind !== "unreadable" && t.pl.text.text !== t.pl.text.original);
   const noParam = new Set();
   if (wording.length) {
     const failed = await batchEdit(live, "StyleCut: replace text", async ({ seq }) => {

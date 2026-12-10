@@ -535,7 +535,7 @@ views.generate = () => {
       ${p.result ? `<div class="${p.result.status === "succeeded" ? "ok" : "warn"}">Generated: ${esc(p.result.sequenceName)} (${esc(p.result.status)}),
         ${p.result.placed} placed, ${p.result.failed.length} failed, ${p.result.unsupported.length} unsupported</div>
         ${p.result.failed.map((f) => `<div class="bad">${esc(f.name || f.slotId)}: ${esc(f.error)}</div>`).join("")}
-        ${(p.result.uiAssist || []).map((u) => `<div class="${u.status === "verified" ? "ok" : "warn"}">${u.action === "set_speed" ? `Speed ${Math.round(u.speed * 100)} %` : u.action === "set_text" ? `Word "${u.original || "?"}" → "${u.text}"` : u.action === "replay" ? `As in your edit: ${esc(u.label || "recorded steps")}` : "Object Mask on the performer"}:
+        ${(p.result.uiAssist || []).map((u) => `<div class="${u.status === "verified" ? "ok" : "warn"}">${u.action === "set_speed" ? `Speed ${Math.round(u.speed * 100)} %` : u.action === "set_text" ? `Word "${u.original || "?"}" → "${esc(u.text || "read on screen, then replaced")}"` : u.action === "replay" ? `As in your edit: ${esc(u.label || "recorded steps")}` : "Object Mask on the performer"}:
           ${esc(u.name || u.slotId)} at ${fmt(u.atSec)} — ${esc(u.status)}${u.detail ? ` (${esc(u.detail)})` : ""}</div>`).join("")}
         ${(p.result.uiAssist || []).some((u) => u.status !== "verified")
           ? `<button data-action="ui-assist" data-song="${p.songId}">Run UI Assist (StyleCut Bridge clicks for you)</button>` : ""}
@@ -781,7 +781,13 @@ Object.assign(actions, {
   "send-approval-all": () => sendForApproval(S.plans.filter((x) => x.result && (!x.approval || x.approval.startsWith("Not sent") || x.approval.startsWith("Needs changes")))),
   "ui-assist": (el) => task("UI Assist", async (prog) => {
     const p = S.plans.find((x) => x.songId === el.dataset.song);
-    await runUIAssist(S.settings.root || deriveRoot(S.dir), p.result, p.plan, S.reference.sequenceId, { onProgress: prog });
+    // Words Premiere's API cannot read: the Bridge reads them on screen, the backend picks this song's words.
+    const chooseWords = async (u, seen) => {
+      try {
+        return await (await backend()).run("master_word", { productionDir: S.dir, planPath: storage.join(S.dir, "Metadata", "Plans", `${p.plan.planId}.json`), slotId: u.slotId, seen });
+      } catch (e) { u.detail = e.message; return null; }
+    };
+    await runUIAssist(S.settings.root || deriveRoot(S.dir), p.result, p.plan, S.reference.sequenceId, { onProgress: prog, chooseWords });
     const left = p.result.uiAssist.filter((u) => u.status !== "verified").length;
     toast(left ? `${left} clip(s) still need attention (see list).` : "All UI assist steps verified.", left > 0);
   }),

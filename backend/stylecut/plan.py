@@ -186,7 +186,10 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             note = "text not readable through Premiere's API; layer kept with its original words, check them"
             w.append(note)
             conf = _worst(conf, "low")
-            text = {"text": None, "kind": "unreadable", "original": None, "note": note}
+            # where it sits in each song: the panel reads the master's words on screen (StyleCut Bridge) and asks
+            # master_word for this song's words at this point
+            text = {"text": None, "kind": "unreadable", "original": None, "note": note,
+                    "refSongSec": start_anchor.get("songSec"), "songSec": ts, "songEndSec": te}
         elif slot["role"] == "text" and slot.get("text"):
             role = slot["text"]
             wc = (word_choices or {}).get(slot["slotId"])

@@ -499,8 +499,69 @@ def plan_generation(params, progress=None, cancel=None):
     return {"plans": results, "decisionRecordPath": str(record_path)}
 
 
+MASTER_WORDS = ("Metadata", "MasterWords.json")
+
+
+def _master_words(prod_dir: Path) -> dict:
+    p = prod_dir.joinpath(*MASTER_WORDS)
+    return read_json(p) if p.exists() else {}
+
+
+def _with_master_words(prod_dir: Path, blue: dict) -> dict:
+    """Type-tool words Premiere's API cannot read, but StyleCut Bridge read on screen (master_word): the slots become
+    readable text, classified against the master's lyrics like any other word."""
+    words = _master_words(prod_dir)
+    if not words:
+        return blue
+    ref_lyrics = load_lyrics(prod_dir, blue["referenceSongId"])
+    ref_song = next((s for s in Production.load(prod_dir).songs if s["songId"] == blue["referenceSongId"]), {})
+    slots = []
+    for s in blue["slots"]:
+        w = words.get(s["slotId"])
+        if s["role"] == "text" and (s.get("text") or {}).get("readable") is False and w and w.get("text"):
+            role = lyrics.classify(w["text"], s["start"].get("songSec") or 0.0, ref_lyrics, ref_song.get("name"))
+            s = {**s, "text": {**s["text"], **role, "readable": True, "readOnScreen": True}}
+        slots.append(s)
+    return {**blue, "slots": slots}
+
+
+def master_word(params, progress=None, cancel=None):
+    """params: productionDir, planPath, slotId, seen (the words StyleCut Bridge read on screen in the made song, which
+    still shows the master's words at that point). Saves them as the master's words for that layer (later songs need
+    no reading) and returns this song's words for it: {original, kind, text, confidence, note, changed}."""
+    prod_dir = Path(params["productionDir"])
+    pl = read_json(params["planPath"])
+    seen = " ".join(str(params.get("seen") or "").split())
+    if not seen:
+        raise ValueError("no words were read on screen")
+    place = next((x for x in pl["placements"] if x["slotId"] == params["slotId"]), None)
+    if not place or place["role"] != "text":
+        raise ValueError("that layer is not a text layer of this plan")
+    t = place.get("text") or {}
+    path = prod_dir.joinpath(*MASTER_WORDS)
+    words = _master_words(prod_dir)
+    if (words.get(params["slotId"]) or {}).get("source") != "user":
+        words[params["slotId"]] = {"text": seen, "source": "screen"}
+        atomic_write_json(path, words)
+    seen = words[params["slotId"]]["text"]
+    ref = read_json(prod_dir / "Metadata" / "Reference.json") if (prod_dir / "Metadata" / "Reference.json").exists() else {}
+    blue = read_json(ref["blueprintPath"]) if ref.get("blueprintPath") else {}
+    ref_id = blue.get("referenceSongId")
+    prod = Production.load(prod_dir)
+    names = {s["songId"]: s["name"] for s in prod.songs}
+    role = lyrics.classify(seen, float(t.get("refSongSec") or 0.0), load_lyrics(prod_dir, ref_id) if ref_id else None,
+                           names.get(ref_id))
+    song_t = float(t.get("songSec") if t.get("songSec") is not None else 0.0)
+    rep = lyrics.replacement(role, song_t, load_lyrics(prod_dir, pl["targetSongId"]), names.get(pl["targetSongId"], ""),
+                             window=(song_t, float(t.get("songEndSec") or song_t)))
+    new = rep.get("text") or ""
+    return {"original": seen, "kind": role["kind"], "text": new, "confidence": rep["confidence"], "note": rep["note"],
+            "changed": bool(new) and new != seen}
+
+
 def _song_plan(prod_dir: Path, prod: Production, blue: dict, song_id: str, ref_music, tgt_music, params: dict,
                rejected: dict | None, mode: str | None = None) -> tuple[dict, dict]:
+    blue = _with_master_words(prod_dir, blue)
     m = mapping.auto_map(blue, prod, song_id, (params.get("overrides") or {}).get(song_id))
     p = plan.build_plan(blue, m, prod, song_id, ref_music, tgt_music,
                         aspect_ratio=params.get("aspectRatio"),
@@ -991,7 +1052,7 @@ def _add_tip(prod_dir: Path, tip: dict) -> None:
         f.write(json.dumps({**tip, "at": now_iso()}) + "\n")
 
 
-REGISTRY.update({
+REGISTRY.update({"master_word": master_word, 
     "replication_questions": replication_questions,
     "anchor_previews": anchor_previews,
     "set_anchor_rule": set_anchor_rule,

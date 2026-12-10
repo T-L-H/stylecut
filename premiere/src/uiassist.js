@@ -90,7 +90,7 @@ async function soloTrack(seq, keep) {
 const deselect = (seq) => ppro.TrackItemSelection.createEmptySelection((sel) => seq.setSelection(sel));
 const boxW = (b) => (b ? b.width : 0), boxH = (b) => (b ? b.height : 0);
 
-async function setTextStep(root, proj, seq, u, base, signal) {
+async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null) {
   const ask = async (text) => {
     const requestId = uuid();
     await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${requestId}.json`), { ...base, requestId, text });
@@ -100,6 +100,28 @@ async function setTextStep(root, proj, seq, u, base, signal) {
   try {
     deselect(seq);
     await new Promise((r) => setTimeout(r, 800));
+    if (u.readFirst && !u.text) {
+      // The master's words, read on screen (this layer still shows them), then this song's words for that spot.
+      const seen = await ask("");
+      if (seen.status !== "done" || !seen.textRead) {
+        u.status = "unverified";
+        u.detail = seen.status !== "done" ? seen.detail : "could not read the word on screen (stylised font?): type it by hand";
+        return;
+      }
+      u.refBox = seen.boxBefore;
+      const pick = chooseWords ? await chooseWords(u, seen.textRead) : null;
+      u.original = seen.textRead;
+      if (!pick) { u.status = "unverified"; u.detail = `read "${seen.textRead}"; no words chosen for this song`; return; }
+      if (!pick.changed) {
+        u.status = "verified";
+        u.detail = pick.text ? `"${seen.textRead}" kept (${pick.note})` : `"${seen.textRead}": ${pick.note}; check it`;
+        if (!pick.text) u.status = "unverified";
+        return;
+      }
+      u.text = pick.text;
+      u.readFirst = false;
+      u.chosen = { kind: pick.kind, confidence: pick.confidence, note: pick.note };
+    }
     const typed = await ask(u.text);
     if (typed.status !== "done" || !typed.boxBefore) { u.status = "unverified"; u.detail = typed.detail; u.bridgeStatus = typed.status; return; }
     // The reference word's box: kept from a first attempt, so a retry never measures an already-changed word.
@@ -201,7 +223,7 @@ async function replayStep(root, seq, u, req, signal) {
   }
 }
 
-async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress, signal, askPhone = true } = {}) {
+async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress, signal, askPhone = true, chooseWords = null } = {}) {
   const proj = await P.project();
   // Never the reference or any of its nested sequences (nests: each entry names the copied sequence it lives in).
   const refs = new Set([referenceSequenceId, ...(result.referenceSequenceIds || [])]);
@@ -265,7 +287,7 @@ async function runUIAssist(root, result, plan, referenceSequenceId, { onProgress
       continue;
     }
     if (u.action === "set_text") {
-      await setTextStep(root, proj, seq, u, { ...req, atSec: u.atSec }, signal);
+      await setTextStep(root, proj, seq, u, { ...req, atSec: u.atSec }, signal, chooseWords);
       if (onProgress) onProgress((i + 1) / items.length);
       if (signal && signal.aborted) break;
       continue;

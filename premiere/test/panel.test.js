@@ -215,6 +215,42 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
     assert.ok(requests[0].subject && requests[0].frameWidth === 1080);
   } finally { clearInterval(bridge); }
 
+  // ---- words the API cannot read: the Bridge reads them on screen, the backend picks the new words, the Bridge types
+  const wordClip = gen.video[1].getTrackItems(1)[0];
+  const typedReqs = [];
+  const bridgeT = setInterval(() => {
+    if (!fs.existsSync(inbox)) return;
+    for (const f of fs.readdirSync(inbox).filter((x) => x.endsWith(".json"))) {
+      const req = JSON.parse(fs.readFileSync(path.join(inbox, f), "utf-8"));
+      fs.unlinkSync(path.join(inbox, f));
+      typedReqs.push(req.text);
+      const box = { x: 100, y: 100, width: 200, height: 50 };
+      fs.mkdirSync(outbox, { recursive: true });
+      fs.writeFileSync(path.join(outbox, `${req.requestId}.json`), JSON.stringify(req.text
+        ? { requestId: req.requestId, status: "done", detail: `typed "${req.text}"`, boxBefore: box, textSeen: true }
+        : { requestId: req.requestId, status: "done", detail: "measured", boxBefore: box, textRead: "WE RUN" }));
+    }
+  }, 50);
+  try {
+    const word = () => ({ slotId: "w", name: "word", action: "set_text", text: null, readFirst: true, original: null,
+                atSec: wordClip.start, endSec: wordClip.end, trackIndex: 1, sequenceId: res.sequenceId, status: "pending" });
+    const asked = [];
+    const chooseWords = async (u, seen) => { asked.push(seen); return { changed: true, text: "DANCING", kind: "lyric_words", confidence: "high", note: "" }; };
+    const [u] = await runUIAssist(root, { ...res, uiAssist: [word()] }, plan, ref.guid.toString(), { chooseWords, askPhone: false });
+    assert.deepStrictEqual(asked, ["WE RUN"]);
+    assert.strictEqual(u.original, "WE RUN");
+    assert.strictEqual(u.text, "DANCING");
+    assert.strictEqual(typedReqs[0], "", "reads before typing");
+    assert.strictEqual(typedReqs[1], "DANCING");
+    assert.strictEqual(u.status, "verified", JSON.stringify(u));
+    // a word that is not sung (kept) is not typed
+    typedReqs.length = 0;
+    const keep = async () => ({ changed: false, text: "WE RUN", kind: "static", note: "unchanged" });
+    const [k] = await runUIAssist(root, { ...res, uiAssist: [word()] }, plan, ref.guid.toString(), { chooseWords: keep, askPhone: false });
+    assert.deepStrictEqual(typedReqs, [""]);
+    assert.strictEqual(k.status, "verified");
+  } finally { clearInterval(bridgeT); }
+
   // ---- phone review loop: the Bridge cannot place the mask → the phone is asked to tap the performer → the mask is
   // made where the user tapped (and tracked) → the phone is asked to confirm it → approved
   const { handleAnswers } = require("../src/uiassist");

@@ -582,7 +582,9 @@ final class UIAssistRunner: ObservableObject {
         }
         let words = (req.text ?? "").trimmingCharacters(in: .whitespaces)
         if words.isEmpty {
-            return .init(requestId: req.requestId, status: .done, detail: "measured", boxBefore: before)
+            var r = UIAssistResult(requestId: req.requestId, status: .done, detail: "measured", boxBefore: before)
+            r.textRead = Self.crop(shot, to: view).flatMap { Self.readText(in: $0) }
+            return r
         }
         guard let program = Self.findText(in: shot.image, matching: { $0.hasPrefix("Program") }),
               let effects = Self.findText(in: shot.image, matching: { $0.contains("Effect Controls") }) else {
@@ -840,6 +842,20 @@ final class UIAssistRunner: ObservableObject {
         let cx = b.sx / Double(b.area), cy = b.sy / Double(b.area)
         let on = b.pts.min(by: { pow(Double($0.0) - cx, 2) + pow(Double($0.1) - cy, 2) < pow(Double($1.0) - cx, 2) + pow(Double($1.1) - cy, 2) })!
         return CGPoint(x: Double(on.0) / Double(b.w), y: Double(on.1) / Double(b.h))
+    }
+
+    /// All words in the image, top to bottom, left to right (the word alone on black in the Program Monitor).
+    static func readText(in image: CGImage) -> String? {
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = false
+        try? VNImageRequestHandler(cgImage: image).perform([req])
+        let obs = (req.results ?? []).filter { ($0.topCandidates(1).first?.confidence ?? 0) >= 0.3 }
+            .sorted { abs($0.boundingBox.midY - $1.boundingBox.midY) > 0.02 ? $0.boundingBox.midY > $1.boundingBox.midY
+                                                                              : $0.boundingBox.minX < $1.boundingBox.minX }
+        let words = obs.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+            .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        return words.isEmpty ? nil : words
     }
 
     static func findText(in image: CGImage, matching: (String) -> Bool) -> CGRect? {
