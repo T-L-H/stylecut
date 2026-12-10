@@ -33,7 +33,7 @@ class Report {
   toJSON() {
     return { placed: this.placed, failed: this.failed, unsupported: this.unsupported, warnings: this.warnings,
              uiAssist: this.uiAssist, texts: this.texts || [], staleRetries: this.staleRetries,
-             transitionsAdded: this.transitionsAdded || 0, transitionsKept: this.transitionsKept || 0,
+             transitionsAdded: this.transitionsAdded || 0, transitionsKept: this.transitionsKept || 0, wordsPlacedAgain: this.wordsPlacedAgain || 0,
              textTracks: this.textTracks, refusedSteps: trace.filter((t) => t.err).slice(-40).map((t) => ({ label: t.label, attempt: t.attempt, err: t.err })),
              status: this.failed.length === 0 ? (this.unsupported.length ? "partial" : "succeeded") : this.placed ? "partial" : "failed" };
   }
@@ -950,9 +950,43 @@ async function placeTextLayers(live, texts, kept, plan, report) {
     }
     return out;
   });
+  // Words from scratch: a word that did not land is cloned again on its own from its parked copy (live short2: 1 of
+  // 34 words was missing after the shared transaction, with no error). What blocked it goes into the report.
+  const why = new Map();
+  if (fresh) {
+    for (let k = 0; k < jobs.length; k++) {
+      const t = jobs[k];
+      if (landed[k] || !t.parked) continue;
+      const want = t.pl.endSec - t.pl.startSec;
+      const src = await live.read("finding a parked word", async ({ seq }) => Boolean(await locate(seq, t.parked)));
+      if (!src) { why.set(t.key, "its parked copy was gone"); continue; }
+      const f1 = await batchEdit(live, "StyleCut: place a word again", async ({ seq }) => {
+        const it = await locate(seq, t.parked);
+        return it ? [{ key: t.key, make: () => [ppro.SequenceEditor.getEditor(seq).createCloneTrackItemAction(it, P.secs(t.pl.startSec - t.parked.start), 0, 0, true, false)] }] : [];
+      });
+      if (f1.has(t.key)) { why.set(t.key, f1.get(t.key)); continue; }
+      if (Math.abs(t.parked.dur - want) > EPS) {
+        await batchEdit(live, "StyleCut: word length", async ({ seq }) => {
+          const it = await locate(seq, { trackIndex: t.loc.trackIndex, start: t.pl.startSec, dur: t.parked.dur });
+          return it ? [{ key: t.key, make: () => [it.createSetEndAction(P.secs(t.pl.endSec))] }] : [];
+        });
+      }
+      const there = await live.read("checking a word", async ({ seq }) => {
+        const track = await seq.getVideoTrack(t.loc.trackIndex);
+        const out = [];
+        for (const it of track ? P.clipItems(track) : []) {
+          const a = (await it.getStartTime()).seconds, b = (await it.getEndTime()).seconds;
+          if (b > t.pl.startSec + EPS && a < t.pl.endSec - EPS) out.push([a, b]);
+        }
+        return out;
+      });
+      if (there.some(([a]) => Math.abs(a - t.pl.startSec) <= EPS * 2)) { landed[k] = true; report.wordsPlacedAgain = (report.wordsPlacedAgain || 0) + 1; }
+      else why.set(t.key, there.length ? `the spot holds ${there.map(([a, b]) => `${a.toFixed(2)}-${b.toFixed(2)}`).join(", ")}` : "the clone did not appear");
+    }
+  }
   const ok = [];
   jobs.forEach((t, k) => {
-    if (!landed[k]) { report.fail(t.pl, moveFailed.get(t.key) || "text layer could not be moved to its time"); return; }
+    if (!landed[k]) { report.fail(t.pl, moveFailed.get(t.key) || (why.has(t.key) ? `text layer could not be placed (${why.get(t.key)})` : "text layer could not be moved to its time")); return; }
     const want = t.pl.endSec - t.pl.startSec;
     if (lenFailed.has(t.key)) { t.loc.start = t.pl.startSec; ok.push(t); return; }
     if (want < (t.origDur || t.loc.dur) - EPS) report.warnings.push(`Text "${t.pl.text.text || t.pl.name || t.pl.slotId}" is shorter than in the reference; check its out-animation.`);
