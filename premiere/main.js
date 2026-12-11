@@ -721,6 +721,7 @@ const actions = {
       ...(p.result ? p.result.failed.map((f) => `${songName(p.songId)}: ${f.name || f.slotId} — ${f.error}`) : []),
     ]);
     toast(`${res.length} song(s) made${S.lastWarnings.length ? ` · ${S.lastWarnings.length} thing(s) to check` : ""}`);
+    refreshUnfinished().catch(() => null);
   }),
   "tour-next": () => { S.tour = S.tour + 1 >= TOUR.length ? null : S.tour + 1; if (S.tour === null) tourDone(); render(); },
   "dec-set": (el) => {
@@ -791,7 +792,12 @@ async function generateAll(prog) {
 // A stopped UI Assist run with steps left, for the "Carry on" card on Home.
 async function refreshUnfinished() {
   const root = S.settings.root || (S.dir && deriveRoot(S.dir));
-  S.unfinished = root ? await unfinishedRun(root, S.dir).catch(() => null) : null;
+  let u = root ? await unfinishedRun(root, S.dir).catch(() => null) : null;
+  // Run 19: after "Make 1 song" built a new sequence, the card still offered to carry on run 18 in the old one.
+  // A stopped run is offered only while its sequence is still this song's newest.
+  const p = u && S.plans.find((x) => x.songId === u.songId);
+  if (u && p && p.result && p.result.sequenceId && u.result.sequenceId && p.result.sequenceId !== u.result.sequenceId) u = null;
+  S.unfinished = u;
   render();
 }
 
