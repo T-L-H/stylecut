@@ -158,7 +158,7 @@ def signals(obs: dict) -> list[dict]:
         add("failures_in_a_row", f"the last 3 steps ended {', '.join(recent[-3:])}")
     if (run["updatedAgeSec"] or 0) > 900 and not br["acting"]:
         add("run_stalled", f"the panel has not moved for {run['updatedAgeSec']:.0f} s")
-    if br["frontApp"] and "Premiere Pro" not in br["frontApp"] and br["acting"]:
+    if br["frontApp"] and "Premiere" not in br["frontApp"] and br["acting"]:
         add("premiere_not_front", f"{br['frontApp']} is in front while the Bridge acts", "info")
     return out
 
@@ -233,6 +233,7 @@ class Supervisor(threading.Thread):
         self.stop = threading.Event()
         self.last_sig: str | None = None
         self.last_ai = 0.0
+        self.ai_working = False   # the last AI look answered: the no-AI fallback stays quiet
         self.last_restart = 0.0
         self.asked: dict[str, float] = {}
         self.requeued: set[str] = set()
@@ -510,13 +511,16 @@ class Supervisor(threading.Thread):
         if due and now - self.last_ai >= AI_MIN_GAP:
             self.last_ai = now
             look = ai_look(obs, sigs, self.journal_tail(), self.lessons(), self.provider())
+            self.ai_working = bool(look.get("aiUsed"))
             if look.get("aiUsed"):
                 self.note("look", f"{look['situation']} | {look['diagnosis']} -> {look['action']}",
                           confidence=look["confidence"], signals=sig_key)
                 self.learn(look["lesson"], "ai", look["situation"])
                 self.act_on_look(look, obs)
         # with no AI: a person must hear about stops the rules cannot fix
-        if not (look and look.get("aiUsed")) and not recovering:
+        # (run 12: between two AI looks the fallback still asked "Several steps in a row did not work" while the
+        # AI had just judged the run fine; only when the AI itself is not answering)
+        if not self.ai_working and not recovering:
             for s in sigs:
                 if s["kind"] in ("crash_dialog", "premiere_down", "failures_in_a_row", "run_stalled", "step_overdue") and active:
                     self.ask(s["kind"], self.plain_title(s["kind"]), s["detail"], self.default_options(s["kind"]), obs)

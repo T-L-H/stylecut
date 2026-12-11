@@ -237,3 +237,20 @@ def test_nothing_runs_when_no_run_is_on(tmp_path):
     ai = FakeAI({})
     st = sup(tmp_path, procs={"bridge": False, "premiere": False, "crashReporter": False}, provider=ai).tick()
     assert st["signals"] == [] and not ai.calls
+
+
+def test_no_fallback_question_between_ai_looks(tmp_path):
+    # run 12: the AI judged an unverified streak fine, yet the no-AI fallback asked on the next tick
+    setup(tmp_path, run={**RUNNING, "done": ["unverified", "unverified", "unverified"]}, hb=ALIVE)
+    ai = FakeAI({"situation": "steps keep advancing", "diagnosis": "words measured, fine", "action": "wait",
+                 "question": "", "options": [], "lesson": "", "confidence": 0.8})
+    s = sup(tmp_path, provider=ai)
+    s.tick()
+    s.tick()   # within AI_EVERY: no look this tick
+    assert len(ai.calls) == 1
+    assert not list((tmp_path / ".backend" / "review" / "items").glob("sup-*.json"))
+    # with no AI at all, a person still hears about it
+    s2 = sup(tmp_path / "noai")
+    setup(tmp_path / "noai", run={**RUNNING, "done": ["unverified", "unverified", "unverified"]}, hb=ALIVE)
+    s2.tick()
+    assert list((tmp_path / "noai" / ".backend" / "review" / "items").glob("sup-*.json"))

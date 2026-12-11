@@ -545,6 +545,11 @@ final class UIAssistRunner: ObservableObject {
         // show, so: hover (clicking as soon as the preview shows, else after 8 s), then look for the new mask label;
         // up to 3 rounds, staying on the subject (moving away cancelled it).
         let baseline = Self.monitorPixels(in: shot, monitor: view)
+        // Run 12 (NS06 V5, right after a mask on NS05 V1): Effect Controls still showed the previous clip's
+        // "Object Mask (01)" when the count was taken, so the new clip's own "(01)" did not raise it and a mask that
+        // was made was reported as not made. Second cue: the mask's white dotted outline appears around the point.
+        let whiteBefore = Self.whiteInMonitor(shot, monitor: view).count
+        let clickNorm = UIPoint(x: (point.x - view.x) / view.width, y: (point.y - view.y) / view.height)
         func dismissStorageNotice(_ s: Shot) -> Bool {
             guard Self.findText(in: s.image, matching: { $0.contains("Object Mask Data Storage") }) != nil,
                   let ok = Self.findText(in: s.image, matching: { $0.trimmingCharacters(in: .whitespaces) == "OK" }),
@@ -578,7 +583,14 @@ final class UIAssistRunner: ObservableObject {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let s = await captureScreen() else { continue }
                 if dismissStorageNotice(s) { continue }
-                if Self.countText(in: s.image, matching: Self.isMaskLabel) > masksBefore { seen = true; break round }
+                let labels = Self.countText(in: s.image, matching: Self.isMaskLabel)
+                if labels > masksBefore { seen = true; break round }
+                if labels >= 1 {
+                    let white = Self.whiteInMonitor(s, monitor: view)
+                    if white.count >= whiteBefore + 40, let box = white.box,
+                       clickNorm.x >= box.x - 0.05, clickNorm.x <= box.x + box.width + 0.05,
+                       clickNorm.y >= box.y - 0.05, clickNorm.y <= box.y + box.height + 0.05 { seen = true; break round }
+                }
             }
         }
         // Tracking is started from the icon-only buttons on the "Tracker" row; there is no "Track" text button, and
@@ -821,6 +833,19 @@ final class UIAssistRunner: ObservableObject {
             }
         }
         return best?.box
+    }
+
+    /// Near-white pixels in the Program Monitor (at one pixel per point) and their box: the mask's dotted outline.
+    static func whiteInMonitor(_ shot: Shot, monitor view: UIRect) -> (count: Int, box: UIRect?) {
+        guard let img = crop(shot, to: view) else { return (0, nil) }
+        let w = img.width / 2, h = img.height / 2
+        var px = [UInt8](repeating: 0, count: max(w * h * 4, 0))
+        guard w > 10, h > 10, let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return (0, nil) }
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var n = 0
+        for i in stride(from: 0, to: px.count, by: 4) where px[i] > 215 && px[i + 1] > 215 && px[i + 2] > 215 { n += 1 }
+        return (n, MaskTracking.outlineBox(rgba: px, width: w, height: h))
     }
 
     /// The calibrated Program Monitor area of a screenshot, scaled to 60×100 RGBA.

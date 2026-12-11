@@ -1287,3 +1287,25 @@ the word underneath) are left alone and no longer count as misses.
 - Run 8 (sequence "movinoug - StyleCut", project saved 18:03): 32/32 words done, 3/3 masks verified (the third by
   the watcher on the Program Monitor close-up), 5/5 speeds, 16 adjustment layers left as the editor made them.
 - Panel reloads in UXP Developer Tools crashed Premiere twice; Unload then Load does not.
+
+## Runs 9–12 (2026-12-10 night): three people from one take, under the supervisor
+
+- **Runs 9–10**: masks made and tracked. Moving a mask onto Opacity started minutes of background work in Premiere, and during it the Object Mask tool ignored clicks on other clips. Fix: the panel moves every mask onto Opacity after the last mask is made.
+- **Run 11**: stalled. The Opacity-move request had no frame size, and that unreadable request blocked the Bridge's inbox. Fixes:
+  - the panel now sends the frame size;
+  - the Bridge answers an unreadable request as failed and moves on;
+  - the new supervisor quarantines such requests.
+- **Run 12** (56 steps, 02:38–03:43 UTC, supervisor watching the whole run):
+  - **No crash.** The supervisor's AI looked at the screen about every 90 s and judged each slow step correctly.
+  - **Supervisor bug:** its no-AI fallback still sent one needless phone question. Fixed: the fallback now speaks only when the AI is not answering.
+  - **Masks 1–2:** made, tracked and verified. Mask 1 (Nested Sequence 05, V4) was moved onto Opacity.
+  - **Mask 3 (Nested Sequence 06, V5):** made, but reported as not made.
+    - Cause: Effect Controls still showed the previous clip's "Object Mask (01)", so the new "(01)" did not raise the label count.
+    - Fix: the Bridge also accepts the mask's dotted outline appearing around the clicked point.
+    - Because it was reported as not made, it was never moved onto Opacity. The uncut V5 layer covered the other two performers.
+    - After a manual Bridge Opacity move, all three performers show at 5 s (`docs/run12-three-performers.jpg`).
+  - **Speeds:** 5/5 verified.
+  - **Words:** 48 typed and centred.
+    - 11 verified.
+    - 21 unverified only because the on-screen text reader could not read the stylised font; the AI watcher read each word correctly.
+    - 16 are adjustment layers, which show nothing on their own.
