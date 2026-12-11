@@ -1369,3 +1369,7 @@ the word underneath) are left alone and no longer count as misses.
 - The supervisor then stopped the run at step 22 over a question about hidden tracks during word steps (normal) that
   went unanswered for 5 minutes, while the run was advancing. Fix: it stops alone only on a mask step or when the run
   has not moved to a new step for 5 minutes; told that word steps hide the other tracks on purpose.
+- Carried on (Home › Carry on, after a panel reload): the 34 word steps left ran in 29 minutes with no crash, no stop
+  and no question. Run 17 complete: masks 3/3, speeds 5/5, words 11 verified, 37 unverified (typed but the stylised
+  font is not read back: 20; adjustment layers with no word of their own: 16; one not typed because Premiere lost
+  focus). Size outliers to check: "THAN" 265 % wide, "YEAH" 164 % / 147 %, "AND" 122 % tall.
