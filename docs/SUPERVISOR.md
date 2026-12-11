@@ -53,7 +53,17 @@ panel crashes. Every 5 s it gathers facts; on anything new or every 90 s during 
 
 1. **Now:** run journal, Bridge heartbeat + live screen, the supervisor loop (rules + AI), actions wait /
    restart_bridge / unblock_queue / retry_step / skip_step / ask_user, lessons from its own looks and phone answers.
-2. Crash recovery end to end: dismiss the crash dialog with "Don't send", reopen the copy project, the panel resumes
-   the run from the first step not done.
+2. **Crash recovery (built 2026-12-10).** The panel saves the project after every UI Assist step and keeps a checkpoint
+   (uiassist/resume.json: every step's status). When Premiere is gone during a run the supervisor:
+   1. tells the phone ("Premiere crashed - StyleCut is reopening it", with the screen; "Stop the run" stops it),
+   2. has the Bridge press "Don't Send" on Adobe's crash reporter ("Ignore" on macOS's notice) - never send,
+   3. reopens the project the run was in (recorded by the panel; never a Beta or missing path) in Premiere Pro 2027,
+   4. after ~45 s has the Bridge press "OK" on startup notices, "Load" in UXP Developer Tools, and dock the panel
+      next to Properties (read from the screen),
+   5. the panel, on load, sees run.json still "running" with a checkpoint under 45 min old and carries on with the
+      steps still pending (finished steps never run again: no second mask on a clip; masks waiting to be moved onto
+      Opacity are moved first),
+   6. the supervisor confirms the run moved on (new run id, resumed) or asks the phone after 3 min.
+   At most 3 recoveries in 2 hours, then it stops and asks. Bridge jobs: uiassist/maintenance/<id>.json -> <id>.result.json.
 3. Learning: lessons turn into rules (e.g. "after an Opacity move wait for the header spinner"), checked against
    later runs; the phone shows what it learned.

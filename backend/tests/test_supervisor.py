@@ -113,15 +113,84 @@ def test_lost_request_without_copy_is_skipped(tmp_path):
     assert json.loads((ua / "control.json").read_text())["skip"] == "r9"
 
 
-def test_crash_asks_the_phone_with_the_screen_when_no_ai(tmp_path):
-    ua = setup(tmp_path, run=RUNNING, hb=ALIVE)
+def test_crash_recovery_reopens_premiere_loads_the_panel_and_sees_the_run_carry_on(tmp_path):
+    prproj = tmp_path / "short2_1 (StyleCut 27.0 copy)_1.prproj"
+    prproj.write_text("x")
+    run = {**RUNNING, "runId": "run-a", "projectPath": str(prproj), "updatedAt": iso(NOW - 5)}
+    ua = setup(tmp_path, run=run, hb=ALIVE)
     (ua / "live" / "screen.jpg").write_bytes(b"\xff\xd8\xff fake")
-    sup(tmp_path, procs={**UP, "premiere": False, "crashReporter": True}).tick()
-    items = list((tmp_path / ".backend" / "review" / "items").glob("sup-*.json"))
-    titles = sorted(json.loads(p.read_text())["title"] for p in items)
-    assert titles == ["Premiere crashed during the run", "Premiere is not running"]
-    it = json.loads(items[0].read_text())
-    assert it["kind"] == "choose" and it["image"] and (tmp_path / ".backend" / "review" / "media" / it["image"]).exists()
+    t = [NOW]
+    procs = {"bridge": True, "premiere": False, "crashReporter": True}
+    opened = []
+    s = Supervisor(tmp_path, procs=lambda: dict(procs), provider=NoAI(), clock=lambda: t[0], opener=opened.append)
+    s.interval = 0
+    maint = ua / "maintenance"
+
+    def bridge_answers(ok=True):   # the Bridge does each job it finds
+        for f in sorted(maint.glob("*.json")):
+            if f.name.endswith(".result.json"):
+                continue
+            job = json.loads(f.read_text())
+            f.unlink()
+            (maint / f"{job['id']}.result.json").write_text(json.dumps({"id": job["id"], "ok": ok, "detail": "fake"}))
+            return job["action"]
+
+    def step(dt=5):
+        t[0] += dt
+        (ua / "run.json").write_text(json.dumps({**json.loads((ua / "run.json").read_text()), "updatedAt": iso(t[0] - 5)}))
+        return s.tick()
+
+    st = step()
+    assert st["recovery"]["phase"] == "dismiss"
+    items = [json.loads(p.read_text()) for p in (tmp_path / ".backend" / "review" / "items").glob("sup-*.json")]
+    assert [i["title"] for i in items] == ["Premiere crashed - StyleCut is reopening it"] and items[0]["image"]
+    assert bridge_answers() == "dismiss_crash_report"
+    procs["crashReporter"] = False
+    step(); step()
+    assert opened == [str(prproj)]                          # the same (copy) project the run was in
+    procs["premiere"] = True
+    step(); step(50)                                         # ~45 s for Premiere to open the project
+    step()
+    assert bridge_answers() == "dismiss_startup_dialogs"
+    step(); step()
+    assert bridge_answers() == "load_panel"
+    step()
+    assert bridge_answers() == "dock_panel"
+    st = step()
+    assert st["recovery"]["phase"] == "resume"
+    # the panel loaded and carried on: a new run id, resumed
+    (ua / "run.json").write_text(json.dumps({**run, "runId": "run-b", "resumed": True, "updatedAt": iso(t[0])}))
+    st = step()
+    assert st["recovery"] is None
+    assert any(e["kind"] == "recovered" for e in s.journal_tail())
+    # Adobe's crash reporter left open while Premiere runs again does not start another recovery
+    procs["crashReporter"] = True
+    assert step()["recovery"] is None
+
+
+def test_stop_the_run_on_the_phone_stops_recovery_and_resume(tmp_path):
+    run = {**RUNNING, "runId": "r", "projectPath": None}
+    ua = setup(tmp_path, run=run, hb=ALIVE)
+    (ua / "resume.json").write_text("{}")
+    s = sup(tmp_path, procs={"bridge": True, "premiere": False, "crashReporter": True})
+    s.recovery = {"phase": "reopen", "since": NOW, "runId": "r"}
+    item_id = s.ask("k", "Premiere crashed - StyleCut is reopening it", "", ["OK", "Stop the run"], observe(tmp_path, NOW, UP))
+    answers = tmp_path / ".backend" / "review" / "answers"
+    answers.mkdir(parents=True)
+    (answers / f"{item_id}.json").write_text(json.dumps({"itemId": item_id, "choice": "option:Stop the run", "answeredAt": "x"}))
+    st = s.tick()
+    assert st["recovery"] is None and not (ua / "resume.json").exists()
+    assert json.loads((ua / "run.json").read_text())["state"] == "stopped"
+
+
+def test_crash_recovery_never_opens_a_beta_or_missing_project(tmp_path):
+    run = {**RUNNING, "runId": "r", "projectPath": "/nope/x (Beta).prproj"}
+    setup(tmp_path, run=run, hb=ALIVE)
+    opened = []
+    s = Supervisor(tmp_path, procs=lambda: {"bridge": True, "premiere": False, "crashReporter": False},
+                   provider=NoAI(), clock=lambda: NOW, opener=opened.append)
+    s.tick(); s.tick()
+    assert opened == [] and s.recovery is None
 
 
 def test_ai_look_sees_the_screen_acts_asks_and_learns(tmp_path):

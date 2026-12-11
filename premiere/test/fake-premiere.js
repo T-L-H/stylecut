@@ -317,6 +317,7 @@ class Project {
   }
   async getActiveSequence() { return this.active; }
   async setActiveSequence(s) { this.active = s; return true; }
+  async save() { this.saves = (this.saves || 0) + 1; return true; }
   async getSequences() { return this.sequences.slice(); }
   async getSequence(g) { return this.sequences.find((s) => s.guid.toString() === g.toString()) || null; }
   async getRootItem() { return this.root; }

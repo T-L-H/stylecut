@@ -561,18 +561,53 @@ async function runUIAssist(root, result, plan, referenceSequenceId, opts = {}) {
   return result.uiAssist;
 }
 
-async function runPass(root, result, plan, referenceSequenceId, { onProgress, signal, askPhone = true, chooseWords = null, watchStep = null } = {}) {
+// Crash recovery (docs/SUPERVISOR.md): after every step the project is saved and the run's state is written to
+// .backend/uiassist/resume.json, so when Premiere crashes the supervisor reopens it, loads the panel, and the panel
+// carries on from the first step not done (resume): finished steps are never run again (a second mask on a clip).
+const RESUME_WINDOW_MS = 45 * 60 * 1000;
+async function checkpoint(root, proj, result, referenceSequenceId, info) {
+  if (!root) return;
+  let saved = false;
+  if (proj && typeof proj.save === "function") saved = !!(await safe(() => proj.save(), false));
+  await safe(() => storage.writeJson(storage.join(root, ".backend", "uiassist", "resume.json"), {
+    ...(info || {}), referenceSequenceId, projectPath: proj && proj.path, result, savedProject: saved, at: new Date().toISOString() }), null);
+  await journal(root, { projectPath: proj && proj.path, savedAt: new Date().toISOString(), savedProject: saved });
+}
+
+// The run to carry on after a crash, if any: run.json still says "running" (the panel died mid-run) and the
+// checkpoint is recent. Returns the checkpoint or null.
+async function pendingResume(root) {
+  const run = await safe(() => storage.readJson(storage.join(root, ".backend", "uiassist", "run.json")), null);
+  const cp = await safe(() => storage.readJson(storage.join(root, ".backend", "uiassist", "resume.json")), null);
+  if (!run || run.state !== "running" || !cp || !cp.result) return null;
+  if (Date.now() - Date.parse(cp.at) > RESUME_WINDOW_MS) return null;
+  if (!(cp.result.uiAssist || []).some((u) => u.status === "pending" || (u.assignPending && !u.assigned))) return null;
+  return cp;
+}
+
+async function runPass(root, result, plan, referenceSequenceId, { onProgress, signal, askPhone = true, chooseWords = null, watchStep = null, resume = false, resumeInfo = null } = {}) {
   const proj = await P.project();
   // Never the reference or any of its nested sequences (nests: each entry names the copied sequence it lives in).
   const refs = new Set([referenceSequenceId, ...(result.referenceSequenceIds || [])]);
   if (refs.has(result.sequenceId)) throw new Error("Refusing to act on the reference sequence");
   if (!(await P.sequenceById(proj, result.sequenceId))) throw new Error("Generated sequence not found");
-  const items = (result.uiAssist || []).filter((u) => u.status !== "verified");
+  // resume: only steps never finished (status still "pending"); a fresh run also retries unverified ones
+  const items = (result.uiAssist || []).filter((u) => (resume ? u.status === "pending" : u.status !== "verified"));
   let textMisses = 0;
+  const prevRuns = runState && runState.resumes ? runState.resumes : 0;
   runState = null;
   await journal(root, { runId: uuid(), state: "running", startedAt: new Date().toISOString(), sequenceId: result.sequenceId,
-                        steps: items.length, step: 0 });
+                        steps: items.length, step: 0, resumed: !!resume, resumes: resume ? prevRuns + 1 : 0 });
+  await checkpoint(root, proj, result, referenceSequenceId, resumeInfo);
   try {
+  // masks made before the crash but not yet moved onto Opacity: move them first
+  if (resume) {
+    const waiting = (result.uiAssist || []).filter((u) => u.assignPending && !u.assigned);
+    if (waiting.length && !items.some((u) => u.action === "object_mask")) {
+      await assignMasks(root, proj, waiting, refs, referenceSequenceId, signal);
+      await checkpoint(root, proj, result, referenceSequenceId, resumeInfo);
+    }
+  }
   for (let i = 0; i < items.length; i++) {
     const u = items[i];
     await journal(root, { step: i + 1, action: u.action, slotId: u.slotId, atSec: u.atSec, stepSince: new Date().toISOString(),
@@ -774,6 +809,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
     if (u.action === "object_mask" && (u.status !== "verified" || u.review) && askPhone) {
       await askAboutMask(root, u, res, { sequenceId: seqId, sequenceName: seq.name, frameSec, referenceSequenceIds: [...refs] });
     }
+    await checkpoint(root, proj, result, referenceSequenceId, resumeInfo);
     if (onProgress) onProgress((i + 1) / items.length);
     if (signal && signal.aborted) break;
   }
@@ -969,4 +1005,4 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
   return lines;
 }
 
-module.exports = { runUIAssist, handleAnswers, maskAtPoint, _internal: { centreMove, wordBoxOk, sameBox, settledFrame, rankMaskFrames, wordFactor } };
+module.exports = { runUIAssist, handleAnswers, maskAtPoint, pendingResume, _internal: { centreMove, wordBoxOk, sameBox, settledFrame, rankMaskFrames, wordFactor } };

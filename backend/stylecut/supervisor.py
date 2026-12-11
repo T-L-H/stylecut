@@ -41,7 +41,9 @@ ACTIONS = ["none", "wait", "restart_bridge", "requeue_step", "skip_step", "ask_u
 
 BRIDGE_APP_DEFAULT = Path.home() / "stylecut/apple/build/Build/Products/Debug/StyleCutBridge.app"
 PREMIERE_PROC = "Premiere Pro 2027.app/Contents/MacOS/Adobe Premiere Pro 2027"
-CRASH_PROC = "AdobeCrashReport"
+# Adobe's crash dialog for Premiere Pro 2027 ("Don't Send"). Not "AdobeCrashReporter.framework": Adobe's background
+# helpers run from paths with that name all the time.
+CRASH_PROC = "Premiere Pro 2027.app/Contents/AdobeCrashReport.app/Contents/MacOS/AdobeCrashReport"
 
 RESTART_COOLDOWN = 300      # s between Bridge restarts
 QUESTION_COOLDOWN = 600     # s before the same question is asked again
@@ -110,7 +112,8 @@ def observe(root: Path, now: float, procs: dict) -> dict:
                 "waitingFor": waiting, "waitingSec": round(now - waiting_since, 1) if waiting and waiting_since else None,
                 "waitMs": run.get("waitMs"), "recent": (run.get("done") or [])[-5:],
                 "answered": bool(waiting and (ua / "outbox" / f"{waiting}.json").exists()),
-                "inTaken": bool(waiting and (ua / "taken" / f"{waiting}.json").exists())},
+                "inTaken": bool(waiting and (ua / "taken" / f"{waiting}.json").exists()),
+                "projectPath": run.get("projectPath"), "resumed": bool(run.get("resumed"))},
         "screen": str(screen) if screen.exists() else None,
     }
 
@@ -214,7 +217,7 @@ def ai_look(obs: dict, sigs: list[dict], journal_tail: list[dict], lessons: list
 
 class Supervisor(threading.Thread):
     def __init__(self, root: Path, interval: float = 5.0, procs=default_procs, provider=None, clock=time.time,
-                 bridge_app: Path | None = None, launcher=None):
+                 bridge_app: Path | None = None, launcher=None, opener=None):
         super().__init__(daemon=True, name="stylecut-supervisor")
         self.root = Path(root)
         self.ua = self.root / ".backend" / "uiassist"
@@ -224,6 +227,9 @@ class Supervisor(threading.Thread):
         self._provider = provider
         self.bridge_app = Path(bridge_app or os.environ.get("STYLECUT_BRIDGE_APP") or BRIDGE_APP_DEFAULT)
         self.launcher = launcher or self._launch
+        self.opener = opener or self._open_project
+        self.recovery: dict | None = None
+        self.recoveries: list[float] = []
         self.stop = threading.Event()
         self.last_sig: str | None = None
         self.last_ai = 0.0
@@ -341,6 +347,13 @@ class Supervisor(threading.Thread):
             run = (item.get("context") or {}).get("run") or {}
             if "restart" in low and self.restart_bridge("the editor said so on the phone"):
                 outcome = "restarted the Bridge"
+            elif "stop the run" in low:
+                self.recovery = None
+                runf = self.ua / "run.json"
+                cur = _read(runf) or {}
+                atomic_write_json(runf, {**cur, "state": "stopped", "stoppedBy": "the editor, on the phone"})
+                (self.ua / "resume.json").unlink(missing_ok=True)
+                outcome = "stopped the run"
             elif "skip" in low and run.get("waitingFor"):
                 self.skip(run["waitingFor"], "the editor said to skip it on the phone")
                 outcome = "skipped the step"
@@ -348,22 +361,134 @@ class Supervisor(threading.Thread):
             self.learn(f"When asked \"{item.get('title')}\" the editor answered \"{choice}\".", "phone", item.get("detail") or "")
             atomic_write_json(idir / f.name, {**item, "state": "handled", "outcome": outcome, "closedAt": _iso(self.clock())})
 
+    # --- crash recovery: reopen Premiere and let the panel carry on (docs/SUPERVISOR.md, phase 2)
+    def _open_project(self, path: str):
+        subprocess.run(["open", "-a", "Adobe Premiere Pro 2027", path], capture_output=True)
+
+    def maint(self, action: str) -> str:
+        d = self.ua / "maintenance"
+        d.mkdir(parents=True, exist_ok=True)
+        jid = f"{int(self.clock() * 1000)}-{action}"
+        atomic_write_json(d / f"{jid}.json", {"id": jid, "action": action})
+        self.note("action", f"asked the Bridge to {action.replace('_', ' ')}")
+        return jid
+
+    def maint_result(self, jid: str | None) -> dict | None:
+        return _read(self.ua / "maintenance" / f"{jid}.result.json") if jid else None
+
+    def _job(self, rec: dict, action: str, timeout: float) -> str:
+        """Runs one Bridge job for the recovery; returns "running", "ok" or "failed" (failed also on timeout)."""
+        jobs = rec.setdefault("jobs", {})
+        if action not in jobs:
+            jobs[action] = {"id": self.maint(action), "at": self.clock()}
+            return "running"
+        r = self.maint_result(jobs[action]["id"])
+        if r is not None:
+            if "noted" not in jobs[action]:
+                jobs[action]["noted"] = True
+                self.note("result", f"{action}: {'ok' if r.get('ok') else 'not done'} - {r.get('detail')}")
+            return "ok" if r.get("ok") else "failed"
+        return "failed" if self.clock() - jobs[action]["at"] > timeout else "running"
+
+    def recover(self, obs: dict, active: bool) -> bool:
+        """Advances the recovery one step per tick. True while a recovery is going on."""
+        now, procs, run = self.clock(), obs["procs"], obs["run"]
+        # only Premiere being gone starts a recovery: Adobe's crash reporter can stay open after Premiere is back
+        crashed = not procs.get("premiere")
+        rec = self.recovery
+        if rec is None:
+            if not (active and crashed):
+                return False
+            recent = [t for t in self.recoveries if now - t < 7200]
+            if len(recent) >= 3:
+                self.ask("crash-limit", "Premiere crashed 3 times in 2 hours",
+                         "StyleCut stopped reopening it. Look at the Mac before running again.", ["OK"], obs)
+                return False
+            self.recoveries.append(now)
+            rec = self.recovery = {"phase": "dismiss", "since": now, "runId": run["runId"], "step": run["step"],
+                                   "projectPath": run["projectPath"]}
+            self.note("crash", f"Premiere crashed at step {run['step']} of {run['steps']} ({run['action']}); reopening it")
+            self.ask(f"crash-info-{int(now)}", "Premiere crashed - StyleCut is reopening it",
+                     f"At step {run['step']} of {run['steps']} ({run['action']}). The run carries on from the last saved step.",
+                     ["OK", "Stop the run"], obs)
+        ph = rec["phase"]
+        if ph == "dismiss":
+            if procs.get("crashReporter") and self._job(rec, "dismiss_crash_report", 40) == "running":
+                return True
+            rec["phase"], rec["phaseAt"] = "reopen", now
+            return True
+        if ph == "reopen":
+            if procs.get("premiere"):
+                rec.setdefault("upAt", now)
+                if now - rec["upAt"] >= 45:      # Premiere needs ~45 s to open the project
+                    rec["phase"] = "dialogs"
+                return True
+            path = rec.get("projectPath") or ""
+            if not rec.get("openedAt"):
+                if not (path.endswith(".prproj") and Path(path).exists() and "(Beta)" not in path):
+                    self.ask("crash-noproject", "Premiere crashed and StyleCut does not know which project to reopen",
+                             f"Recorded path: {path or 'none'}. Open the project, then press Run UI Assist.", ["OK"], obs)
+                    self.recovery = None
+                    return False
+                self.opener(path)
+                rec["openedAt"] = now
+                self.note("action", f"reopened {Path(path).name} in Premiere Pro 2027")
+            elif now - rec["openedAt"] > 240:
+                self.ask("crash-noopen", "Premiere did not open again after the crash", "Open it on the Mac.", ["OK"], obs)
+                self.recovery = None
+                return False
+            return True
+        if ph == "dialogs":
+            if self._job(rec, "dismiss_startup_dialogs", 30) == "running":
+                return True
+            rec["phase"] = "panel"
+            return True
+        if ph == "panel":
+            st = self._job(rec, "load_panel", 60)
+            if st == "running":
+                return True
+            if st == "failed":
+                self.ask("crash-panel", "Premiere is open again but StyleCut could not load its panel",
+                         "Load it in UXP Developer Tools; the run carries on by itself.", ["OK"], obs)
+            if self._job(rec, "dock_panel", 40) == "running":
+                return True
+            rec["phase"], rec["resumeFrom"] = "resume", now
+            return True
+        if ph == "resume":
+            if run["runId"] != rec["runId"] and run["resumed"] and run["state"] == "running":
+                self.note("recovered", f"the panel carries on from the first step not done (was at step {rec['step']})")
+                self.learn("After a Premiere crash, reopening the project and loading the panel lets the run carry on.", "supervisor")
+                self.recovery = None
+                return False
+            if now - rec["resumeFrom"] > 180:
+                self.ask("crash-noresume", "Premiere is open again but the run did not carry on",
+                         "Press Run UI Assist in the StyleCut panel; finished steps are kept.", ["OK"], obs)
+                self.recovery = None
+                return False
+            return True
+        return False
+
     # --- one tick
     def tick(self) -> dict:
         now = self.clock()
+        self.read_answers()   # first: an answer can stop the run this very tick
         obs = observe(self.root, now, self.procs())
         sigs = signals(obs)
-        self.read_answers()
         run = obs["run"]
         acted = []
-        # rules that are safe to act on alone (also with no AI configured)
+        active = run["state"] == "running" and (run["updatedAgeSec"] or 1e9) < 4 * 3600
+        recovering = self.recover(obs, active)
+        # rules that are safe to act on alone (also with no AI configured); during a crash recovery only the Bridge
+        # restart (it runs the recovery's jobs)
         for s in sigs:
+            if recovering and s["kind"] not in ("bridge_down", "bridge_silent"):
+                continue
             k = s["kind"]
             if k == "unreadable_request":
                 f = s["detail"].split(" ")[0]
                 self.quarantine(f, s["detail"])
                 acted.append(k)
-            elif k in ("bridge_down", "bridge_silent") and not obs["procs"].get("crashReporter"):
+            elif k in ("bridge_down", "bridge_silent"):
                 if self.restart_bridge(s["detail"]):
                     acted.append(k)
             elif k == "queue_stuck":
@@ -381,8 +506,7 @@ class Supervisor(threading.Thread):
             self.note("signals", "; ".join(f"{s['kind']}: {s['detail']}" for s in sigs))
         self.last_sig = sig_key
         look = None
-        active = run["state"] == "running" and (run["updatedAgeSec"] or 1e9) < 4 * 3600
-        due = active and (now - self.last_ai > AI_EVERY or (changed and sigs))
+        due = active and not recovering and (now - self.last_ai > AI_EVERY or (changed and sigs))
         if due and now - self.last_ai >= AI_MIN_GAP:
             self.last_ai = now
             look = ai_look(obs, sigs, self.journal_tail(), self.lessons(), self.provider())
@@ -392,12 +516,13 @@ class Supervisor(threading.Thread):
                 self.learn(look["lesson"], "ai", look["situation"])
                 self.act_on_look(look, obs)
         # with no AI: a person must hear about stops the rules cannot fix
-        if not (look and look.get("aiUsed")):
+        if not (look and look.get("aiUsed")) and not recovering:
             for s in sigs:
                 if s["kind"] in ("crash_dialog", "premiere_down", "failures_in_a_row", "run_stalled", "step_overdue") and active:
                     self.ask(s["kind"], self.plain_title(s["kind"]), s["detail"], self.default_options(s["kind"]), obs)
         state = {"at": _iso(now), "active": active, "step": run["step"], "steps": run["steps"], "action": run["action"],
-                 "signals": sigs, "acted": acted, "look": look if look and look.get("aiUsed") else None}
+                 "signals": sigs, "acted": acted, "look": look if look and look.get("aiUsed") else None,
+                 "recovery": {k: v for k, v in (self.recovery or {}).items() if k != "jobs"} or None}
         atomic_write_json(self.dir / "state.json", state)
         return state
 

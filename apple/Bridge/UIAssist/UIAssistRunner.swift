@@ -111,6 +111,142 @@ final class UIAssistRunner: ObservableObject {
         if let d = try? JSONSerialization.data(withJSONObject: hb, options: [.sortedKeys]) {
             try? d.write(to: uiassistDir.appendingPathComponent("bridge.json"), options: .atomic)
         }
+        if current == nil { await runMaintenance() }
+    }
+
+    // MARK: crash recovery jobs for the supervisor (docs/SUPERVISOR.md)
+
+    /// The supervisor writes .backend/uiassist/maintenance/<id>.json {"id", "action"}; the Bridge answers in
+    /// <id>.result.json {"id", "ok", "detail"}. Actions: dismiss_crash_report, dismiss_startup_dialogs, load_panel,
+    /// dock_panel. Only these buttons are ever pressed: "Don't Send" (Adobe's crash reporter: reports are never sent),
+    /// "Ignore" (macOS's "quit unexpectedly"), "OK" (Premiere's notices), "Load" (UXP Developer Tools).
+    private func runMaintenance() async {
+        let dir = uiassistDir.appendingPathComponent("maintenance")
+        let fm = FileManager.default
+        guard let f = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
+            .filter({ $0.pathExtension == "json" && !$0.lastPathComponent.hasSuffix(".result.json") })
+            .sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).first else { return }
+        let obj = (try? JSONSerialization.jsonObject(with: Data(contentsOf: f))) as? [String: Any] ?? [:]
+        try? fm.removeItem(at: f)
+        let id = obj["id"] as? String ?? f.deletingPathExtension().lastPathComponent
+        let action = obj["action"] as? String ?? ""
+        current = (id, "maintenance:" + action, "", Date())
+        Self.acting = true
+        defer { current = nil; Self.acting = false }
+        var ok = false, detail = ""
+        switch action {
+        case "dismiss_crash_report": (ok, detail) = dismissCrashReports()
+        case "dismiss_startup_dialogs": (ok, detail) = dismissStartupDialogs()
+        case "load_panel": (ok, detail) = await loadPanel()
+        case "dock_panel": (ok, detail) = await dockPanel()
+        default: detail = "unknown action \(action)"
+        }
+        status = "recovery \(action): \(ok ? "done" : "not done") — \(detail)"
+        let out: [String: Any] = ["id": id, "action": action, "ok": ok, "detail": detail]
+        if let d = try? JSONSerialization.data(withJSONObject: out) {
+            try? d.write(to: dir.appendingPathComponent("\(id).result.json"), options: .atomic)
+        }
+    }
+
+    private static func norm(_ s: String) -> String { s.replacingOccurrences(of: "\u{2019}", with: "'").lowercased() }
+
+    /// Presses the first button titled one of `names` in any window of `app`; returns what was pressed and the titles seen.
+    private static func pressAny(_ names: [String], in app: NSRunningApplication, depth: Int = 10) -> (pressed: String?, seen: [String]) {
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        var seen: [String] = []
+        for w in (Input.attr(ax, kAXWindowsAttribute as String) as? [AXUIElement]) ?? [] {
+            for b in Input.descendants(of: w, role: kAXButtonRole as String, depth: depth) {
+                let t = Input.title(b)
+                if !t.isEmpty { seen.append(t) }
+                if names.map(norm).contains(norm(t)), AXUIElementPerformAction(b, kAXPressAction as CFString) == .success {
+                    return (t, seen)
+                }
+            }
+        }
+        return (nil, seen)
+    }
+
+    private func dismissCrashReports() -> (Bool, String) {
+        var done: [String] = []
+        for app in NSWorkspace.shared.runningApplications {
+            let id = app.bundleIdentifier ?? "", name = app.localizedName ?? ""
+            let path = app.bundleURL?.path ?? ""
+            // Adobe's crash dialog for Premiere Pro 2027 only (not the Beta's, not Adobe's windowless crash helpers)
+            if path.hasSuffix("Adobe Premiere Pro 2027.app/Contents/AdobeCrashReport.app") || path.hasSuffix("Adobe Crash Reporter.app") {
+                let r = Self.pressAny(["Don't Send", "Don't send"], in: app)
+                done.append("\(name): \(r.pressed ?? "no Don't Send button (saw \(r.seen.joined(separator: ", ")))")")
+            } else if id == "com.apple.ProblemReporter" || id == "com.apple.CrashReporter" {
+                // macOS's "quit unexpectedly": "Ignore", or "OK" (live: Hide Details, OK, Reopen); never "Report…"
+                let r = Self.pressAny(["Ignore", "OK"], in: app)
+                done.append("\(name): \(r.pressed ?? "no Ignore/OK button (saw \(r.seen.joined(separator: ", ")))")")
+            }
+        }
+        return (!done.isEmpty && !done.contains { $0.contains(": no ") }, done.isEmpty ? "no crash reporter open" : done.joined(separator: "; "))
+    }
+
+    private func dismissStartupDialogs() -> (Bool, String) {
+        guard let app = premiereApp() else { return (false, "Premiere is not running") }
+        var pressed: [String] = []
+        for _ in 0..<4 {
+            let r = Self.pressAny(["OK"], in: app)
+            guard let p = r.pressed else { break }
+            pressed.append(p)
+        }
+        return (true, pressed.isEmpty ? "no notice open" : "pressed \(pressed.joined(separator: ", "))")
+    }
+
+    private func loadPanel() async -> (Bool, String) {
+        let bid = "com.adobe.uxp.devtools.app"
+        var app = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == bid }
+        if app == nil, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
+            _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            for _ in 0..<20 where app == nil {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                app = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == bid }
+            }
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+        }
+        guard let udt = app else { return (false, "UXP Developer Tools is not installed") }
+        // an Electron app: its controls reach Accessibility only once asked for (AXManualAccessibility), and deep
+        AXUIElementSetAttributeValue(AXUIElementCreateApplication(udt.processIdentifier), "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        var lastSeen: [String] = []
+        for _ in 0..<10 {
+            let r = Self.pressAny(["Load"], in: udt, depth: 30)
+            lastSeen = r.seen
+            if r.pressed != nil {
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                return (true, "pressed Load in UXP Developer Tools")
+            }
+            if r.seen.contains("Unload") { return (true, "the panel is already loaded") }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        return (false, "no Load button in UXP Developer Tools (saw \(lastSeen.prefix(12).joined(separator: ", ")))")
+    }
+
+    /// A freshly loaded panel floats over Effect Controls (where masks are moved onto Opacity): dock it as a tab next
+    /// to Properties, as the editor's layout has it. Found by reading the screen; nothing is dragged if it is docked.
+    private func dockPanel() async -> (Bool, String) {
+        guard let app = premiereApp() else { return (false, "Premiere is not running") }
+        guard await Input.bringToFront(app) else { return (false, "Premiere did not come to the front") }
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        guard let shot = await captureScreen() else { return (false, "no screen capture") }
+        let texts = Self.allText(in: shot)
+        guard let props = texts.filter({ $0.text == "Properties" }).min(by: { $0.rect.minY < $1.rect.minY }) else {
+            return (false, "the Properties panel is not on screen")
+        }
+        let tabs = texts.filter { $0.text == "StyleCut" }
+        if tabs.contains(where: { abs($0.rect.midY - props.rect.midY) < 12 && abs($0.rect.minX - props.rect.maxX) < 160 }) {
+            return (true, "already docked next to Properties")
+        }
+        guard let tab = tabs.min(by: { $0.rect.minY < $1.rect.minY }) else { return (false, "the StyleCut panel is not on screen") }
+        let to = UIPoint(x: props.rect.minX + 200, y: props.rect.midY + 250)
+        Input.drag(from: UIPoint(x: tab.rect.midX, y: tab.rect.midY), to: to)
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        guard let after = await captureScreen() else { return (true, "dragged the panel onto Properties") }
+        let docked = Self.allText(in: after).filter { $0.text == "StyleCut" }
+            .contains { abs($0.rect.midY - props.rect.midY) < 12 && abs($0.rect.minX - props.rect.maxX) < 160 }
+        return (docked, docked ? "docked next to Properties" : "dragged the panel but it is not docked next to Properties")
     }
 
     /// The screen at most 1600 px wide as a JPEG (enough to read Premiere's panels; small enough to send to the AI).

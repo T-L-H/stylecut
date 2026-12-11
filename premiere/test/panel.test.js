@@ -255,6 +255,46 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
     } finally { clearInterval(bridgeA); }
   }
 
+  // ---- crash recovery: every step saves the project and writes a checkpoint; after a crash (run.json still "running")
+  // the panel carries on from the first step not done, and never runs a finished step again.
+  {
+    const { pendingResume } = require("../src/uiassist");
+    const sent = [];
+    const bridgeR = setInterval(() => {
+      if (!fs.existsSync(inbox)) return;
+      for (const f of fs.readdirSync(inbox).filter((x) => x.endsWith(".json"))) {
+        const req = JSON.parse(fs.readFileSync(path.join(inbox, f), "utf-8"));
+        fs.unlinkSync(path.join(inbox, f));
+        fs.mkdirSync(outbox, { recursive: true });
+        if (!req.lookOnly) sent.push(req);
+        fs.writeFileSync(path.join(outbox, `${req.requestId}.json`), JSON.stringify(req.lookOnly
+          ? { requestId: req.requestId, status: "done", detail: "person detected", subjectShare: 0.2, onPersonDetected: true }
+          : { requestId: req.requestId, status: "done", detail: "Object Mask created", maskSeen: true }));
+      }
+    }, 50);
+    try {
+      const masks = res.uiAssist.filter((u) => u.action === "object_mask").slice(0, 1);
+      const done = { ...masks[0], slotId: "done-before-crash", status: "unverified" };
+      const todo = { ...masks[0], status: "pending" };
+      const crashed = { ...res, uiAssist: [done, todo] };
+      const proj = await require("premierepro").Project.getActiveProject();
+      const saves0 = proj.saves || 0;
+      // the panel died mid-run: run.json says running, the checkpoint is fresh
+      fs.writeFileSync(path.join(root, ".backend", "uiassist", "run.json"), JSON.stringify({ state: "running" }));
+      fs.writeFileSync(path.join(root, ".backend", "uiassist", "resume.json"),
+                       JSON.stringify({ result: crashed, referenceSequenceId: ref.guid.toString(), songId: "s1", at: new Date().toISOString() }));
+      const cp = await pendingResume(root);
+      assert.ok(cp && cp.songId === "s1");
+      await runUIAssist(root, cp.result, plan, cp.referenceSequenceId, { resume: true, resumeInfo: { songId: "s1" } });
+      assert.deepStrictEqual(sent.map((r) => r.slotId), [todo.slotId], "only the step not done runs again");
+      assert.ok((proj.saves || 0) - saves0 >= 2, "saved at the start and after the step");
+      const run = JSON.parse(fs.readFileSync(path.join(root, ".backend", "uiassist", "run.json"), "utf-8"));
+      assert.strictEqual(run.state, "done");
+      assert.ok(run.resumed);
+      assert.strictEqual(await pendingResume(root), null, "a finished run is not resumed again");
+    } finally { clearInterval(bridgeR); }
+  }
+
   // ---- words the API cannot read: the Bridge reads them on screen, the backend picks the new words, the Bridge types
   const wordClip = gen.video[1].getTrackItems(1)[0];
   const typedReqs = [];

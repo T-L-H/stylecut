@@ -776,24 +776,43 @@ async function generateAll(prog) {
     }
 }
 
-Object.assign(actions, {
-  "send-approval": (el) => sendForApproval(S.plans.filter((x) => x.songId === el.dataset.song)),
-  "send-approval-all": () => sendForApproval(S.plans.filter((x) => x.result && (!x.approval || x.approval.startsWith("Not sent") || x.approval.startsWith("Needs changes")))),
-  "ui-assist": (el) => task("UI Assist", async (prog) => {
-    const p = S.plans.find((x) => x.songId === el.dataset.song);
+
+// After a crash the supervisor reopens Premiere and loads this panel: carry on with the run it was in the middle of.
+async function resumeUIAssistIfNeeded() {
+  const root = S.settings.root || (S.dir && deriveRoot(S.dir));
+  if (!root) return;
+  const cp = await require("./src/uiassist").pendingResume(root);
+  if (!cp) return;
+  if (cp.productionDir && cp.productionDir !== S.dir) { try { await loadProduction(cp.productionDir); } catch (e) { return; } }
+  let p = S.plans.find((x) => x.songId === cp.songId);
+  if (!p) { p = { songId: cp.songId, planId: cp.planId, plan: null }; S.plans.push(p); }
+  p.result = cp.result;
+  toast("Premiere stopped during UI Assist: carrying on from the first step not done.");
+  await uiAssistTask(p, { resume: true, referenceSequenceId: cp.referenceSequenceId });
+}
+
+function uiAssistTask(p, { resume = false, referenceSequenceId = S.reference && S.reference.sequenceId } = {}) {
+  return task("UI Assist", async (prog) => {
     // Words Premiere's API cannot read: the Bridge reads them on screen, the backend picks this song's words.
     const chooseWords = async (u, seen) => {
       try {
-        return await (await backend()).run("master_word", { productionDir: S.dir, planPath: storage.join(S.dir, "Metadata", "Plans", `${p.plan.planId}.json`), slotId: u.slotId, seen });
+        return await (await backend()).run("master_word", { productionDir: S.dir, planPath: storage.join(S.dir, "Metadata", "Plans", `${p.plan ? p.plan.planId : p.planId}.json`), slotId: u.slotId, seen });
       } catch (e) { u.detail = e.message; return null; }
     };
     const root = S.settings.root || deriveRoot(S.dir);
     // The watcher: Claude looks at the Bridge's picture of each step the rules could not verify (when ai.json allows it).
     const watch = async (steps) => (await backend()).run("watch_steps", { root, steps });
-    await runUIAssist(root, p.result, p.plan, S.reference.sequenceId, { onProgress: prog, chooseWords, watch });
+    await runUIAssist(root, p.result, p.plan, referenceSequenceId, { onProgress: prog, chooseWords, watch, resume,
+                                                                     resumeInfo: { productionDir: S.dir, songId: p.songId, planId: p.plan && p.plan.planId } });
     const left = p.result.uiAssist.filter((u) => u.status !== "verified").length;
     toast(left ? `${left} clip(s) still need attention (see list).` : "All UI assist steps verified.", left > 0);
-  }),
+  });
+}
+
+Object.assign(actions, {
+  "send-approval": (el) => sendForApproval(S.plans.filter((x) => x.songId === el.dataset.song)),
+  "send-approval-all": () => sendForApproval(S.plans.filter((x) => x.result && (!x.approval || x.approval.startsWith("Not sent") || x.approval.startsWith("Needs changes")))),
+  "ui-assist": (el) => uiAssistTask(S.plans.find((x) => x.songId === el.dataset.song)),
   "sync-all": () => task("Sync", async (prog) => {
     const b = await backend();
     const takes = S.prod.takes.filter((t) => t.status !== "rejected");
@@ -1081,6 +1100,7 @@ document.addEventListener("change", (ev) => {
   // the guided test's current step, same card as on the phone (tools/e2e_walkthrough.py); hidden when none is open
   require("./src/testCard").mount(document.getElementById("test-card"), () => (S.settings && S.settings.root) || deriveRoot(S.dir));
   writeDiagnostics();
+  resumeUIAssistIfNeeded().catch((e) => toast(`Could not carry on after the crash: ${e.message}`, true));
 })();
 
 // Exports a preview of each generated sequence and asks the phone to watch it (src/approval.js).
