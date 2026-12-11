@@ -180,7 +180,9 @@ def test_stop_the_run_on_the_phone_stops_recovery_and_resume(tmp_path):
     (answers / f"{item_id}.json").write_text(json.dumps({"itemId": item_id, "choice": "option:Stop the run", "answeredAt": "x"}))
     st = s.tick()
     assert st["recovery"] is None and not (ua / "resume.json").exists()
-    assert json.loads((ua / "run.json").read_text())["state"] == "stopped"
+    # run 14: the panel reads control.json, never run.json, so the stop goes there
+    ctl = json.loads((ua / "control.json").read_text())
+    assert ctl["stop"] is True and ctl["stopBy"] == "the editor, on the phone"
 
 
 def test_crash_recovery_never_opens_a_beta_or_missing_project(tmp_path):
@@ -213,7 +215,7 @@ def test_ai_look_sees_the_screen_acts_asks_and_learns(tmp_path):
     s.tick()
     assert "After a mask is moved onto Opacity" in ai.calls[-1]["user"]
     item = next((tmp_path / ".backend" / "review" / "items").glob("sup-*.json"))
-    assert json.loads(item.read_text())["options"] == ["Wait", "Skip this step"]
+    assert json.loads(item.read_text())["options"] == ["Wait", "Skip this step", "Stop the run"]
 
 
 def test_phone_answer_becomes_lesson_and_action(tmp_path):
@@ -254,3 +256,40 @@ def test_no_fallback_question_between_ai_looks(tmp_path):
     setup(tmp_path / "noai", run={**RUNNING, "done": ["unverified", "unverified", "unverified"]}, hb=ALIVE)
     s2.tick()
     assert list((tmp_path / "noai" / ".backend" / "review" / "items").glob("sup-*.json"))
+
+
+def test_ai_stops_a_run_whose_mask_failed_and_says_so_on_the_phone(tmp_path):
+    # run 14: masks 2 and 3 were not made; the AI saw it but could only ask, and the run went on for 50 steps
+    ua = setup(tmp_path, run={**RUNNING, "runId": "run14", "action": "object_mask", "waitingFor": "m2",
+                              "waitingSince": iso(NOW - 60), "waitMs": 445000},
+               hb={**ALIVE, "acting": {"requestId": "m2", "since": iso(NOW - 60)},
+                   "status": "object_mask: needs_user, no new Object Mask appeared"},
+               taken=[("m2.json", good_req("m2", action="object_mask"))])
+    (ua / "control.json").write_text(json.dumps({"skip": "old", "reason": "x"}))
+    ai = FakeAI({"situation": "mask step 2 ended with no mask", "diagnosis": "the three performers cannot come out",
+                 "action": "stop_run", "question": "", "options": [], "lesson": "", "confidence": 0.9})
+    s = sup(tmp_path, provider=ai)
+    s.tick()
+    ctl = json.loads((ua / "control.json").read_text())
+    assert ctl["stop"] is True and ctl["stopBy"] == "the supervisor" and ctl["skip"] == "old"
+    items = [json.loads(p.read_text()) for p in (tmp_path / ".backend" / "review" / "items").glob("sup-*.json")]
+    assert [i["title"] for i in items] == ["StyleCut stopped the run"]
+    assert "openQuestions" in ai.calls[0]["user"]
+
+
+def test_ai_not_sure_enough_to_stop_asks_instead(tmp_path):
+    ua = setup(tmp_path, run={**RUNNING, "runId": "r"}, hb=ALIVE)
+    ai = FakeAI({"situation": "odd screen", "diagnosis": "maybe stuck", "action": "stop_run",
+                 "question": "Stop the run?", "options": ["Keep going"], "lesson": "", "confidence": 0.4})
+    sup(tmp_path, provider=ai).tick()
+    assert not (ua / "control.json").exists()
+    item = json.loads(next((tmp_path / ".backend" / "review" / "items").glob("sup-*.json")).read_text())
+    assert item["options"] == ["Keep going", "Stop the run"]
+
+
+def test_open_questions_of_this_run_are_shown_with_their_age(tmp_path):
+    setup(tmp_path, run={**RUNNING, "runId": "r"}, hb=ALIVE)
+    s = sup(tmp_path)
+    s.ask("k", "No mask appeared. What should I do?", "", ["Retry", "Stop the run"], observe(tmp_path, NOW - 400, UP))
+    q = observe(tmp_path, NOW, UP)["openQuestions"]
+    assert len(q) == 1 and q[0]["title"].startswith("No mask appeared")

@@ -119,3 +119,22 @@ test("a word its transition covers entirely is measured on its last frame", asyn
   const r = await settledFrame(seq, u, ask);
   assert.ok(r && r.lastFrame && r.t > u.endSec - 1.5 / 60, JSON.stringify(r));
 });
+
+test("a stop asked by the panel, the phone or the supervisor ends the run; an older stop does not (run 14)", async () => {
+  const fs = require("fs"), os = require("os"), path = require("path");
+  const { requestStop, _internal: { stopWatcher } } = require("../src/uiassist");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "stylecut-stop-"));
+  fs.mkdirSync(path.join(root, ".backend", "uiassist"), { recursive: true });
+  const ctl = path.join(root, ".backend", "uiassist", "control.json");
+  // a stop left over from an earlier run is ignored
+  fs.writeFileSync(ctl, JSON.stringify({ skip: "abc", stop: true, stopAt: "2020-01-01T00:00:00.000Z" }));
+  const sig = stopWatcher(root, new Date().toISOString(), null, 60000);
+  await sig.check();
+  assert.strictEqual(sig.aborted, false);
+  await requestStop(root, "Stop pressed in the StyleCut panel", "the editor");
+  await sig.check();
+  sig.dispose();
+  assert.strictEqual(sig.aborted, true);
+  assert.match(sig.reason, /the editor: Stop pressed/);
+  assert.strictEqual(JSON.parse(fs.readFileSync(ctl, "utf8")).skip, "abc");   // the supervisor's skip is kept
+});

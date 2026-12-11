@@ -56,6 +56,31 @@ async function supervisorSkip(outboxPath) {
   return c && c.skip === id ? (c.reason || "the supervisor stopped waiting for this step") : null;
 }
 
+// Stop: the panel's Stop button, a "Stop the run" answer on the phone and the supervisor all write
+// {stop: true, stopReason, stopBy, stopAt} into uiassist/control.json; the run polls it and ends after the current
+// click (run 14: a run whose masks had failed could only be ended by answering every Bridge request by hand).
+async function requestStop(root, reason, by) {
+  const p = storage.join(root, ".backend", "uiassist", "control.json");
+  const c = (await safe(() => storage.readJson(p), null)) || {};
+  await storage.writeJson(p, { ...c, stop: true, stopReason: reason, stopBy: by, stopAt: new Date().toISOString() });
+}
+
+// A signal (like AbortSignal: .aborted) that turns on when a stop asked after `since` shows up in control.json, or
+// when `outer` is aborted. dispose() ends the polling.
+function stopWatcher(root, since, outer, everyMs = 1000) {
+  const sig = { aborted: false, reason: null };
+  const check = async () => {
+    if (sig.aborted) return;
+    if (outer && outer.aborted) { sig.aborted = true; sig.reason = outer.reason || "cancelled"; return; }
+    const c = await safe(() => storage.readJson(storage.join(root, ".backend", "uiassist", "control.json")), null);
+    if (c && c.stop && (!c.stopAt || c.stopAt >= since)) { sig.aborted = true; sig.reason = `${c.stopBy || "someone"}: ${c.stopReason || "stop asked"}`; }
+  };
+  const timer = setInterval(check, everyMs);
+  sig.check = check;
+  sig.dispose = () => clearInterval(timer);
+  return sig;
+}
+
 async function waitForResult(outboxPath, timeoutMs, signal) {
   const end = Date.now() + timeoutMs;
   const id = String(outboxPath).split("/").pop().replace(/\.json$/, "");
@@ -557,7 +582,16 @@ async function runUIAssist(root, result, plan, referenceSequenceId, opts = {}) {
     }
     return false;
   } : null;
-  await runPass(root, result, plan, referenceSequenceId, { ...opts, watchStep });
+  const since = new Date().toISOString();
+  const stop = root ? stopWatcher(root, since, opts.signal) : opts.signal;
+  try {
+    await runPass(root, result, plan, referenceSequenceId, { ...opts, watchStep, signal: stop });
+  } finally {
+    if (stop && stop.dispose) stop.dispose();
+  }
+  if (stop && stop.aborted) {
+    for (const u of result.uiAssist || []) if (u.status === "pending") { u.status = "skipped"; u.detail = `stopped (${stop.reason})`; }
+  }
   return result.uiAssist;
 }
 
@@ -609,6 +643,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
     }
   }
   for (let i = 0; i < items.length; i++) {
+    if (signal && signal.aborted) break;
     const u = items[i];
     await journal(root, { step: i + 1, action: u.action, slotId: u.slotId, atSec: u.atSec, stepSince: new Date().toISOString(),
                           waitingFor: null, done: items.slice(0, i).map((x) => x.status) });
@@ -829,7 +864,8 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
   } finally {
     const count = {};
     for (const x of items) count[x.status] = (count[x.status] || 0) + 1;
-    await journal(root, { state: signal && signal.aborted ? "cancelled" : "done", waitingFor: null, finishedAt: new Date().toISOString(), result: count });
+    await journal(root, { state: signal && signal.aborted ? "cancelled" : "done", waitingFor: null, finishedAt: new Date().toISOString(), result: count,
+                          stoppedBy: signal && signal.aborted ? signal.reason || "cancelled" : undefined });
   }
   return result.uiAssist;
 }
@@ -1024,4 +1060,4 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
   return lines;
 }
 
-module.exports = { runUIAssist, handleAnswers, maskAtPoint, pendingResume, _internal: { maskPhaseMissing, centreMove, wordBoxOk, sameBox, settledFrame, rankMaskFrames, wordFactor } };
+module.exports = { runUIAssist, requestStop, handleAnswers, maskAtPoint, pendingResume, _internal: { stopWatcher, maskPhaseMissing, centreMove, wordBoxOk, sameBox, settledFrame, rankMaskFrames, wordFactor } };

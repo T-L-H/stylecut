@@ -12,7 +12,9 @@ Files (all under <root>/.backend/):
   uiassist/live/screen.jpg  the screen every 20 s while a run is on
   uiassist/run.json         the panel's journal: step i of n, waitingFor, waitingSince, waitMs, state
   uiassist/inbox|outbox     requests / results; uiassist/taken: copies of requests the Bridge picked up
-  uiassist/control.json     written here: {"skip": requestId, "reason"} makes the panel stop waiting for that step
+  uiassist/control.json     written here: {"skip": requestId, "reason"} makes the panel stop waiting for that step;
+                            {"stop": true, "stopReason", "stopBy", "stopAt"} ends the run after the current click (the
+                            panel's Stop button and a "Stop the run" answer on the phone write the same)
   supervisor/state.json     what the supervisor thinks now (for the panel and the phone)
 """
 from __future__ import annotations
@@ -37,7 +39,8 @@ log = logging.getLogger("stylecut.supervisor")
 # one is unreadable for the Bridge (live run 11).
 REQUIRED_FIELDS = ("requestId", "action", "sequenceId", "referenceSequenceId", "slotId", "atSec", "trackIndex",
                    "frameWidth", "frameHeight")
-ACTIONS = ["none", "wait", "restart_bridge", "requeue_step", "skip_step", "ask_user"]
+ACTIONS = ["none", "wait", "restart_bridge", "requeue_step", "skip_step", "ask_user", "stop_run"]
+STOP_CONFIDENCE = 0.7       # the AI stops a run on its own only when at least this sure
 
 BRIDGE_APP_DEFAULT = Path.home() / "stylecut/apple/build/Build/Products/Debug/StyleCutBridge.app"
 PREMIERE_PROC = "Premiere Pro 2027.app/Contents/MacOS/Adobe Premiere Pro 2027"
@@ -100,6 +103,14 @@ def observe(root: Path, now: float, procs: dict) -> dict:
     waiting = run.get("waitingFor")
     waiting_since = _parse(run.get("waitingSince"))
     screen = ua / "live" / "screen.jpg"
+    # the supervisor's own phone questions nobody has answered yet (run 14: two went unanswered for 40 minutes)
+    open_q = []
+    idir = root / ".backend" / "review" / "items"
+    for f in sorted(idir.glob("sup-*.json")) if idir.exists() else []:
+        it = _read(f) or {}
+        at = _parse(it.get("createdAt"))
+        if it.get("state") == "open" and at and (it.get("context") or {}).get("run", {}).get("runId") == run.get("runId"):
+            open_q.append({"title": it.get("title"), "ageSec": round(now - at, 1)})
     return {
         "now": _iso(now), "procs": procs,
         "bridge": {"heartbeatAgeSec": round(now - hb_at, 1) if hb_at else None, "acting": hb.get("acting"),
@@ -114,6 +125,7 @@ def observe(root: Path, now: float, procs: dict) -> dict:
                 "answered": bool(waiting and (ua / "outbox" / f"{waiting}.json").exists()),
                 "inTaken": bool(waiting and (ua / "taken" / f"{waiting}.json").exists()),
                 "projectPath": run.get("projectPath"), "resumed": bool(run.get("resumed"))},
+        "openQuestions": sorted(open_q, key=lambda q: -q["ageSec"])[:5],
         "screen": str(screen) if screen.exists() else None,
     }
 
@@ -188,7 +200,13 @@ LOOK_SYSTEM = (
     "single best next move (action): none (all fine), wait (busy - e.g. Premiere's header spinner, tracking in "
     "progress), restart_bridge (the Bridge hangs or is gone), requeue_step (the Bridge lost the request the panel "
     "waits for), skip_step (this step cannot work now; the run should go on), ask_user (a person must look: a crash, a "
-    "dialog, a wrong sequence, anything you are unsure of). Asking is welcome: the editor answers on the phone and the "
+    "dialog, a wrong sequence, anything you are unsure of), stop_run (end the run after the current click: going on "
+    "is pointless or harmful). The Object Masks come first in a run and are the heart of the edit (several copies "
+    "of the performer layered in one take): when a mask step ends with no mask made (needs_user, 'no new Object "
+    "Mask appeared') and the run moves on or would move on to other steps, that result is lost, so choose stop_run, "
+    "not wait. Also choose stop_run when one of your questions (openQuestions) has been open over 5 minutes with no "
+    "answer and waiting cannot fix what you asked about. Finished steps are kept; the editor carries on later. "
+    "Asking is welcome: the editor answers on the phone and the "
     "answers teach you. When you ask, write one short plain question and 2-4 short options. lesson: one sentence worth "
     "remembering for later runs, or empty. You never change the editor's edit, never suggest other effects or styles, "
     "never press Esc, never answer macOS permission or password prompts, never send crash reports. Reply with JSON only."
@@ -238,6 +256,7 @@ class Supervisor(threading.Thread):
         self.asked: dict[str, float] = {}
         self.requeued: set[str] = set()
         self.skipped: set[str] = set()
+        self.stopped: set = set()   # runIds this supervisor already stopped
 
     # --- memory
     def provider(self):
@@ -305,12 +324,28 @@ class Supervisor(threading.Thread):
         self.note("action", f"queued request {rid[:8]} again (the Bridge had lost it)")
         return True
 
+    def control(self, **patch):
+        """Merge into uiassist/control.json (a skip must not wipe out a stop, nor a stop a skip)."""
+        cur = _read(self.ua / "control.json") or {}
+        atomic_write_json(self.ua / "control.json", {**cur, **patch})
+
     def skip(self, rid: str, why: str):
         if rid in self.skipped:
             return
         self.skipped.add(rid)
-        atomic_write_json(self.ua / "control.json", {"skip": rid, "reason": why, "at": _iso(self.clock())})
+        self.control(skip=rid, reason=why, at=_iso(self.clock()))
         self.note("action", f"told the panel to stop waiting for {rid[:8]}: {why}")
+
+    def stop_run(self, why: str, by: str = "the supervisor") -> bool:
+        run = _read(self.ua / "run.json") or {}
+        if run.get("state") != "running" or run.get("runId") in self.stopped:
+            return False
+        self.stopped.add(run.get("runId"))
+        self.recovery = None
+        self.control(stop=True, stopReason=why, stopBy=by, stopAt=_iso(self.clock()))
+        (self.ua / "resume.json").unlink(missing_ok=True)
+        self.note("action", f"stopped the run ({by}): {why}")
+        return True
 
     def ask(self, key: str, title: str, detail: str, options: list[str], obs: dict) -> str | None:
         now = self.clock()
@@ -348,13 +383,9 @@ class Supervisor(threading.Thread):
             run = (item.get("context") or {}).get("run") or {}
             if "restart" in low and self.restart_bridge("the editor said so on the phone"):
                 outcome = "restarted the Bridge"
-            elif "stop the run" in low:
-                self.recovery = None
-                runf = self.ua / "run.json"
-                cur = _read(runf) or {}
-                atomic_write_json(runf, {**cur, "state": "stopped", "stoppedBy": "the editor, on the phone"})
-                (self.ua / "resume.json").unlink(missing_ok=True)
-                outcome = "stopped the run"
+            elif "stop" in low and "run" in low:
+                # run 14: this used to only rewrite run.json, which the panel never reads, so the run went on
+                outcome = "stopped the run" if self.stop_run("the editor answered on the phone", "the editor, on the phone") else "the run had already ended"
             elif "skip" in low and run.get("waitingFor"):
                 self.skip(run["waitingFor"], "the editor said to skip it on the phone")
                 outcome = "skipped the step"
@@ -477,7 +508,8 @@ class Supervisor(threading.Thread):
         sigs = signals(obs)
         run = obs["run"]
         acted = []
-        active = run["state"] == "running" and (run["updatedAgeSec"] or 1e9) < 4 * 3600
+        # a run stopped here stays stopped (no crash recovery) even before the panel writes "cancelled"
+        active = run["state"] == "running" and (run["updatedAgeSec"] or 1e9) < 4 * 3600 and run.get("runId") not in self.stopped
         recovering = self.recover(obs, active)
         # rules that are safe to act on alone (also with no AI configured); during a crash recovery only the Bridge
         # restart (it runs the recovery's jobs)
@@ -538,7 +570,17 @@ class Supervisor(threading.Thread):
             self.requeue(run["waitingFor"])
         elif a == "skip_step" and run["waitingFor"]:
             self.skip(run["waitingFor"], look["diagnosis"] or "the AI judged this step cannot work now")
+        elif a == "stop_run":
+            if look["confidence"] >= STOP_CONFIDENCE:
+                self.stop_run(look["diagnosis"] or look["situation"] or "the AI judged going on pointless")
+                self.ask(f"stopped:{run.get('runId')}", "StyleCut stopped the run",
+                         f"{look['situation']} {look['diagnosis']}".strip() + " Finished steps are kept; press Run UI Assist to carry on.",
+                         ["OK"], obs)
+                return
+            a = "ask_user"   # not sure enough to stop alone: ask instead
         if a == "ask_user" or (look["question"] and look["confidence"] < 0.6):
+            if not look["options"] or not any("stop" in o.lower() for o in look["options"]):
+                look["options"] = (look["options"] or ["Keep going", "Skip this step"])[:3] + ["Stop the run"]
             q = look["question"] or look["diagnosis"] or look["situation"]
             self.ask(f"ai:{q[:60]}", q, f"{look['situation']} {look['diagnosis']}".strip(),
                      look["options"] or ["Keep going", "Skip this step", "Restart the Bridge", "I'll fix it on the Mac"], obs)

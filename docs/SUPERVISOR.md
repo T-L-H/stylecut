@@ -33,7 +33,7 @@ panel crashes. Every 5 s it gathers facts; on anything new or every 90 s during 
        ├─ AI (Claude with vision): the screen + facts + signals + recent journal + lessons
        │   → situation, diagnosis, one action, optional question for the phone, optional lesson
        └─ acts (only recovery, never the edit):
-            wait · restart_bridge · unblock_queue · retry_step · skip_step · reopen_project · ask_user
+            wait · restart_bridge · unblock_queue · retry_step · skip_step · reopen_project · ask_user · stop_run
  panel  <──reads── .backend/uiassist/control.json   (retry / skip the current step)
  phone  <──────── .backend/review/items/<id>.json    (kind confirm/choose, with the screen; answers come back)
  memory ────────> .backend/supervisor/journal.jsonl  (every look and decision)
@@ -67,3 +67,16 @@ panel crashes. Every 5 s it gathers facts; on anything new or every 90 s during 
    At most 3 recoveries in 2 hours, then it stops and asks. Bridge jobs: uiassist/maintenance/<id>.json -> <id>.result.json.
 3. Learning: lessons turn into rules (e.g. "after an Opacity move wait for the header spinner"), checked against
    later runs; the phone shows what it learned.
+
+## Stopping a run (run 14)
+
+One stop for everyone: the panel's **Stop UI Assist** button, a "Stop the run" answer on the phone and the supervisor
+all merge `{"stop": true, "stopReason", "stopBy", "stopAt"}` into `uiassist/control.json`. The panel polls it every
+second and ends the run after the current click; steps not reached are marked "stopped (…)" and the next Run UI Assist
+carries on from them. A stop older than the run is ignored.
+
+The supervisor's AI picks `stop_run` (acted on only at confidence ≥ 0.7, otherwise it asks) when a mask step ends with
+no mask made (the three-performers result is lost, the rest of the run is pointless) or when one of its questions has
+been open over 5 minutes with no answer and waiting cannot fix it. It then tells the phone it stopped and why. Every
+question it asks offers "Stop the run". The panel also stops by itself right after the mask steps when a mask is
+missing or not on Opacity.

@@ -7,7 +7,7 @@ const importer = require("./src/importer");
 const { takeSnapshot } = require("./src/snapshot");
 const { generate } = require("./src/generator");
 const { probe } = require("./src/capabilities");
-const { runUIAssist, handleAnswers } = require("./src/uiassist");
+const { runUIAssist, requestStop, handleAnswers } = require("./src/uiassist");
 const lyricsMod = require("./src/lyrics");
 const reuse = require("./src/reuse");
 const { uuid } = require("./src/util");
@@ -37,6 +37,14 @@ const pill = (c) => `<span class="pill ${esc(c)}">${esc(String(c).replace("_", "
 const fmt = (s) => (s == null ? "–" : `${Math.floor(s / 60)}:${(s % 60).toFixed(2).padStart(5, "0")}`);
 const $ = (sel) => document.querySelector(sel);
 
+// While UI Assist runs: one Stop button (ends the run after the current click; the phone and the supervisor can stop
+// it the same way).
+function stopButton() {
+  if (S.busy !== "UI Assist") return "";
+  return S.stopping ? `<div class="muted small">Stopping after the current click…</div>`
+    : `<div class="actions"><button class="ghost" data-action="stop-ui-assist">Stop UI Assist</button></div>`;
+}
+
 function toast(msg, isError = false) {
   const t = $("#toast");
   t.textContent = msg;
@@ -58,7 +66,7 @@ async function task(label, fn) {
     S.log.push({ at: new Date().toISOString(), task: label, ok: false, error: msg, thrown: e && e.message ? undefined : (() => { try { return JSON.stringify(e); } catch (x) { return String(e); } })(),
                  step: S.progressLabel || null, stack: String((e && e.stack) || new Error().stack || "").split("\n").slice(0, 8) });
   }
-  finally { S.busy = null; render(); writeDiagnostics(); }
+  finally { S.busy = null; S.stopping = false; render(); writeDiagnostics(); }
 }
 
 // A JSON report Claude (or you) can read from the Mac: <root>/.backend/panel-diagnostics.json
@@ -199,7 +207,7 @@ views.guide = () => {
         ${st.modePicker ? modePicker() : ""}
         ${st.songPicker && S.prod ? `<select id="ref-song" class="wide">${S.prod.songs.map((s) => `<option value="${s.songId}">${esc(s.name)}</option>`).join("")}</select>` : ""}
         ${st.list && st.list.length ? `<div class="list">${st.list.map((x) => `<div class="list-row"><span class="grow">${esc(x.name)}</span><span class="muted small">${esc(x.status)}</span></div>`).join("")}</div>` : ""}
-        ${S.busy && st.state === "current" ? `<div class="progress"><div style="width:${S.progress * 100}%"></div></div><div class="muted small progress-label">${esc(S.progressLabel || "")}</div>` : ""}
+        ${S.busy && st.state === "current" ? `<div class="progress"><div style="width:${S.progress * 100}%"></div></div><div class="muted small progress-label">${esc(S.progressLabel || "")}</div>${stopButton()}` : ""}
         ${st.primary || (st.secondary || []).length ? `<div class="actions">${st.primary ? btn(st.primary, "primary") : ""}${(st.secondary || []).map((b) => btn(b, "ghost")).join("")}</div>` : ""}
       </div>`}
     </div>`).join("")}
@@ -537,7 +545,7 @@ views.generate = () => {
         ${p.result.failed.map((f) => `<div class="bad">${esc(f.name || f.slotId)}: ${esc(f.error)}</div>`).join("")}
         ${(p.result.uiAssist || []).map((u) => `<div class="${u.status === "verified" ? "ok" : "warn"}">${u.action === "set_speed" ? `Speed ${Math.round(u.speed * 100)} %` : u.action === "set_text" ? `Word "${u.original || "?"}" → "${esc(u.text || "read on screen, then replaced")}"` : u.action === "replay" ? `As in your edit: ${esc(u.label || "recorded steps")}` : "Object Mask on the performer"}:
           ${esc(u.name || u.slotId)} at ${fmt(u.atSec)} — ${esc(u.status)}${u.detail ? ` (${esc(u.detail)})` : ""}${u.watcher ? `<div class="muted">Watcher: ${esc(u.watcher.tellUser || u.watcher.seen || "")}${u.retried ? " (tried again)" : ""}</div>` : ""}</div>`).join("")}
-        ${(p.result.uiAssist || []).some((u) => u.status !== "verified")
+        ${S.busy === "UI Assist" ? stopButton() : (p.result.uiAssist || []).some((u) => u.status !== "verified")
           ? `<button data-action="ui-assist" data-song="${p.songId}">Run UI Assist (StyleCut Bridge clicks for you)</button>` : ""}
         ${p.result.unsupported.slice(0, 20).map((u) => `<div class="warn">${esc(u.property)}: ${esc(u.reason)}</div>`).join("")}` : ""}</div>`
       : `<div class="card muted">${esc(songName(p.songId))}: ${esc(p.skipped || "")}</div>`).join("")}`;
@@ -804,6 +812,8 @@ function uiAssistTask(p, { resume = false, referenceSequenceId = S.reference && 
     const watch = async (steps) => (await backend()).run("watch_steps", { root, steps });
     await runUIAssist(root, p.result, p.plan, referenceSequenceId, { onProgress: prog, chooseWords, watch, resume,
                                                                      resumeInfo: { productionDir: S.dir, songId: p.songId, planId: p.plan && p.plan.planId } });
+    const stopped = p.result.uiAssist.find((u) => /^stopped/.test(u.detail || ""));
+    if (stopped) return toast(`UI Assist ${stopped.detail}. Finished steps are kept; Run UI Assist carries on.`, true);
     const left = p.result.uiAssist.filter((u) => u.status !== "verified").length;
     toast(left ? `${left} clip(s) still need attention (see list).` : "All UI assist steps verified.", left > 0);
   });
@@ -813,6 +823,12 @@ Object.assign(actions, {
   "send-approval": (el) => sendForApproval(S.plans.filter((x) => x.songId === el.dataset.song)),
   "send-approval-all": () => sendForApproval(S.plans.filter((x) => x.result && (!x.approval || x.approval.startsWith("Not sent") || x.approval.startsWith("Needs changes")))),
   "ui-assist": (el) => uiAssistTask(S.plans.find((x) => x.songId === el.dataset.song)),
+  "stop-ui-assist": async () => {
+    const root = S.settings.root || deriveRoot(S.dir);
+    if (!root || S.busy !== "UI Assist") return;
+    S.stopping = true; render();
+    await requestStop(root, "Stop pressed in the StyleCut panel", "the editor");
+  },
   "sync-all": () => task("Sync", async (prog) => {
     const b = await backend();
     const takes = S.prod.takes.filter((t) => t.status !== "rejected");

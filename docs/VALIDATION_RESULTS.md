@@ -1335,3 +1335,7 @@ the word underneath) are left alone and no longer count as misses.
   skips the rest for the next run (a failed run now costs ~15 minutes, not an hour).
 - Still open: why Premiere's mask tool stopped responding after the first mask (next: restart Premiere before the
   run, then probe a mask on NS05 V1 alone).
+- Why the supervisor did not stop it: it diagnosed the failed mask within 90 s and asked on the phone twice (16:26,
+  16:36), but it had no way to stop a run, did not know masks are the point of the edit, and had no rule for an
+  unanswered question. A "Stop the run" phone answer only rewrote run.json, which the panel never reads.
+- Fix: one shared stop (panel Stop button, phone answer, supervisor `stop_run`) through uiassist/control.json.
