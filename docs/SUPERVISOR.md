@@ -77,6 +77,6 @@ carries on from them. A stop older than the run is ignored.
 
 The supervisor's AI picks `stop_run` (acted on only at confidence ≥ 0.7, otherwise it asks) when a mask step ends with
 no mask made (the three-performers result is lost, the rest of the run is pointless) or when one of its questions has
-been open over 5 minutes with no answer and waiting cannot fix it. It then tells the phone it stopped and why. Every
+been open over 5 minutes with no answer while the run has not moved to a new step for 5 minutes (a run that keeps advancing is never stopped for a question). It then tells the phone it stopped and why. Every
 question it asks offers "Stop the run". The panel also stops by itself right after the mask steps when a mask is
 missing or not on Opacity.

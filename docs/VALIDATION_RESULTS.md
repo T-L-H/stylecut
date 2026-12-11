@@ -1359,3 +1359,13 @@ the word underneath) are left alone and no longer count as misses.
   moved only mask 3. Run stopped at step 7 through control.json (the shared stop, first live use).
 - Fix: a mask already made on its clip is never made again; masks made earlier and not yet on Opacity are moved with
   this pass's masks (or first, when none is left to make); the early stop checks them too.
+
+## Run 17 (2026-12-11): three performers, hands-off
+
+- Masks 1–3 made and tracked by the Bridge at the first request each (1, 4 and 1 clicks); NS05 V4 and NS06 V5 moved
+  onto Opacity (as in the master; NS05 V1's mask stays unassigned there too); speeds 5/5. No manual step.
+- Three performers at ~4.6 s (docs/run17-three-performers.jpg).
+- Premiere crashed during the word steps (step 14); the supervisor reopened it and the run carried on by itself.
+- The supervisor then stopped the run at step 22 over a question about hidden tracks during word steps (normal) that
+  went unanswered for 5 minutes, while the run was advancing. Fix: it stops alone only on a mask step or when the run
+  has not moved to a new step for 5 minutes; told that word steps hide the other tracks on purpose.

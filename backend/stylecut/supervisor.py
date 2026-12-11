@@ -41,6 +41,7 @@ REQUIRED_FIELDS = ("requestId", "action", "sequenceId", "referenceSequenceId", "
                    "frameWidth", "frameHeight")
 ACTIONS = ["none", "wait", "restart_bridge", "requeue_step", "skip_step", "ask_user", "stop_run"]
 STOP_CONFIDENCE = 0.7       # the AI stops a run on its own only when at least this sure
+STALL_FOR_STOP = 300        # s on one step before a run that is not on a mask step may be stopped
 
 BRIDGE_APP_DEFAULT = Path.home() / "stylecut/apple/build/Build/Products/Debug/StyleCutBridge.app"
 PREMIERE_PROC = "Premiere Pro 2027.app/Contents/MacOS/Adobe Premiere Pro 2027"
@@ -126,6 +127,7 @@ def observe(root: Path, now: float, procs: dict) -> dict:
                 "inTaken": bool(waiting and (ua / "taken" / f"{waiting}.json").exists()),
                 "projectPath": run.get("projectPath"), "resumed": bool(run.get("resumed"))},
         "openQuestions": sorted(open_q, key=lambda q: -q["ageSec"])[:5],
+        "stepAgeSec": round(now - _parse(run.get("stepSince")), 1) if _parse(run.get("stepSince")) else None,
         "screen": str(screen) if screen.exists() else None,
     }
 
@@ -205,7 +207,10 @@ LOOK_SYSTEM = (
     "of the performer layered in one take): when a mask step ends with no mask made (needs_user, 'no new Object "
     "Mask appeared') and the run moves on or would move on to other steps, that result is lost, so choose stop_run, "
     "not wait. Also choose stop_run when one of your questions (openQuestions) has been open over 5 minutes with no "
-    "answer and waiting cannot fix what you asked about. Finished steps are kept; the editor carries on later. "
+    "answer AND the run has not moved to a new step for 5 minutes (stepAgeSec). A run that keeps advancing is never "
+    "stopped for an unanswered question: unverified words are for the editor to check later. While a word step runs "
+    "the panel hides the other video tracks on purpose (crossed-out eyes, a black monitor around one word): normal. "
+    "Finished steps are kept; the editor carries on later. "
     "Asking is welcome: the editor answers on the phone and the "
     "answers teach you. When you ask, write one short plain question and 2-4 short options. lesson: one sentence worth "
     "remembering for later runs, or empty. You never change the editor's edit, never suggest other effects or styles, "
@@ -571,7 +576,11 @@ class Supervisor(threading.Thread):
         elif a == "skip_step" and run["waitingFor"]:
             self.skip(run["waitingFor"], look["diagnosis"] or "the AI judged this step cannot work now")
         elif a == "stop_run":
-            if look["confidence"] >= STOP_CONFIDENCE:
+            # run 17: stopped for an unanswered question about unverified words while the run was advancing fine.
+            # Stop on its own only on a mask step or when the run has not moved for 5 minutes.
+            step_age = obs.get("stepAgeSec")
+            stuck = run.get("action") == "object_mask" or (step_age is not None and step_age >= STALL_FOR_STOP)
+            if look["confidence"] >= STOP_CONFIDENCE and stuck:
                 self.stop_run(look["diagnosis"] or look["situation"] or "the AI judged going on pointless")
                 self.ask(f"stopped:{run.get('runId')}", "StyleCut stopped the run",
                          f"{look['situation']} {look['diagnosis']}".strip() + " Finished steps are kept; press Run UI Assist to carry on.",

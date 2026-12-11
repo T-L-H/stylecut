@@ -293,3 +293,16 @@ def test_open_questions_of_this_run_are_shown_with_their_age(tmp_path):
     s.ask("k", "No mask appeared. What should I do?", "", ["Retry", "Stop the run"], observe(tmp_path, NOW - 400, UP))
     q = observe(tmp_path, NOW, UP)["openQuestions"]
     assert len(q) == 1 and q[0]["title"].startswith("No mask appeared")
+
+
+def test_a_run_that_keeps_advancing_is_not_stopped_for_an_unanswered_question(tmp_path):
+    # run 17: the AI stopped a run over unverified words while it moved to a new step every minute
+    ua = setup(tmp_path, run={**RUNNING, "runId": "r17", "action": "set_text", "stepSince": iso(NOW - 40)}, hb=ALIVE)
+    ai = FakeAI({"situation": "question open 6 minutes", "diagnosis": "words unverified", "action": "stop_run",
+                 "question": "", "options": [], "lesson": "", "confidence": 0.9})
+    sup(tmp_path, provider=ai).tick()
+    assert not (ua / "control.json").exists()
+    # the same run stuck on one step for 6 minutes may be stopped
+    ua2 = setup(tmp_path / "b", run={**RUNNING, "runId": "r17", "action": "set_text", "stepSince": iso(NOW - 360)}, hb=ALIVE)
+    sup(tmp_path / "b", provider=ai).tick()
+    assert json.loads((ua2 / "control.json").read_text())["stop"] is True
