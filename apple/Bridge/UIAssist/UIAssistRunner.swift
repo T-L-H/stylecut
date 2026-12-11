@@ -128,8 +128,19 @@ final class UIAssistRunner: ObservableObject {
         guard enabled, !calibrating else { return }
         let files = (try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil))?
             .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
-        guard let f = files.first, let data = try? Data(contentsOf: f),
-              let req = try? JSONDecoder().decode(UIAssistRequest.self, from: data) else { return }
+        guard let f = files.first, let data = try? Data(contentsOf: f) else { return }
+        let req: UIAssistRequest
+        do { req = try JSONDecoder().decode(UIAssistRequest.self, from: data) } catch {
+            // Live run 11: one request the Bridge could not read (a missing field) stayed first in the inbox and every
+            // request after it waited forever. Answer it as failed (when its id can be read) and move on.
+            try? FileManager.default.removeItem(at: f)
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let id = obj["requestId"] as? String {
+                let r = UIAssistResult(requestId: id, status: .failed, detail: "StyleCut Bridge could not read this request: \(error)")
+                if let d = try? JSONEncoder().encode(r) { try? d.write(to: outbox.appendingPathComponent("\(id).json"), options: .atomic) }
+            }
+            status = "unreadable request skipped: \(f.lastPathComponent)"
+            return
+        }
         try? FileManager.default.removeItem(at: f)
         let result = await handle(req)
         if let d = try? JSONEncoder().encode(result) {

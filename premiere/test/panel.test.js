@@ -248,6 +248,9 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
                                      .map((u) => ({ ...u, status: "pending", assignTo: "opacity" })) };
       const [u] = await runUIAssist(root, one, plan, ref.guid.toString());
       assert.deepStrictEqual(sent.map((r) => [!!r.assignOnly, r.assignTo]), [[false, undefined], [true, "opacity"]]);
+      // every field the Bridge's request format requires (UIAssistRequest): a missing one blocked its inbox (run 11)
+      for (const r of sent) for (const k of ["requestId", "action", "sequenceId", "referenceSequenceId", "slotId", "atSec", "trackIndex", "frameWidth", "frameHeight"])
+        assert.ok(r[k] !== undefined && r[k] !== null, `${k} missing in ${JSON.stringify(r)}`);
       assert.ok(u.assigned && u.status === "verified" && /Opacity/.test(u.detail), JSON.stringify(u));
     } finally { clearInterval(bridgeA); }
   }

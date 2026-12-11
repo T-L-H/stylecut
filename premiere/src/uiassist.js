@@ -787,9 +787,11 @@ async function assignMasks(root, proj, list, refs, referenceSequenceId, signal) 
         ppro.TrackItemSelection.createEmptySelection((sel) => { sel.addItem(clip, true); seq.setSelection(sel); });
         await new Promise((r) => setTimeout(r, 800));
         const id = uuid();
+        const frame = await seq.getFrameSize();   // required by the Bridge's request format (run 11: without it, unreadable)
         await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${id}.json`), {
           requestId: id, action: "object_mask", assignOnly: true, assignTo: u.assignTo, sequenceId: seqId,
-          referenceSequenceId, slotId: u.slotId, atSec: u.atSec, trackIndex: u.trackIndex, sequenceName: seq.name });
+          referenceSequenceId, slotId: u.slotId, atSec: u.atSec, trackIndex: u.trackIndex, sequenceName: seq.name,
+          frameWidth: frame.width, frameHeight: frame.height });
         res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${id}.json`), 90000, signal);
       }
     }
