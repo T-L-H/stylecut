@@ -39,11 +39,36 @@ async function motionValues(item) {
 // The Bridge's latest answer: its picture of Premiere after the step and the app in front go to the watcher.
 let lastBridge = null;
 
+// The supervisor (backend, docs/SUPERVISOR.md) watches every run from outside Premiere. The panel tells it where the
+// run is (.backend/uiassist/run.json) and obeys its .backend/uiassist/control.json: {"skip": <requestId>, "reason"}
+// stops waiting for that request (e.g. the Bridge lost it), so one lost step no longer holds the run for its timeout.
+let runState = null;
+async function journal(root, patch) {
+  if (!root) return;
+  runState = { ...(runState || {}), ...patch, updatedAt: new Date().toISOString() };
+  await safe(() => storage.writeJson(storage.join(root, ".backend", "uiassist", "run.json"), runState), null);
+}
+
+async function supervisorSkip(outboxPath) {
+  const id = String(outboxPath).split("/").pop().replace(/\.json$/, "");
+  const root = String(outboxPath).split("/.backend/")[0];
+  const c = await safe(() => storage.readJson(storage.join(root, ".backend", "uiassist", "control.json")), null);
+  return c && c.skip === id ? (c.reason || "the supervisor stopped waiting for this step") : null;
+}
+
 async function waitForResult(outboxPath, timeoutMs, signal) {
   const end = Date.now() + timeoutMs;
+  const id = String(outboxPath).split("/").pop().replace(/\.json$/, "");
+  const root = String(outboxPath).includes("/.backend/") ? String(outboxPath).split("/.backend/")[0] : null;
+  if (root && runState) await journal(root, { waitingFor: id, waitingSince: new Date().toISOString(), waitMs: timeoutMs });
+  let n = 0;
   while (Date.now() < end) {
     if (signal && signal.aborted) return { status: "failed", detail: "cancelled" };
     if (await storage.exists(outboxPath)) { lastBridge = await storage.readJson(outboxPath); return lastBridge; }
+    if (root && ++n % 4 === 0) {
+      const why = await supervisorSkip(outboxPath);
+      if (why) return { status: "failed", detail: `supervisor: ${why}`, supervisor: true };
+    }
     await new Promise((r) => setTimeout(r, 500));
   }
   return { status: "failed", detail: "StyleCut Bridge did not answer (is UI assist enabled?)" };
@@ -544,8 +569,14 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
   if (!(await P.sequenceById(proj, result.sequenceId))) throw new Error("Generated sequence not found");
   const items = (result.uiAssist || []).filter((u) => u.status !== "verified");
   let textMisses = 0;
+  runState = null;
+  await journal(root, { runId: uuid(), state: "running", startedAt: new Date().toISOString(), sequenceId: result.sequenceId,
+                        steps: items.length, step: 0 });
+  try {
   for (let i = 0; i < items.length; i++) {
     const u = items[i];
+    await journal(root, { step: i + 1, action: u.action, slotId: u.slotId, atSec: u.atSec, stepSince: new Date().toISOString(),
+                          waitingFor: null, done: items.slice(0, i).map((x) => x.status) });
     const seqId = u.sequenceId || result.sequenceId;
     if (refs.has(seqId)) { u.status = "refused"; u.detail = "points at a reference sequence"; continue; }
     const seq = await P.sequenceById(proj, seqId);
@@ -746,6 +777,11 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
     if (onProgress) onProgress((i + 1) / items.length);
     if (signal && signal.aborted) break;
   }
+  } finally {
+    const count = {};
+    for (const x of items) count[x.status] = (count[x.status] || 0) + 1;
+    await journal(root, { state: signal && signal.aborted ? "cancelled" : "done", waitingFor: null, finishedAt: new Date().toISOString(), result: count });
+  }
   return result.uiAssist;
 }
 
@@ -875,7 +911,7 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
       catch (e) { await review.close(root, item.itemId, "handled", `failed: ${e.message}`); lines.push(`Footage check: ${e.message}`); }
       continue;
     }
-    if (ctx.for === "walkthrough") continue;   // the guided iPhone test (tools/iphone_walkthrough.py) reads these itself
+    if (ctx.for === "walkthrough" || ctx.for === "supervisor") continue;   // read by tools / the backend's supervisor   // the guided iPhone test (tools/iphone_walkthrough.py) reads these itself
     if (ctx.for === "anchor_rule") {
       if (!runJob) continue;   // needs the backend; left for the panel's next pass
       try { lines.push((await require("./anchorQuestions").handleAnchorAnswer(root, item, answer, runJob)).line); }

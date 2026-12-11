@@ -1,0 +1,436 @@
+"""The supervisor: watches every UI Assist run from outside Premiere (docs/SUPERVISOR.md).
+
+Every few seconds it gathers what a person watching the run would notice (the Bridge's heartbeat, its queue, the
+panel's run journal, which apps are running, a picture of the screen), turns that into signals with cheap rules, and
+when something is new or wrong asks the AI (with the picture) what is going on and what to do. It acts only to
+recover the run - never on the edit itself - and asks the phone whenever a person should decide. Each look, action,
+question and answer goes to .backend/supervisor/journal.jsonl; what it learned goes to lessons.jsonl and is shown to
+the AI on every later look.
+
+Files (all under <root>/.backend/):
+  uiassist/bridge.json      Bridge heartbeat (2 s): acting on, queued, front app, screenAt
+  uiassist/live/screen.jpg  the screen every 20 s while a run is on
+  uiassist/run.json         the panel's journal: step i of n, waitingFor, waitingSince, waitMs, state
+  uiassist/inbox|outbox     requests / results; uiassist/taken: copies of requests the Bridge picked up
+  uiassist/control.json     written here: {"skip": requestId, "reason"} makes the panel stop waiting for that step
+  supervisor/state.json     what the supervisor thinks now (for the panel and the phone)
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import reasoning
+from .util import atomic_write_json
+
+log = logging.getLogger("stylecut.supervisor")
+
+# Fields every UIAssistRequest must carry (apple/StyleCutKit/Sources/StyleCutKit/UIAssist.swift); a request without
+# one is unreadable for the Bridge (live run 11).
+REQUIRED_FIELDS = ("requestId", "action", "sequenceId", "referenceSequenceId", "slotId", "atSec", "trackIndex",
+                   "frameWidth", "frameHeight")
+ACTIONS = ["none", "wait", "restart_bridge", "requeue_step", "skip_step", "ask_user"]
+
+BRIDGE_APP_DEFAULT = Path.home() / "stylecut/apple/build/Build/Products/Debug/StyleCutBridge.app"
+PREMIERE_PROC = "Premiere Pro 2027.app/Contents/MacOS/Adobe Premiere Pro 2027"
+CRASH_PROC = "AdobeCrashReport"
+
+RESTART_COOLDOWN = 300      # s between Bridge restarts
+QUESTION_COOLDOWN = 600     # s before the same question is asked again
+AI_EVERY = 90               # s between routine AI looks during a run
+AI_MIN_GAP = 20             # s between any two AI looks
+
+
+def _parse(ts: str | None) -> float | None:
+    if not ts:
+        return None
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _read(p: Path):
+    try:
+        return json.loads(p.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _iso(t: float) -> str:
+    return datetime.fromtimestamp(t, timezone.utc).isoformat()
+
+
+def _pgrep(pattern: str, exact: bool = False) -> bool:
+    try:
+        return subprocess.run(["pgrep", "-x" if exact else "-f", pattern], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+def default_procs() -> dict:
+    return {"bridge": _pgrep("StyleCutBridge", exact=True), "premiere": _pgrep(PREMIERE_PROC),
+            "crashReporter": _pgrep(CRASH_PROC)}
+
+
+# ------------------------------------------------------------------ what a person watching would notice
+
+def observe(root: Path, now: float, procs: dict) -> dict:
+    ua = root / ".backend" / "uiassist"
+    hb = _read(ua / "bridge.json") or {}
+    run = _read(ua / "run.json") or {}
+    inbox = []
+    for f in sorted((ua / "inbox").glob("*.json")) if (ua / "inbox").exists() else []:
+        data = _read(f)
+        missing = [k for k in REQUIRED_FIELDS if not isinstance(data, dict) or data.get(k) is None]
+        inbox.append({"file": f.name, "ageSec": round(now - f.stat().st_mtime, 1), "action": (data or {}).get("action"),
+                      "requestId": (data or {}).get("requestId"), "missing": missing, "readable": data is not None})
+    hb_at = _parse(hb.get("at"))
+    run_upd = _parse(run.get("updatedAt"))
+    waiting = run.get("waitingFor")
+    waiting_since = _parse(run.get("waitingSince"))
+    screen = ua / "live" / "screen.jpg"
+    return {
+        "now": _iso(now), "procs": procs,
+        "bridge": {"heartbeatAgeSec": round(now - hb_at, 1) if hb_at else None, "acting": hb.get("acting"),
+                   "frontApp": hb.get("frontApp"), "enabled": hb.get("enabled"), "status": hb.get("status"),
+                   "screenAgeSec": round(now - screen.stat().st_mtime, 1) if screen.exists() else None},
+        "inbox": inbox,
+        "run": {"state": run.get("state"), "step": run.get("step"), "steps": run.get("steps"), "action": run.get("action"),
+                "slotId": run.get("slotId"), "atSec": run.get("atSec"), "runId": run.get("runId"),
+                "updatedAgeSec": round(now - run_upd, 1) if run_upd else None,
+                "waitingFor": waiting, "waitingSec": round(now - waiting_since, 1) if waiting and waiting_since else None,
+                "waitMs": run.get("waitMs"), "recent": (run.get("done") or [])[-5:],
+                "answered": bool(waiting and (ua / "outbox" / f"{waiting}.json").exists()),
+                "inTaken": bool(waiting and (ua / "taken" / f"{waiting}.json").exists())},
+        "screen": str(screen) if screen.exists() else None,
+    }
+
+
+def signals(obs: dict) -> list[dict]:
+    """Cheap rules over one observation. Each signal: {kind, detail, severity: info|warn|stop}."""
+    out = []
+    run, br, procs = obs["run"], obs["bridge"], obs["procs"]
+    active = run["state"] == "running" and (run["updatedAgeSec"] or 1e9) < 4 * 3600
+    def add(kind, detail, severity="warn"):
+        out.append({"kind": kind, "detail": detail, "severity": severity})
+    for f in obs["inbox"]:
+        if not f["readable"] or f["missing"]:
+            add("unreadable_request", f"{f['file']} ({f['action']}): missing {', '.join(f['missing']) or 'valid JSON'}", "stop")
+    if not active:
+        return out
+    if procs.get("crashReporter"):
+        add("crash_dialog", "Adobe's crash reporter is open: Premiere crashed", "stop")
+    if not procs.get("premiere"):
+        add("premiere_down", "Premiere Pro 2027 is not running", "stop")
+    if not procs.get("bridge"):
+        add("bridge_down", "StyleCut Bridge is not running", "stop")
+    elif br["heartbeatAgeSec"] is None or br["heartbeatAgeSec"] > 30:
+        add("bridge_silent", f"no heartbeat for {br['heartbeatAgeSec']} s", "stop")
+    oldest = max((f["ageSec"] for f in obs["inbox"]), default=0)
+    if procs.get("bridge") and not br["acting"] and oldest > 60:
+        add("queue_stuck", f"{len(obs['inbox'])} request(s) waiting, oldest {oldest:.0f} s, Bridge idle", "stop")
+    w = run["waitingFor"]
+    if w and not run["answered"]:
+        queued = any(f["requestId"] == w for f in obs["inbox"])
+        acting_on = (br["acting"] or {}).get("requestId") == w
+        if not queued and not acting_on and (run["waitingSec"] or 0) > 30 and procs.get("bridge"):
+            add("request_lost", f"the panel waits for {w[:8]} ({run['action']}) for {run['waitingSec']:.0f} s but the "
+                                f"Bridge neither has it queued nor is working on it", "stop")
+        elif acting_on:
+            since = _parse((br["acting"] or {}).get("since"))
+            limit = (run["waitMs"] or 120000) / 1000
+            if since and (_parse(obs["now"]) - since) > 0.8 * limit:
+                add("step_overdue", f"{run['action']} has run {_parse(obs['now']) - since:.0f} s of {limit:.0f} s allowed")
+    recent = run["recent"]
+    if len(recent) >= 3 and all(s in ("failed", "unverified", "needs_user") for s in recent[-3:]):
+        add("failures_in_a_row", f"the last 3 steps ended {', '.join(recent[-3:])}")
+    if (run["updatedAgeSec"] or 0) > 900 and not br["acting"]:
+        add("run_stalled", f"the panel has not moved for {run['updatedAgeSec']:.0f} s")
+    if br["frontApp"] and "Premiere Pro" not in br["frontApp"] and br["acting"]:
+        add("premiere_not_front", f"{br['frontApp']} is in front while the Bridge acts", "info")
+    return out
+
+
+# ------------------------------------------------------------------ the AI's look
+
+LOOK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "situation": {"type": "string"},
+        "diagnosis": {"type": "string"},
+        "action": {"type": "string", "enum": ACTIONS},
+        "question": {"type": "string"},
+        "options": {"type": "array", "items": {"type": "string"}},
+        "lesson": {"type": "string"},
+        "confidence": {"type": "number"},
+    },
+    "required": ["situation", "diagnosis", "action", "question", "options", "lesson", "confidence"],
+    "additionalProperties": False,
+}
+LOOK_SYSTEM = (
+    "You supervise StyleCut while it rebuilds a video editor's edit in Adobe Premiere Pro. A panel inside Premiere "
+    "runs a list of steps (object masks, speed changes, on-screen words); for each step it asks StyleCut Bridge, a Mac "
+    "helper app, to click in Premiere, then waits for its answer. You get a picture of the screen, the facts gathered "
+    "just now, the warnings the rules raised, the recent journal and what was learned before. Think like the person "
+    "who sits next to the run: what is going on (situation), why it is stuck or failing if it is (diagnosis), and the "
+    "single best next move (action): none (all fine), wait (busy - e.g. Premiere's header spinner, tracking in "
+    "progress), restart_bridge (the Bridge hangs or is gone), requeue_step (the Bridge lost the request the panel "
+    "waits for), skip_step (this step cannot work now; the run should go on), ask_user (a person must look: a crash, a "
+    "dialog, a wrong sequence, anything you are unsure of). Asking is welcome: the editor answers on the phone and the "
+    "answers teach you. When you ask, write one short plain question and 2-4 short options. lesson: one sentence worth "
+    "remembering for later runs, or empty. You never change the editor's edit, never suggest other effects or styles, "
+    "never press Esc, never answer macOS permission or password prompts, never send crash reports. Reply with JSON only."
+)
+
+
+def ai_look(obs: dict, sigs: list[dict], journal_tail: list[dict], lessons: list[dict], provider) -> dict:
+    user = ("Facts now:\n" + json.dumps({k: v for k, v in obs.items() if k != "screen"}, indent=1)
+            + "\n\nWarnings:\n" + ("\n".join(f"- {s['kind']}: {s['detail']}" for s in sigs) or "- none")
+            + "\n\nRecent journal:\n" + "\n".join(f"- {e.get('at', '')[11:19]} {e.get('kind')}: {e.get('text', '')}"
+                                                  for e in journal_tail[-12:])
+            + "\n\nLearned before:\n" + ("\n".join(f"- {l['lesson']}" for l in lessons[-20:]) or "- nothing yet"))
+    images = [obs["screen"]] if obs.get("screen") and Path(obs["screen"]).exists() else None
+    raw, why = reasoning._ask(provider, LOOK_SYSTEM, user, LOOK_SCHEMA, images=images)
+    if not raw or raw.get("action") not in ACTIONS:
+        return {"aiUsed": False, "status": why}
+    opts = [str(o).strip() for o in raw.get("options") or [] if str(o).strip()][:4]
+    conf = raw.get("confidence")
+    return {"aiUsed": True, "situation": str(raw.get("situation", "")).strip(), "diagnosis": str(raw.get("diagnosis", "")).strip(),
+            "action": raw["action"], "question": str(raw.get("question", "")).strip(), "options": opts,
+            "lesson": str(raw.get("lesson", "")).strip(),
+            "confidence": round(min(1.0, max(0.0, float(conf))), 2) if isinstance(conf, (int, float)) else 0.0}
+
+
+# ------------------------------------------------------------------ the supervisor
+
+class Supervisor(threading.Thread):
+    def __init__(self, root: Path, interval: float = 5.0, procs=default_procs, provider=None, clock=time.time,
+                 bridge_app: Path | None = None, launcher=None):
+        super().__init__(daemon=True, name="stylecut-supervisor")
+        self.root = Path(root)
+        self.ua = self.root / ".backend" / "uiassist"
+        self.dir = self.root / ".backend" / "supervisor"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.interval, self.procs, self.clock = interval, procs, clock
+        self._provider = provider
+        self.bridge_app = Path(bridge_app or os.environ.get("STYLECUT_BRIDGE_APP") or BRIDGE_APP_DEFAULT)
+        self.launcher = launcher or self._launch
+        self.stop = threading.Event()
+        self.last_sig: str | None = None
+        self.last_ai = 0.0
+        self.last_restart = 0.0
+        self.asked: dict[str, float] = {}
+        self.requeued: set[str] = set()
+        self.skipped: set[str] = set()
+
+    # --- memory
+    def provider(self):
+        return self._provider or reasoning.provider_from_config(reasoning.load_config(self.root))
+
+    def note(self, kind: str, text: str, **extra):
+        e = {"at": _iso(self.clock()), "kind": kind, "text": text, **extra}
+        with open(self.dir / "journal.jsonl", "a") as f:
+            f.write(json.dumps(e) + "\n")
+        log.info("supervisor %s: %s", kind, text)
+        return e
+
+    def journal_tail(self, n: int = 30) -> list[dict]:
+        p = self.dir / "journal.jsonl"
+        if not p.exists():
+            return []
+        return [json.loads(x) for x in p.read_text().splitlines()[-n:] if x.strip()]
+
+    def lessons(self) -> list[dict]:
+        p = self.dir / "lessons.jsonl"
+        return [json.loads(x) for x in p.read_text().splitlines() if x.strip()] if p.exists() else []
+
+    def learn(self, lesson: str, source: str, situation: str = ""):
+        lesson = lesson.strip()
+        if not lesson or any(l["lesson"] == lesson for l in self.lessons()):
+            return
+        with open(self.dir / "lessons.jsonl", "a") as f:
+            f.write(json.dumps({"at": _iso(self.clock()), "source": source, "situation": situation, "lesson": lesson}) + "\n")
+        self.note("lesson", lesson, source=source)
+
+    # --- actions (recovery only)
+    def _launch(self, app: Path):
+        subprocess.run(["open", str(app)], capture_output=True)
+
+    def restart_bridge(self, why: str) -> bool:
+        now = self.clock()
+        if now - self.last_restart < RESTART_COOLDOWN:
+            return False
+        self.last_restart = now
+        subprocess.run(["pkill", "-x", "StyleCutBridge"], capture_output=True)
+        time.sleep(1) if self.interval >= 1 else None
+        self.launcher(self.bridge_app)
+        self.note("action", f"restarted StyleCut Bridge: {why}")
+        return True
+
+    def quarantine(self, file: str, why: str):
+        src = self.ua / "inbox" / file
+        data = _read(src)
+        qdir = self.dir / "quarantine"
+        qdir.mkdir(exist_ok=True)
+        if src.exists():
+            shutil.move(str(src), qdir / file)
+        rid = (data or {}).get("requestId")
+        if rid:   # the panel waits for this id: answer it, so the run goes on
+            atomic_write_json(self.ua / "outbox" / f"{rid}.json",
+                              {"requestId": rid, "status": "failed", "detail": f"supervisor: unreadable request ({why})"})
+        self.note("action", f"moved unreadable request {file} aside and answered it as failed ({why})")
+
+    def requeue(self, rid: str) -> bool:
+        src = self.ua / "taken" / f"{rid}.json"
+        if rid in self.requeued or not src.exists():
+            return False
+        self.requeued.add(rid)
+        shutil.copy(src, self.ua / "inbox" / f"{rid}.json")
+        self.note("action", f"queued request {rid[:8]} again (the Bridge had lost it)")
+        return True
+
+    def skip(self, rid: str, why: str):
+        if rid in self.skipped:
+            return
+        self.skipped.add(rid)
+        atomic_write_json(self.ua / "control.json", {"skip": rid, "reason": why, "at": _iso(self.clock())})
+        self.note("action", f"told the panel to stop waiting for {rid[:8]}: {why}")
+
+    def ask(self, key: str, title: str, detail: str, options: list[str], obs: dict) -> str | None:
+        now = self.clock()
+        if now - self.asked.get(key, -1e9) < QUESTION_COOLDOWN:
+            return None
+        self.asked[key] = now
+        item_id = f"sup-{uuid.uuid4()}"
+        image = None
+        if obs.get("screen"):
+            media = self.root / ".backend" / "review" / "media"
+            media.mkdir(parents=True, exist_ok=True)
+            image = f"{item_id}.jpg"
+            shutil.copy(obs["screen"], media / image)
+        atomic_write_json(self.root / ".backend" / "review" / "items" / f"{item_id}.json", {
+            "itemId": item_id, "kind": "choose", "title": title, "detail": detail, "image": image,
+            "options": options or ["OK"], "context": {"for": "supervisor", "key": key, "run": obs["run"]},
+            "state": "open", "createdAt": _iso(now)})
+        self.note("question", title, itemId=item_id, options=options)
+        return item_id
+
+    def read_answers(self):
+        """Phone answers to the supervisor's questions become lessons (and are acted on)."""
+        adir = self.root / ".backend" / "review" / "answers"
+        idir = self.root / ".backend" / "review" / "items"
+        for f in sorted(adir.glob("sup-*.json")) if adir.exists() else []:
+            item, ans = _read(idir / f.name), _read(f)
+            if not item or item.get("state") != "open" or ans is None:
+                continue
+            choice = str(ans.get("choice") or "skip")   # ReviewAnswer: "option:<label>" or "skip" (Review.swift)
+            choice = choice[len("option:"):] if choice.startswith("option:") else choice
+            if ans.get("note"):
+                choice += f" (note: {ans['note']})"
+            outcome = "noted"
+            low = str(choice).lower()
+            run = (item.get("context") or {}).get("run") or {}
+            if "restart" in low and self.restart_bridge("the editor said so on the phone"):
+                outcome = "restarted the Bridge"
+            elif "skip" in low and run.get("waitingFor"):
+                self.skip(run["waitingFor"], "the editor said to skip it on the phone")
+                outcome = "skipped the step"
+            self.note("answer", f"{item.get('title')} -> {choice}", itemId=item["itemId"])
+            self.learn(f"When asked \"{item.get('title')}\" the editor answered \"{choice}\".", "phone", item.get("detail") or "")
+            atomic_write_json(idir / f.name, {**item, "state": "handled", "outcome": outcome, "closedAt": _iso(self.clock())})
+
+    # --- one tick
+    def tick(self) -> dict:
+        now = self.clock()
+        obs = observe(self.root, now, self.procs())
+        sigs = signals(obs)
+        self.read_answers()
+        run = obs["run"]
+        acted = []
+        # rules that are safe to act on alone (also with no AI configured)
+        for s in sigs:
+            k = s["kind"]
+            if k == "unreadable_request":
+                f = s["detail"].split(" ")[0]
+                self.quarantine(f, s["detail"])
+                acted.append(k)
+            elif k in ("bridge_down", "bridge_silent") and not obs["procs"].get("crashReporter"):
+                if self.restart_bridge(s["detail"]):
+                    acted.append(k)
+            elif k == "queue_stuck":
+                if self.restart_bridge(s["detail"]):
+                    acted.append(k)
+            elif k == "request_lost":
+                if self.requeue(run["waitingFor"]):
+                    acted.append(k)
+                elif run["waitingFor"] not in self.requeued:
+                    self.skip(run["waitingFor"], "the Bridge lost this step and no copy was left to send again")
+                    acted.append(k)
+        sig_key = ",".join(sorted(s["kind"] for s in sigs))
+        changed = sig_key != self.last_sig
+        if changed and sigs:
+            self.note("signals", "; ".join(f"{s['kind']}: {s['detail']}" for s in sigs))
+        self.last_sig = sig_key
+        look = None
+        active = run["state"] == "running" and (run["updatedAgeSec"] or 1e9) < 4 * 3600
+        due = active and (now - self.last_ai > AI_EVERY or (changed and sigs))
+        if due and now - self.last_ai >= AI_MIN_GAP:
+            self.last_ai = now
+            look = ai_look(obs, sigs, self.journal_tail(), self.lessons(), self.provider())
+            if look.get("aiUsed"):
+                self.note("look", f"{look['situation']} | {look['diagnosis']} -> {look['action']}",
+                          confidence=look["confidence"], signals=sig_key)
+                self.learn(look["lesson"], "ai", look["situation"])
+                self.act_on_look(look, obs)
+        # with no AI: a person must hear about stops the rules cannot fix
+        if not (look and look.get("aiUsed")):
+            for s in sigs:
+                if s["kind"] in ("crash_dialog", "premiere_down", "failures_in_a_row", "run_stalled", "step_overdue") and active:
+                    self.ask(s["kind"], self.plain_title(s["kind"]), s["detail"], self.default_options(s["kind"]), obs)
+        state = {"at": _iso(now), "active": active, "step": run["step"], "steps": run["steps"], "action": run["action"],
+                 "signals": sigs, "acted": acted, "look": look if look and look.get("aiUsed") else None}
+        atomic_write_json(self.dir / "state.json", state)
+        return state
+
+    def act_on_look(self, look: dict, obs: dict):
+        a, run = look["action"], obs["run"]
+        if a == "restart_bridge":
+            self.restart_bridge(look["diagnosis"] or "the AI saw it hang")
+        elif a == "requeue_step" and run["waitingFor"]:
+            self.requeue(run["waitingFor"])
+        elif a == "skip_step" and run["waitingFor"]:
+            self.skip(run["waitingFor"], look["diagnosis"] or "the AI judged this step cannot work now")
+        if a == "ask_user" or (look["question"] and look["confidence"] < 0.6):
+            q = look["question"] or look["diagnosis"] or look["situation"]
+            self.ask(f"ai:{q[:60]}", q, f"{look['situation']} {look['diagnosis']}".strip(),
+                     look["options"] or ["Keep going", "Skip this step", "Restart the Bridge", "I'll fix it on the Mac"], obs)
+
+    @staticmethod
+    def plain_title(kind: str) -> str:
+        return {"crash_dialog": "Premiere crashed during the run", "premiere_down": "Premiere is not running",
+                "failures_in_a_row": "Several steps in a row did not work", "run_stalled": "The run has not moved for 15 minutes",
+                "step_overdue": "A step is taking much longer than expected"}.get(kind, kind)
+
+    @staticmethod
+    def default_options(kind: str) -> list[str]:
+        if kind in ("crash_dialog", "premiere_down"):
+            return ["I'll reopen Premiere", "Stop the run"]
+        return ["Keep going", "Skip this step", "Restart the Bridge", "I'll fix it on the Mac"]
+
+    def run(self):
+        self.note("start", "supervisor watching")
+        while not self.stop.is_set():
+            try:
+                self.tick()
+            except Exception as e:  # noqa: BLE001  the supervisor must never take the backend down
+                log.exception("supervisor tick failed: %s", e)
+            self.stop.wait(self.interval)

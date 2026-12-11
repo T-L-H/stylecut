@@ -212,7 +212,8 @@ class FileQueue(threading.Thread):
             self.stop.wait(self.interval)
 
 
-def serve(root: Path | None = None, port: int = 47820, workers: int = 2, file_queue: bool = True):
+def serve(root: Path | None = None, port: int = 47820, workers: int = 2, file_queue: bool = True,
+          supervise: bool = True):
     root = root or default_root()
     token = secrets.token_urlsafe(32)
     manager = JobManager(workers=workers)
@@ -223,5 +224,8 @@ def serve(root: Path | None = None, port: int = 47820, workers: int = 2, file_qu
     if file_queue:
         fq = FileQueue(root, manager)
         fq.start()
+    if supervise and os.environ.get("STYLECUT_SUPERVISOR", "1") != "0":
+        from .supervisor import Supervisor
+        Supervisor(root).start()   # watches every UI Assist run (docs/SUPERVISOR.md)
     log.info("StyleCut backend listening on 127.0.0.1:%s (info: %s)", actual, info)
     return httpd, manager, fq

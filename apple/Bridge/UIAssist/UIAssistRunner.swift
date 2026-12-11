@@ -72,6 +72,58 @@ final class UIAssistRunner: ObservableObject {
         try? FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: outbox, withIntermediateDirectories: true)
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in Task { @MainActor in await self?.poll() } }
+        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in Task { @MainActor in await self?.heartbeat() } }
+    }
+
+    // MARK: heartbeat for the supervisor (docs/SUPERVISOR.md)
+
+    /// The request being handled now (nil when idle): the supervisor tells "working on a slow step" from "stuck".
+    private var current: (requestId: String, action: String, slotId: String, since: Date)?
+    private var heartbeatTimer: Timer?
+    private var lastLiveShot = Date.distantPast
+    var uiassistDir: URL { root.appendingPathComponent(".backend/uiassist") }
+
+    /// Every 2 s: .backend/uiassist/bridge.json says the Bridge is alive and what it is doing. While a run is on
+    /// (a request queued or handled, or the panel's run.json changed in the last 10 min) it also saves the whole screen
+    /// to live/screen.jpg every 20 s, so the supervisor sees what a person watching would see.
+    private func heartbeat() async {
+        let fm = FileManager.default
+        let queued = ((try? fm.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "json" }
+        let iso = ISO8601DateFormatter()
+        var hb: [String: Any] = [
+            "pid": Int(ProcessInfo.processInfo.processIdentifier), "at": iso.string(from: Date()), "enabled": enabled,
+            "calibrating": calibrating, "accessibility": accessibilityGranted, "screenRecording": screenRecordingGranted,
+            "frontApp": NSWorkspace.shared.frontmostApplication?.localizedName ?? "", "status": status,
+            "queued": queued.map { $0.lastPathComponent }.sorted(),
+        ]
+        if let c = current {
+            hb["acting"] = ["requestId": c.requestId, "action": c.action, "slotId": c.slotId, "since": iso.string(from: c.since)]
+        }
+        let runFile = uiassistDir.appendingPathComponent("run.json")
+        let runChanged = (try? fm.attributesOfItem(atPath: runFile.path)[.modificationDate] as? Date) ?? .distantPast
+        let runOn = current != nil || !queued.isEmpty || Date().timeIntervalSince(runChanged) < 600
+        if runOn, screenRecordingGranted, Date().timeIntervalSince(lastLiveShot) >= 20, let shot = await captureScreen() {
+            lastLiveShot = Date()
+            let dir = uiassistDir.appendingPathComponent("live")
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            if saveLiveJPEG(shot.image, to: dir.appendingPathComponent("screen.jpg")) { hb["screenAt"] = iso.string(from: lastLiveShot) }
+        }
+        if let d = try? JSONSerialization.data(withJSONObject: hb, options: [.sortedKeys]) {
+            try? d.write(to: uiassistDir.appendingPathComponent("bridge.json"), options: .atomic)
+        }
+    }
+
+    /// The screen at most 1600 px wide as a JPEG (enough to read Premiere's panels; small enough to send to the AI).
+    private func saveLiveJPEG(_ image: CGImage, to url: URL) -> Bool {
+        let w = min(1600, image.width), h = image.height * w / max(1, image.width)
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let small = ctx.makeImage(),
+              let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil) else { return false }
+        CGImageDestinationAddImage(dest, small, [kCGImageDestinationLossyCompressionQuality: 0.7] as CFDictionary)
+        return CGImageDestinationFinalize(dest)
     }
 
     // MARK: permissions
@@ -125,7 +177,7 @@ final class UIAssistRunner: ObservableObject {
         let ax = AXIsProcessTrusted(), sr = CGPreflightScreenCaptureAccess()
         if ax != accessibilityGranted { accessibilityGranted = ax }
         if sr != screenRecordingGranted { screenRecordingGranted = sr }
-        guard enabled, !calibrating else { return }
+        guard enabled, !calibrating, current == nil else { return }
         let files = (try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil))?
             .filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
         guard let f = files.first, let data = try? Data(contentsOf: f) else { return }
@@ -141,8 +193,14 @@ final class UIAssistRunner: ObservableObject {
             status = "unreadable request skipped: \(f.lastPathComponent)"
             return
         }
+        // A copy for the supervisor: if this request is lost (Bridge restarted or crashed mid-step) it can queue it again.
+        let taken = uiassistDir.appendingPathComponent("taken")
+        try? FileManager.default.createDirectory(at: taken, withIntermediateDirectories: true)
+        try? data.write(to: taken.appendingPathComponent(f.lastPathComponent), options: .atomic)
         try? FileManager.default.removeItem(at: f)
+        current = (req.requestId, req.action.rawValue, req.slotId, Date())
         let result = await handle(req)
+        current = nil
         if let d = try? JSONEncoder().encode(result) {
             try? d.write(to: outbox.appendingPathComponent("\(req.requestId).json"), options: .atomic)
         }
