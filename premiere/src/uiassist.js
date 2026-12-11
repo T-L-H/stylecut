@@ -625,8 +625,13 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
   const refs = new Set([referenceSequenceId, ...(result.referenceSequenceIds || [])]);
   if (refs.has(result.sequenceId)) throw new Error("Refusing to act on the reference sequence");
   if (!(await P.sequenceById(proj, result.sequenceId))) throw new Error("Generated sequence not found");
-  // resume: only steps never finished (status still "pending"); a fresh run also retries unverified ones
-  const items = (result.uiAssist || []).filter((u) => (resume ? u.status === "pending" : u.status !== "verified"));
+  // resume: only steps never finished (status still "pending"); a fresh run also retries unverified ones.
+  // A mask already made on its clip is never made again (a second mask would stack on the first): it is only moved
+  // onto Opacity if that is still to do (run 16: masks 1 and 2 were made, Premiere crashed tracking mask 3, and after
+  // the resume only mask 3 was moved, so two of the three performers were not cut out).
+  const all = result.uiAssist || [];
+  const items = all.filter((u) => !maskAlreadyMade(u) && (resume ? u.status === "pending" : u.status !== "verified"));
+  const carried = all.filter((u) => maskAlreadyMade(u) && u.assignTo && !u.assigned);
   let textMisses = 0;
   const prevRuns = runState && runState.resumes ? runState.resumes : 0;
   runState = null;
@@ -634,12 +639,17 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
                         steps: items.length, step: 0, resumed: !!resume, resumes: resume ? prevRuns + 1 : 0 });
   await checkpoint(root, proj, result, referenceSequenceId, resumeInfo);
   try {
-  // masks made before the crash but not yet moved onto Opacity: move them first
-  if (resume) {
-    const waiting = (result.uiAssist || []).filter((u) => u.assignPending && !u.assigned);
-    if (waiting.length && !items.some((u) => u.action === "object_mask")) {
-      await assignMasks(root, proj, waiting, refs, referenceSequenceId, signal);
-      await checkpoint(root, proj, result, referenceSequenceId, resumeInfo);
+  // masks made earlier (before a crash, or in an earlier run) but not on Opacity yet, and no mask left to make: move
+  // them now; otherwise they are moved with the masks of this pass, after the last one
+  if (carried.length && !items.some((u) => u.action === "object_mask")) {
+    await assignMasks(root, proj, carried, refs, referenceSequenceId, signal);
+    await checkpoint(root, proj, result, referenceSequenceId, resumeInfo);
+    const missing = maskPhaseMissing(carried);
+    if (missing.length) {
+      const why = `stopped early: ${missing.length} Object Mask(s) not on Opacity (${missing.map((x) => x.name || x.slotId).join(", ")})`;
+      for (const x of items) if (x.status === "pending" || !x.status) { x.status = "skipped"; x.detail = why; }
+      await journal(root, { stoppedEarly: why });
+      items.length = 0;
     }
   }
   for (let i = 0; i < items.length; i++) {
@@ -842,7 +852,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
     keepPicture();
     if (watchStep && (await watchStep(u))) { i--; continue; }
     if (u.action === "object_mask" && !(items[i + 1] && items[i + 1].action === "object_mask")) {
-      await assignMasks(root, proj, items.filter((x) => x.assignPending), refs, referenceSequenceId, signal);
+      await assignMasks(root, proj, items.filter((x) => x.assignPending).concat(carried.filter((x) => !x.assigned)), refs, referenceSequenceId, signal);
     }
     if (u.action === "object_mask" && (u.status !== "verified" || u.review) && askPhone) {
       await askAboutMask(root, u, res, { sequenceId: seqId, sequenceName: seq.name, frameSec, referenceSequenceIds: [...refs] });
@@ -854,7 +864,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
     // act. The masks are the heart of the edit (three performers in one take): when the mask steps are over and one
     // is missing or still not on Opacity, stop here; the rest wait for the next run.
     if (u.action === "object_mask" && !(items[i + 1] && items[i + 1].action === "object_mask")) {
-      const missing = maskPhaseMissing(items.slice(0, i + 1));
+      const missing = maskPhaseMissing(items.slice(0, i + 1).concat(carried));
       if (missing.length) {
         const why = `stopped early: ${missing.length} Object Mask(s) not made or not on Opacity (${missing.map((x) => x.name || x.slotId).join(", ")})`;
         for (const x of items.slice(i + 1)) if (x.status === "pending" || !x.status) { x.status = "skipped"; x.detail = why; }
@@ -874,6 +884,10 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
 
 // The mask steps of a pass that did not end as the master: no mask made, or (where the editor attached it to an
 // effect) made but not moved there.
+function maskAlreadyMade(u) {
+  return u.action === "object_mask" && (u.maskMade === true || !!u.maskImage);
+}
+
 function maskPhaseMissing(list) {
   return list.filter((x) => x.action === "object_mask" && (!x.maskMade || (x.assignTo && !x.assigned)));
 }
@@ -1062,4 +1076,4 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
   return lines;
 }
 
-module.exports = { runUIAssist, requestStop, handleAnswers, maskAtPoint, pendingResume, _internal: { stopWatcher, maskPhaseMissing, centreMove, wordBoxOk, sameBox, settledFrame, rankMaskFrames, wordFactor } };
+module.exports = { runUIAssist, requestStop, handleAnswers, maskAtPoint, pendingResume, _internal: { stopWatcher, maskPhaseMissing, maskAlreadyMade, centreMove, wordBoxOk, sameBox, settledFrame, rankMaskFrames, wordFactor } };

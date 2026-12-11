@@ -269,13 +269,15 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
         if (!req.lookOnly) sent.push(req);
         fs.writeFileSync(path.join(outbox, `${req.requestId}.json`), JSON.stringify(req.lookOnly
           ? { requestId: req.requestId, status: "done", detail: "person detected", subjectShare: 0.2, onPersonDetected: true }
+          : req.assignOnly ? { requestId: req.requestId, status: "done", detail: "mask dragged onto Opacity", maskAssigned: true }
           : { requestId: req.requestId, status: "done", detail: "Object Mask created", maskSeen: true }));
       }
     }, 50);
     try {
       const masks = res.uiAssist.filter((u) => u.action === "object_mask").slice(0, 1);
-      const done = { ...masks[0], slotId: "done-before-crash", status: "unverified" };
-      const todo = { ...masks[0], status: "pending" };
+      // run 16: this mask was made before the crash and was still waiting to be moved onto Opacity
+      const done = { ...masks[0], slotId: "done-before-crash", status: "unverified", maskMade: true, assignTo: "opacity", assignPending: true };
+      const todo = { ...masks[0], status: "pending", assignTo: "opacity" };
       const crashed = { ...res, uiAssist: [done, todo] };
       const proj = await require("premierepro").Project.getActiveProject();
       const saves0 = proj.saves || 0;
@@ -286,7 +288,10 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
       const cp = await pendingResume(root);
       assert.ok(cp && cp.songId === "s1");
       await runUIAssist(root, cp.result, plan, cp.referenceSequenceId, { resume: true, resumeInfo: { songId: "s1" } });
-      assert.deepStrictEqual(sent.map((r) => r.slotId), [todo.slotId], "only the step not done runs again");
+      assert.deepStrictEqual(sent.filter((r) => !r.assignOnly).map((r) => r.slotId), [todo.slotId], "only the step not done runs again; the made mask is not made twice");
+      assert.deepStrictEqual(sent.filter((r) => r.assignOnly).map((r) => r.slotId).sort(), [todo.slotId, "done-before-crash"].sort(),
+                             "the mask made before the crash is moved onto Opacity too");
+      assert.ok(cp.result.uiAssist.every((u) => u.assigned), JSON.stringify(cp.result.uiAssist.map((u) => [u.slotId, u.assigned, u.detail])));
       assert.ok((proj.saves || 0) - saves0 >= 2, "saved at the start and after the step");
       const run = JSON.parse(fs.readFileSync(path.join(root, ".backend", "uiassist", "run.json"), "utf-8"));
       assert.strictEqual(run.state, "done");

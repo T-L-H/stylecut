@@ -1349,3 +1349,13 @@ the word underneath) are left alone and no longer count as misses.
   the Bridge clicked every 8 s and gave up after ~70 s (and each retry at another frame started the analysis over).
 - Fix: the Bridge holds still and clicks when the preview shows (a click anyway every 45 s without it), for up to
   4 minutes; the panel waits 4 minutes longer for a mask step.
+
+## Run 16 (2026-12-11)
+
+- All three masks made by the Bridge (the 4-minute analysis wait worked: masks 1 and 2 at the first request).
+- Premiere crashed while tracking mask 3. The supervisor reopened the project, loaded and docked the panel, and the run
+  carried on by itself (first live crash recovery): mask 3 made again, tracked and moved onto Opacity.
+- Bug: masks 1 and 2 were made before the crash but are moved onto Opacity only after the last mask; the resumed pass
+  moved only mask 3. Run stopped at step 7 through control.json (the shared stop, first live use).
+- Fix: a mask already made on its clip is never made again; masks made earlier and not yet on Opacity are moved with
+  this pass's masks (or first, when none is left to make); the early stop checks them too.
