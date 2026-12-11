@@ -7,7 +7,7 @@ const importer = require("./src/importer");
 const { takeSnapshot } = require("./src/snapshot");
 const { generate } = require("./src/generator");
 const { probe } = require("./src/capabilities");
-const { runUIAssist, requestStop, handleAnswers } = require("./src/uiassist");
+const { runUIAssist, requestStop, unfinishedRun, prepareCarryOn, handleAnswers } = require("./src/uiassist");
 const lyricsMod = require("./src/lyrics");
 const reuse = require("./src/reuse");
 const { uuid } = require("./src/util");
@@ -135,7 +135,7 @@ async function loadProduction(dir) {
   S.dir = dir;
   // live finding (2026-12-09): switching productions kept the last one's master and plans ("Learned from Song A
   // Master" in a production that has no master yet); everything below is per production
-  S.blueprint = null; S.analysis = null; S.plans = []; S.lastWarnings = [];
+  S.blueprint = null; S.analysis = null; S.plans = []; S.lastWarnings = []; S.unfinished = null;
   S.prod = await importer.loadProduction(dir);
   S.settings = await storage.saveSettings({ productionDir: dir });
   S.music = {};
@@ -153,6 +153,7 @@ async function loadProduction(dir) {
   if (await storage.exists(fp)) S.footageLine = require("./src/footageReview").summaryLine(await storage.readJson(fp));
   const dp = meta("DecisionRecord.json");
   S.decisionRecord = (await storage.exists(dp)) ? await storage.readJson(dp) : null;
+  refreshUnfinished().catch(() => null);
   S.decisionCounts = S.decisionRecord ? S.decisionRecord.counts : null;
   S.profile = null; S.profileHints = {};
   if (S.decisionRecord) refreshProfile().then(() => { if (S.view === "decisions") render(); });
@@ -211,6 +212,8 @@ views.guide = () => {
         ${st.primary || (st.secondary || []).length ? `<div class="actions">${st.primary ? btn(st.primary, "primary") : ""}${(st.secondary || []).map((b) => btn(b, "ghost")).join("")}</div>` : ""}
       </div>`}
     </div>`).join("")}
+    ${S.prod && S.unfinished && !S.busy ? `<div class="note"><b>UI Assist stopped</b><div>${esc(songName(S.unfinished.songId) || "")}: ${S.unfinished.left} step(s) left. Finished steps are kept.</div>
+      <div class="actions"><button class="primary" data-action="carry-on">Carry on</button></div></div>` : ""}
     ${S.prod && S.lastWarnings && S.lastWarnings.length ? `<div class="note warn-note"><b>Check these</b>${S.lastWarnings.slice(0, 6).map((w) => `<div>${esc(w)}</div>`).join("")}
       <a data-advanced="generate">Open details</a></div>` : ""}`;
 };
@@ -785,6 +788,24 @@ async function generateAll(prog) {
 }
 
 
+// A stopped UI Assist run with steps left, for the "Carry on" card on Home.
+async function refreshUnfinished() {
+  const root = S.settings.root || (S.dir && deriveRoot(S.dir));
+  S.unfinished = root ? await unfinishedRun(root, S.dir).catch(() => null) : null;
+  render();
+}
+
+async function carryOn() {
+  const u = S.unfinished;
+  if (!u || S.busy) return;
+  let p = S.plans.find((x) => x.songId === u.songId);
+  if (!p) { p = { songId: u.songId, planId: u.planId, plan: null }; S.plans.push(p); }
+  if (!p.planId) p.planId = u.planId;
+  p.result = prepareCarryOn(u.result);
+  S.unfinished = null;
+  await uiAssistTask(p, { resume: true, referenceSequenceId: u.referenceSequenceId });
+}
+
 // After a crash the supervisor reopens Premiere and loads this panel: carry on with the run it was in the middle of.
 async function resumeUIAssistIfNeeded() {
   const root = S.settings.root || (S.dir && deriveRoot(S.dir));
@@ -811,7 +832,8 @@ function uiAssistTask(p, { resume = false, referenceSequenceId = S.reference && 
     // The watcher: Claude looks at the Bridge's picture of each step the rules could not verify (when ai.json allows it).
     const watch = async (steps) => (await backend()).run("watch_steps", { root, steps });
     await runUIAssist(root, p.result, p.plan, referenceSequenceId, { onProgress: prog, chooseWords, watch, resume,
-                                                                     resumeInfo: { productionDir: S.dir, songId: p.songId, planId: p.plan && p.plan.planId } });
+                                                                     resumeInfo: { productionDir: S.dir, songId: p.songId, planId: (p.plan && p.plan.planId) || p.planId } });
+    refreshUnfinished();
     const stopped = p.result.uiAssist.find((u) => /^stopped/.test(u.detail || ""));
     if (stopped) return toast(`UI Assist ${stopped.detail}. Finished steps are kept; Run UI Assist carries on.`, true);
     const left = p.result.uiAssist.filter((u) => u.status !== "verified").length;
@@ -823,6 +845,7 @@ Object.assign(actions, {
   "send-approval": (el) => sendForApproval(S.plans.filter((x) => x.songId === el.dataset.song)),
   "send-approval-all": () => sendForApproval(S.plans.filter((x) => x.result && (!x.approval || x.approval.startsWith("Not sent") || x.approval.startsWith("Needs changes")))),
   "ui-assist": (el) => uiAssistTask(S.plans.find((x) => x.songId === el.dataset.song)),
+  "carry-on": () => carryOn(),
   "stop-ui-assist": async () => {
     const root = S.settings.root || deriveRoot(S.dir);
     if (!root || S.busy !== "UI Assist") return;
@@ -1116,7 +1139,7 @@ document.addEventListener("change", (ev) => {
   // the guided test's current step, same card as on the phone (tools/e2e_walkthrough.py); hidden when none is open
   require("./src/testCard").mount(document.getElementById("test-card"), () => (S.settings && S.settings.root) || deriveRoot(S.dir));
   writeDiagnostics();
-  resumeUIAssistIfNeeded().catch((e) => toast(`Could not carry on after the crash: ${e.message}`, true));
+  resumeUIAssistIfNeeded().catch((e) => toast(`Could not carry on after the crash: ${e.message}`, true)).then(refreshUnfinished);
 })();
 
 // Exports a preview of each generated sequence and asks the phone to watch it (src/approval.js).

@@ -138,3 +138,27 @@ test("a stop asked by the panel, the phone or the supervisor ends the run; an ol
   assert.match(sig.reason, /the editor: Stop pressed/);
   assert.strictEqual(JSON.parse(fs.readFileSync(ctl, "utf8")).skip, "abc");   // the supervisor's skip is kept
 });
+
+test("a stopped run is offered to carry on with only the steps it did not reach (run 17)", async () => {
+  const fs = require("fs"), os = require("os"), path = require("path");
+  const { unfinishedRun, prepareCarryOn } = require("../src/uiassist");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "stylecut-carry-"));
+  const ua = path.join(root, ".backend", "uiassist");
+  fs.mkdirSync(ua, { recursive: true });
+  const steps = [
+    { action: "object_mask", status: "verified", maskMade: true },
+    { action: "set_text", status: "unverified", detail: "typed, not readable" },
+    { action: "set_text", status: "skipped", detail: "stopped (the editor: Stop pressed)" },
+    { action: "set_text", status: "pending" },
+  ];
+  fs.writeFileSync(path.join(ua, "last-run.json"), JSON.stringify({ productionDir: "/p", songId: "s", planId: "pl",
+    referenceSequenceId: "ref", state: "stopped", result: { uiAssist: steps } }));
+  fs.writeFileSync(path.join(ua, "run.json"), JSON.stringify({ state: "cancelled" }));
+  const u = await unfinishedRun(root, "/p");
+  assert.strictEqual(u.left, 2);
+  assert.strictEqual(await unfinishedRun(root, "/other"), null, "another production's run is not offered");
+  prepareCarryOn(u.result);
+  assert.deepStrictEqual(u.result.uiAssist.map((x) => x.status), ["verified", "unverified", "pending", "pending"]);
+  fs.writeFileSync(path.join(ua, "run.json"), JSON.stringify({ state: "running" }));
+  assert.strictEqual(await unfinishedRun(root, "/p"), null, "nothing to offer while a run is on");
+});

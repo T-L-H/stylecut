@@ -592,6 +592,7 @@ async function runUIAssist(root, result, plan, referenceSequenceId, opts = {}) {
   if (stop && stop.aborted) {
     for (const u of result.uiAssist || []) if (u.status === "pending") { u.status = "skipped"; u.detail = `stopped (${stop.reason})`; }
   }
+  if (root) await saveLastRun(root, result, referenceSequenceId, opts.resumeInfo, stop && stop.aborted ? "stopped" : "done");
   return result.uiAssist;
 }
 
@@ -606,6 +607,33 @@ async function checkpoint(root, proj, result, referenceSequenceId, info) {
   await safe(() => storage.writeJson(storage.join(root, ".backend", "uiassist", "resume.json"), {
     ...(info || {}), referenceSequenceId, projectPath: proj && proj.path, result, savedProject: saved, at: new Date().toISOString() }), null);
   await journal(root, { projectPath: proj && proj.path, savedAt: new Date().toISOString(), savedProject: saved });
+}
+
+// The last run's steps, kept after it ends (stopped or done) so Home can offer "Carry on" (run 17: after a stop and a
+// crash reload the panel no longer knew the run, and the 34 word steps left could not be reached).
+async function saveLastRun(root, result, referenceSequenceId, info, state) {
+  await safe(() => storage.writeJson(storage.join(root, ".backend", "uiassist", "last-run.json"), {
+    ...(info || {}), referenceSequenceId, result, state, at: new Date().toISOString() }), null);
+}
+
+// Steps a carry-on would run: not reached (pending) or not run because the run stopped (skipped). Unverified steps
+// were run and wait for the editor's check, so they are left alone.
+const leftToDo = (u) => u.status === "pending" || u.status === "skipped";
+
+// The stopped run of this production with steps left, or null (none while a run is on).
+async function unfinishedRun(root, productionDir) {
+  const run = await safe(() => storage.readJson(storage.join(root, ".backend", "uiassist", "run.json")), null);
+  if (run && run.state === "running") return null;
+  const last = await safe(() => storage.readJson(storage.join(root, ".backend", "uiassist", "last-run.json")), null);
+  if (!last || !last.result || (productionDir && last.productionDir && last.productionDir !== productionDir)) return null;
+  const left = (last.result.uiAssist || []).filter(leftToDo).length;
+  return left ? { ...last, left } : null;
+}
+
+// Marks the steps left to do as pending, so a resume pass runs exactly those (masks already made stay as they are).
+function prepareCarryOn(result) {
+  for (const u of result.uiAssist || []) if (leftToDo(u)) { u.status = "pending"; u.detail = undefined; }
+  return result;
 }
 
 // The run to carry on after a crash, if any: run.json still says "running" (the panel died mid-run) and the
@@ -1076,4 +1104,4 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
   return lines;
 }
 
-module.exports = { runUIAssist, requestStop, handleAnswers, maskAtPoint, pendingResume, _internal: { stopWatcher, maskPhaseMissing, maskAlreadyMade, centreMove, wordBoxOk, sameBox, settledFrame, rankMaskFrames, wordFactor } };
+module.exports = { runUIAssist, requestStop, unfinishedRun, prepareCarryOn, handleAnswers, maskAtPoint, pendingResume, _internal: { stopWatcher, maskPhaseMissing, maskAlreadyMade, centreMove, wordBoxOk, sameBox, settledFrame, rankMaskFrames, wordFactor } };
