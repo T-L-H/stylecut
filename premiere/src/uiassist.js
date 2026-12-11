@@ -295,6 +295,13 @@ const touchesSide = (b, m) => !!m && (b.x <= m.x + 1.5 || b.x + b.width >= m.x +
 function wordFactor(ref, b, m, aspect = null) {
   if (!ref || !b || boxH(b) <= 0 || boxW(b) <= 0) return null;
   const fill = fillTarget(ref, m);
+  const f = wordFactorRaw(ref, b, m, aspect, fill);
+  // Run 17 (AND): a stale aspect kept a word that ran off the side at that size. A word cut off at a side is never
+  // left as it is or grown: shrink by the aspect's target when that shrinks it (run 6), else a step.
+  if (m && touchesSide(b, m) && !(f < 0.98)) return 0.85;
+  return f;
+}
+function wordFactorRaw(ref, b, m, aspect, fill) {
   if (fill) {
     if (aspect > 0) return Math.min(fill.width / aspect, fill.maxHeight) / boxH(b);
     // not yet seen whole: shrink by a step and re-measure
@@ -303,8 +310,11 @@ function wordFactor(ref, b, m, aspect = null) {
     if (boxH(b) * f > fill.maxHeight) f = fill.maxHeight / boxH(b);
     return f;
   }
-  let f = boxH(ref) / boxH(b);
   const maxW = m ? Math.max(boxW(ref), 0.9 * m.width) : null;
+  // Run 17 (YEAH for a tall "I"): the letter height made the word wider than the frame and the rounds bounced
+  // between too wide and shrinking. With the aspect known the target height is set directly.
+  if (aspect > 0 && maxW) return Math.min(boxH(ref), maxW / aspect) / boxH(b);
+  let f = boxH(ref) / boxH(b);
   const clipped = m && boxW(b) >= 0.97 * m.width;
   if (maxW && (clipped || boxW(b) * f > maxW)) f = Math.min(f, clipped ? 0.75 : maxW / boxW(b));
   return f;
@@ -365,7 +375,14 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
       const pre = await ask("");
       if (pre.status === "done") { u.refCapture = pre.afterImage; u.refBox = u.refBox || pre.boxBefore; }
     }
-    const typed = await ask(u.text);
+    // Run 17 (EATING): another app came to the front for a moment and the word was skipped ("Premiere lost focus;
+    // nothing was typed"). Nothing was changed, so ask again, up to twice, after a pause.
+    let typed = await ask(u.text);
+    for (let k = 0; k < 2 && typed.status !== "done" && /lost focus/i.test(typed.detail || ""); k++) {
+      if (signal && signal.aborted) break;
+      await new Promise((r) => setTimeout(r, 4000));
+      typed = await ask(u.text);
+    }
     if (typed.status !== "done" || !typed.boxBefore) { u.status = "unverified"; u.detail = typed.detail; u.bridgeStatus = typed.status; return; }
     // The reference word's box: kept from a first attempt, so a retry never measures an already-changed word.
     u.refBox = u.refBox || typed.boxBefore;
@@ -395,7 +412,8 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
     const maxW = u.monitor ? Math.max(boxW(u.refBox), 0.9 * u.monitor.width) : null;
     let aspect = null;
     const factor = (b) => {
-      if (b && !aspect && u.monitor && !touchesSide(b, u.monitor) && boxH(b) > 0) aspect = boxW(b) / boxH(b);
+      // the latest whole measurement wins (run 17: a first, too-narrow aspect was kept and AND ran off the side)
+      if (b && u.monitor && !touchesSide(b, u.monitor) && boxH(b) > 0) aspect = boxW(b) / boxH(b);
       return wordFactor(u.refBox, b, u.monitor, aspect);
     };
     // Live short2 (after the panel moved): the "reference word" was a 46x9 strip at the monitor's bottom edge and the
@@ -486,7 +504,13 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
     const miss = box ? centreMove(u.refBox, box, null) : null;
     const centred = !miss || Math.max(Math.abs(miss.dx), Math.abs(miss.dy)) <= 3;
     u.status = typed.textSeen && fits && centred ? "verified" : "unverified";
-    u.detail = `${u.detail || typed.detail}; size ${box ? `${(rw * 100).toFixed(0)} % × ${(rh * 100).toFixed(0)} %` : "not measured"} of the reference word` +
+    // Run 17: "THAN 265 % of the reference word" read as a fault, but the rule (fill the width / keep the letter
+    // height) makes a short word in a wide slot taller and a long word wider. Say which rule the size follows.
+    const sizeNote = !box ? "size not measured"
+      : fill ? `fills ${(boxW(box) / u.monitor.width * 100).toFixed(0)} % of the frame's width, as the editor's word does (${(rh * 100).toFixed(0)} % of its height)`
+      : capped ? `letters ${(rh * 100).toFixed(0)} % of the editor's height, as wide as the frame allows`
+      : `letters ${(rh * 100).toFixed(0)} % of the editor's height (${(rw * 100).toFixed(0)} % of its width)`;
+    u.detail = `${u.detail || typed.detail}; ${sizeNote}` +
       (scaled != null ? ` (text scale set to ${scaled.toFixed(1)})` : "") +
       (miss ? (centred ? (moved ? "; centred on the editor's word" : "") : `; ${Math.max(Math.abs(miss.dx), Math.abs(miss.dy)).toFixed(0)} pt off the editor's centre`) : "");
   } finally {

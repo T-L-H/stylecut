@@ -162,3 +162,16 @@ test("a stopped run is offered to carry on with only the steps it did not reach 
   fs.writeFileSync(path.join(ua, "run.json"), JSON.stringify({ state: "running" }));
   assert.strictEqual(await unfinishedRun(root, "/p"), null, "nothing to offer while a run is on");
 });
+
+test("a word that runs off a side is shrunk first, and a known shape sets a capped word's height (run 17)", () => {
+  const { _internal: { wordFactor } } = require("../src/uiassist");
+  const m = { x: 638, y: 107, width: 177, height: 315 };
+  // AND: fills the width in the master, ran off the right side with a stale aspect
+  const and = { x: 640, y: 250, width: 176, height: 71 };
+  assert.strictEqual(wordFactor({ x: 640, y: 250, width: 174, height: 58 }, and, m, 1.6), 0.85);
+  // YEAH in the slot of a tall narrow word: letter height would be far wider than the frame; with its aspect known
+  // the word lands at the frame's 90 % cap in one step
+  const ref = { x: 700, y: 200, width: 62, height: 111 }, yeah = { x: 660, y: 240, width: 100, height: 36 };
+  const f = wordFactor(ref, yeah, m, 100 / 36);
+  assert.ok(Math.abs(yeah.width * f - 0.9 * 177) < 1e-6);
+});
