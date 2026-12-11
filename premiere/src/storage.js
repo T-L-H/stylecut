@@ -10,6 +10,11 @@ async function exists(path) {
   try { await fs.lstat(path); return true; } catch (e) { return false; }
 }
 
+// Deletes a file; false when it was not there (e.g. the Bridge took the request first).
+async function remove(path) {
+  try { await fs.unlink(path); return true; } catch (e) { return false; }
+}
+
 async function mkdirp(path) {
   if (!(await exists(path))) await fs.mkdir(path, { recursive: true });
 }
@@ -83,4 +88,4 @@ async function pickFolder() {
   return folder ? folder.nativePath : null;
 }
 
-module.exports = { join, exists, mkdirp, readJson, writeJson, appendJsonLine, readJsonLines, list, loadSettings, saveSettings, pickFolder };
+module.exports = { join, exists, remove, mkdirp, readJson, writeJson, appendJsonLine, readJsonLines, list, loadSettings, saveSettings, pickFolder };

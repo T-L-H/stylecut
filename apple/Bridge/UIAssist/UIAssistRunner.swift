@@ -341,6 +341,16 @@ final class UIAssistRunner: ObservableObject {
             status = "unreadable request skipped: \(f.lastPathComponent)"
             return
         }
+        // Run 19 (ROCVK): a request written before the run was stopped must never be acted on: the panel has moved on
+        // (tracks shown again), so its clicks would land in other words. Answered as cancelled, untouched.
+        if let stoppedAt = Self.stopTime(uiassistDir),
+           let made = (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate, made <= stoppedAt {
+            try? FileManager.default.removeItem(at: f)
+            let r = UIAssistResult(requestId: req.requestId, status: .failed, detail: "cancelled: the run was stopped before this step started")
+            if let d = try? JSONEncoder().encode(r) { try? d.write(to: outbox.appendingPathComponent("\(req.requestId).json"), options: .atomic) }
+            status = "skipped a request from a stopped run"
+            return
+        }
         // A copy for the supervisor: if this request is lost (Bridge restarted or crashed mid-step) it can queue it again.
         let taken = uiassistDir.appendingPathComponent("taken")
         try? FileManager.default.createDirectory(at: taken, withIntermediateDirectories: true)
@@ -353,6 +363,18 @@ final class UIAssistRunner: ObservableObject {
             try? d.write(to: outbox.appendingPathComponent("\(req.requestId).json"), options: .atomic)
         }
         status = "\(req.action.rawValue) \(req.slotId): \(result.status.rawValue) — \(result.detail)"
+    }
+
+    /// When the run was last stopped (control.json: the panel's Stop, the phone or the supervisor), if it was.
+    static func stopTime(_ dir: URL) -> Date? {
+        guard let d = try? Data(contentsOf: dir.appendingPathComponent("control.json")),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              (o["stop"] as? Bool) == true, let at = o["stopAt"] as? String else { return nil }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let t = f.date(from: at) { return t }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: at.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression)) ?? f.date(from: at + "Z")
     }
 
     private func handle(_ req: UIAssistRequest) async -> UIAssistResult {

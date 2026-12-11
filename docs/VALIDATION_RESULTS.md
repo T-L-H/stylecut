@@ -1384,3 +1384,12 @@ the word underneath) are left alone and no longer count as misses.
   size that responded is put back and fitting stops); size never past 4x or under 1/4 of the editor's; a retry starts
   from the editor's own size and place; a word still wrong after the retry is left at the editor's size with the new
   text; the watcher is told a word it cannot read whole is too big.
+
+## Run 19 (2026-12-11): stopped at the first mask
+
+- The editor saw a word turn into "ROCVK" and the Type tool was on as run 19 began. Cause: when run 18 was stopped,
+  the panel stopped waiting for the Bridge's word step in progress and put the hidden tracks back while the Bridge was
+  still clicking and typing; its clicks and its closing "v" (Selection tool) landed in another word.
+- Fixes: on a stop the panel withdraws a request the Bridge has not taken and waits for one it is doing; the Bridge
+  never acts on a request written before the last stop (control.json stopAt). The Carry on card is offered only for
+  the song's newest sequence.

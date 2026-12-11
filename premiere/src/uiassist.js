@@ -88,7 +88,22 @@ async function waitForResult(outboxPath, timeoutMs, signal) {
   if (root && runState) await journal(root, { waitingFor: id, waitingSince: new Date().toISOString(), waitMs: timeoutMs });
   let n = 0;
   while (Date.now() < end) {
-    if (signal && signal.aborted) return { status: "failed", detail: "cancelled" };
+    if (signal && signal.aborted) {
+      // Run 19 (ROCVK): on a stop the panel stopped waiting and put the hidden tracks back while the Bridge was still
+      // typing a word; its clicks and its closing "v" (Selection tool) landed in another word, and the Type tool was
+      // left on for the next run. A request the Bridge has not taken is withdrawn; one it is doing is waited for.
+      const inbox = root && storage.join(root, ".backend", "uiassist", "inbox", `${id}.json`);
+      if (inbox && (await storage.exists(inbox))) {
+        await safe(() => storage.remove(inbox), null);
+        if (!(await storage.exists(outboxPath))) return { status: "failed", detail: "cancelled" };
+      }
+      const until = Math.max(end, Date.now() + 30000);
+      while (Date.now() < until) {
+        if (await storage.exists(outboxPath)) { lastBridge = await storage.readJson(outboxPath); return { ...lastBridge, stoppedAfter: true }; }
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      return { status: "failed", detail: "cancelled" };
+    }
     if (await storage.exists(outboxPath)) { lastBridge = await storage.readJson(outboxPath); return lastBridge; }
     if (root && ++n % 4 === 0) {
       const why = await supervisorSkip(outboxPath);
