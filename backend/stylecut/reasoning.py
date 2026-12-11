@@ -380,6 +380,8 @@ WATCH_SYSTEM = (
     "too_big); otherwise not_applicable. A longer word than the original has to be drawn with smaller letters to stay "
     "inside the frame: it is the right size when it spans about the width the frame allows, with margins like the "
     "original's. A word that is clearly smaller than that, too big, or cut off by the frame's edges is not done. "
+    "A word you cannot read whole (only some of its letters show, e.g. 'TH' for RATHER, or the letters are cut by an "
+    "invisible box) is too_big and not done: retry, the next try starts again from the editor's size. "
     "tellUser: one short plain sentence for the editor. You never choose "
     "edits, words, effects or styles, and you never suggest changing the editor's work. Reply with JSON only."
 )

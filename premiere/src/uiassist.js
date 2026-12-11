@@ -277,6 +277,26 @@ async function normalBlend(proj, item) {
   return async () => {};
 }
 
+// Whether a word measured as `a` before a scale by `f` and `b` after it changed size on screen as asked: each side
+// moved at least half of the way it should (run 18: a cropped word grew in height but not in width).
+function responded(a, b, f) {
+  if (!a || !b || boxW(a) <= 0 || boxH(a) <= 0) return false;
+  const half = (r) => (f > 1 ? r - 1 >= 0.5 * (f - 1) : 1 - r >= 0.5 * (1 - f) || f >= 1);
+  if (f > 1) return half(boxW(b) / boxW(a)) && half(boxH(b) / boxH(a));
+  // shrinking a word cut off at a side: its width may barely change while the cut-off part comes in; the height must
+  return half(boxH(b) / boxH(a));
+}
+
+// Puts a word's size and place back as the editor left them.
+async function restoreFit(proj, tp, start) {
+  if (!tp || !start) return;
+  await P.transactWith(proj, "StyleCut: restore word", () => [
+    ...(start.scale != null ? [tp.scale.createSetValueAction(tp.scale.createKeyframe(start.scale), true)] : []),
+    ...(start.hscale != null && tp.hscale ? [tp.hscale.createSetValueAction(tp.hscale.createKeyframe(start.hscale), true)] : []),
+    ...(start.position && tp.position ? [tp.position.createSetValueAction(tp.position.createKeyframe(new ppro.PointF(start.position[0], start.position[1])), true)] : []),
+  ]);
+}
+
 // How much to scale the new word (box b) to match the editor's word (ref), both measured in the Program Monitor (m).
 // Live short2: the creator sized every word to the frame's width (U 111 pt tall, DONT 64, SUICIDE 34 in a 315 pt
 // frame), so where the editor's word fills the width the new one fills it too (YEAH for SUICIDE was left 57 % wide
@@ -405,6 +425,15 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
     let box = await measure();
     const clip = await clipAt(seq, u.trackIndex, u.atSec + 0.01);
     const tp = clip ? await textScaleParams(clip) : null;
+    // The word's size and place as the editor left them, kept from the first attempt. A retry (the watcher saw the
+    // word wrong) starts from them again, never from a word an earlier attempt blew up or moved (run 18).
+    if (tp && !u.fitStart) {
+      u.fitStart = { scale: await paramNumber(tp.scale), hscale: tp.hscale ? await paramNumber(tp.hscale) : null,
+                     position: tp.position ? await paramPoint(tp.position) : null };
+    } else if (tp && u.fitStart && u.retried) {
+      await restoreFit(proj, tp, u.fitStart);
+      box = await measure();
+    }
     // The new word keeps the master word's letter height (its font size). Live (short2): fitting it into the old
     // word's box ("I" -> "MAMA,") shrank it to 14 %; a longer word is simply wider, as when the editor typed it.
     // ...but never wider than the frame allows: the editor's words stay inside the picture (live short2: HOMELESS at
@@ -430,25 +459,44 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
     const fit = bad ? null : factor(box);
     if (bad) u.detail = `${typed.detail}; ${bad} could not be measured on screen, so its size was left as in the editor's layer`;
     let scaled = null;
-    if (fit && tp && Math.abs(fit - 1) > 0.02) {
+    if (u.keepEditorSize && tp && u.fitStart) {
+      await restoreFit(proj, tp, u.fitStart);
+      box = await measure();
+      u.sizeNote = "the watcher saw the fitted word wrong twice, so it is left at the editor's own size: check it";
+    } else if (fit && tp && Math.abs(fit - 1) > 0.02) {
       const animated = await safe(() => tp.scale.isTimeVarying(), false);
       let now = await paramNumber(tp.scale);
       let hnow = tp.hscale ? await paramNumber(tp.hscale) : null;
       if (animated || now == null) {
         u.detail = `${typed.detail}; the word's scale is animated, so fit it by hand (×${fit.toFixed(2)})`;
       } else {
-        // Up to 3 rounds: scale by the measured factor, measure again (the text scales about its own anchor).
+        // Up to 7 rounds: scale by the measured factor, measure again (the text scales about its own anchor).
+        // Run 18 (RATHER): the clip crops the word, so growing it never made what shows wider; every round asked for
+        // more and the word ended many times too big, showing only "TH". A round counts only if the word on screen
+        // grew (or shrank) by at least half of what was asked, in both directions; otherwise the last size that
+        // responded is put back and the rounds stop. The size never goes past 4x or under 1/4 of the editor's.
+        const start = now;
         for (let round = 0; round < 7; round++) {
           const f = plausible(box) ? factor(box) : null;
           if (!f || Math.abs(f - 1) <= 0.02 || f < 1 / 3 || f > 3) break;
+          if (start && (now * f > 4 * start || now * f < start / 4)) { u.sizeNote = "the size it asked for was over 4x the editor's, so it stopped"; break; }
+          const prev = { s: now, h: hnow, box };
           scaled = now * f;
           const h = hnow != null ? hnow * f : null;
-          await P.transactWith(proj, "StyleCut: fit word", () => [
-            tp.scale.createSetValueAction(tp.scale.createKeyframe(scaled), true),
-            ...(h != null ? [tp.hscale.createSetValueAction(tp.hscale.createKeyframe(h), true)] : []),
+          const setScale = (sv, hv) => P.transactWith(proj, "StyleCut: fit word", () => [
+            tp.scale.createSetValueAction(tp.scale.createKeyframe(sv), true),
+            ...(hv != null ? [tp.hscale.createSetValueAction(tp.hscale.createKeyframe(hv), true)] : []),
           ]);
+          await setScale(scaled, h);
           now = scaled; hnow = h;
           box = await measure();
+          if (!responded(prev.box, box, f)) {
+            await setScale(prev.s, prev.h);
+            now = prev.s; hnow = prev.h; scaled = prev.s === start ? null : prev.s;
+            box = await measure();
+            u.sizeNote = "the word stopped changing size on screen (cropped or masked), so it was left at the last size that showed";
+            break;
+          }
         }
       }
     }
@@ -510,7 +558,7 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
       : fill ? `fills ${(boxW(box) / u.monitor.width * 100).toFixed(0)} % of the frame's width, as the editor's word does (${(rh * 100).toFixed(0)} % of its height)`
       : capped ? `letters ${(rh * 100).toFixed(0)} % of the editor's height, as wide as the frame allows`
       : `letters ${(rh * 100).toFixed(0)} % of the editor's height (${(rw * 100).toFixed(0)} % of its width)`;
-    u.detail = `${u.detail || typed.detail}; ${sizeNote}` +
+    u.detail = `${u.detail || typed.detail}; ${sizeNote}${u.sizeNote ? ` (${u.sizeNote})` : ""}` +
       (scaled != null ? ` (text scale set to ${scaled.toFixed(1)})` : "") +
       (miss ? (centred ? (moved ? "; centred on the editor's word" : "") : `; ${Math.max(Math.abs(miss.dx), Math.abs(miss.dy)).toFixed(0)} pt off the editor's centre`) : "");
   } finally {
@@ -602,6 +650,13 @@ async function runUIAssist(root, result, plan, referenceSequenceId, opts = {}) {
       u.retried = true;
       u.status = "pending";
       if (u.action === "set_text" && !u.text) u.readFirst = true;
+      return true;
+    }
+    // Run 18: a word the watcher still sees wrong after the retry (it called the blown-up RATHER "too_small") is put back at the editor's own size
+    // (with the new text): never left worse than the editor's layer. One more pass, which only types and restores.
+    if (w.verdict !== "done" && u.action === "set_text" && u.text && u.retried && !u.keepEditorSize && u.fitStart) {
+      u.keepEditorSize = true;
+      u.status = "pending";
       return true;
     }
     return false;
@@ -1128,4 +1183,4 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
   return lines;
 }
 
-module.exports = { runUIAssist, requestStop, unfinishedRun, prepareCarryOn, handleAnswers, maskAtPoint, pendingResume, _internal: { stopWatcher, maskPhaseMissing, maskAlreadyMade, centreMove, wordBoxOk, sameBox, settledFrame, rankMaskFrames, wordFactor } };
+module.exports = { runUIAssist, requestStop, unfinishedRun, prepareCarryOn, handleAnswers, maskAtPoint, pendingResume, _internal: { responded, stopWatcher, maskPhaseMissing, maskAlreadyMade, centreMove, wordBoxOk, sameBox, settledFrame, rankMaskFrames, wordFactor } };

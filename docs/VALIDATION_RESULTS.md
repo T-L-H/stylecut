@@ -1373,3 +1373,14 @@ the word underneath) are left alone and no longer count as misses.
   and no question. Run 17 complete: masks 3/3, speeds 5/5, words 11 verified, 37 unverified (typed but the stylised
   font is not read back: 20; adjustment layers with no word of their own: 16; one not typed because Premiere lost
   focus). Size outliers to check: "THAN" 265 % wide, "YEAH" 164 % / 147 %, "AND" 122 % tall.
+
+## Run 18 (2026-12-11): stopped at a blown-up word
+
+- Masks 3/3 and speeds 5/5 again with no help (second run in a row).
+- Word 12 (ROCK → RATHER): the clip crops the word, so growing it never made what shows wider; the fitting rounds
+  kept growing it until only "TH" showed. The watcher saw it ("does not read as RATHER") and retried, but the retry
+  grew it again from the blown-up size. Stopped by Claude after the editor saw it.
+- Fixes: a size round counts only if the word on screen changed by at least half of what was asked (else the last
+  size that responded is put back and fitting stops); size never past 4x or under 1/4 of the editor's; a retry starts
+  from the editor's own size and place; a word still wrong after the retry is left at the editor's size with the new
+  text; the watcher is told a word it cannot read whole is too big.

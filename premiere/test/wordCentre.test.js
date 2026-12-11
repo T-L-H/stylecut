@@ -175,3 +175,12 @@ test("a word that runs off a side is shrunk first, and a known shape sets a capp
   const f = wordFactor(ref, yeah, m, 100 / 36);
   assert.ok(Math.abs(yeah.width * f - 0.9 * 177) < 1e-6);
 });
+
+test("a word that stops growing on screen (cropped) is caught; a normal scale counts (run 18)", () => {
+  const { _internal: { responded } } = require("../src/uiassist");
+  const a = { x: 0, y: 0, width: 80, height: 40 };
+  assert.ok(responded(a, { x: 0, y: 0, width: 118, height: 59 }, 1.5), "grew as asked");
+  assert.ok(!responded(a, { x: 0, y: 0, width: 82, height: 60 }, 1.5), "RATHER: taller but no wider (cropped)");
+  assert.ok(!responded(a, { x: 0, y: 0, width: 80, height: 40 }, 1.4), "nothing changed");
+  assert.ok(responded(a, { x: 0, y: 0, width: 79, height: 34 }, 0.85), "shrinking a cut-off word: the height counts");
+});
