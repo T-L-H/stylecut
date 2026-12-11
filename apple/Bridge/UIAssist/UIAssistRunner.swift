@@ -208,8 +208,10 @@ final class UIAssistRunner: ObservableObject {
         }
         guard let udt = app else { return (false, "UXP Developer Tools is not installed") }
         // an Electron app: its controls reach Accessibility only once asked for (AXManualAccessibility), and deep
-        AXUIElementSetAttributeValue(AXUIElementCreateApplication(udt.processIdentifier), "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        try? await Task.sleep(nanoseconds: 800_000_000)
+        let udtAX = AXUIElementCreateApplication(udt.processIdentifier)
+        AXUIElementSetAttributeValue(udtAX, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(udtAX, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
         var lastSeen: [String] = []
         for _ in 0..<10 {
             let r = Self.pressAny(["Load"], in: udt, depth: 30)
@@ -221,7 +223,8 @@ final class UIAssistRunner: ObservableObject {
             if r.seen.contains("Unload") { return (true, "the panel is already loaded") }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
-        return (false, "no Load button in UXP Developer Tools (saw \(lastSeen.prefix(12).joined(separator: ", ")))")
+        let wins = (Input.attr(udtAX, kAXWindowsAttribute as String) as? [AXUIElement])?.count ?? -1
+        return (false, "no Load button in UXP Developer Tools (\(wins) window(s); saw \(lastSeen.prefix(12).joined(separator: ", ")))")
     }
 
     /// A freshly loaded panel floats over Effect Controls (where masks are moved onto Opacity): dock it as a tab next
@@ -232,21 +235,30 @@ final class UIAssistRunner: ObservableObject {
         try? await Task.sleep(nanoseconds: 600_000_000)
         guard let shot = await captureScreen() else { return (false, "no screen capture") }
         let texts = Self.allText(in: shot)
-        guard let props = texts.filter({ $0.text == "Properties" }).min(by: { $0.rect.minY < $1.rect.minY }) else {
-            return (false, "the Properties panel is not on screen")
+        guard let props = texts.filter({ $0.text.hasPrefix("Properties") && $0.rect.minY < shot.frame.height / 2 }).min(by: { $0.rect.minY < $1.rect.minY }) else {
+            return (false, "the Properties panel is not on screen (read: \(texts.prefix(25).map { $0.text }.joined(separator: " | ")))")
         }
-        let tabs = texts.filter { $0.text == "StyleCut" }
-        if tabs.contains(where: { abs($0.rect.midY - props.rect.midY) < 12 && abs($0.rect.minX - props.rect.maxX) < 160 }) {
+        let tabs = texts.filter { $0.text.hasPrefix("StyleCut") && $0.rect.minY < shot.frame.height / 2 }
+        // Docked: the panel's own "StyleCut" heading sits in the Properties column, just under its tab (live: the small
+        // underlined tab itself is not read, the bold heading is)
+        let inColumn = { (t: (text: String, rect: CGRect)) in abs(t.rect.minX - props.rect.minX) < 60 && t.rect.minY - props.rect.minY > 0 && t.rect.minY - props.rect.minY < 120 }
+        if tabs.contains(where: inColumn) {
             return (true, "already docked next to Properties")
         }
         guard let tab = tabs.min(by: { $0.rect.minY < $1.rect.minY }) else { return (false, "the StyleCut panel is not on screen") }
         let to = UIPoint(x: props.rect.minX + 200, y: props.rect.midY + 250)
         Input.drag(from: UIPoint(x: tab.rect.midX, y: tab.rect.midY), to: to)
-        try? await Task.sleep(nanoseconds: 1_500_000_000)
-        guard let after = await captureScreen() else { return (true, "dragged the panel onto Properties") }
-        let docked = Self.allText(in: after).filter { $0.text == "StyleCut" }
-            .contains { abs($0.rect.midY - props.rect.midY) < 12 && abs($0.rect.minX - props.rect.maxX) < 160 }
-        return (docked, docked ? "docked next to Properties" : "dragged the panel but it is not docked next to Properties")
+        // live: Premiere redraws its panels for a moment after the drop; look a few times
+        for _ in 0..<4 {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let after = await captureScreen() else { continue }
+            if Self.allText(in: after).filter({ $0.text.hasPrefix("StyleCut") })
+                .contains(where: inColumn) {
+                return (true, "docked next to Properties")
+            }
+        }
+        let r = { (c: CGRect) in "(\(Int(c.minX)),\(Int(c.minY)) \(Int(c.width))×\(Int(c.height)))" }
+        return (false, "dragged the panel but it is not docked next to Properties (Properties \(r(props.rect)); StyleCut texts: \(tabs.map { "\($0.text) \(r($0.rect))" }.joined(separator: ", ")))")
     }
 
     /// The screen at most 1600 px wide as a JPEG (enough to read Premiere's panels; small enough to send to the AI).
