@@ -559,39 +559,48 @@ final class UIAssistRunner: ObservableObject {
         }
         var seen = false, clicks = 0, previewSeen = false
         Input.hover(at: point)
-        // Live 27.0 (2026-12-10): right after the tool is switched on, Premiere analyses the clip and ignores clicks
-        // for a while (a nest took 3 rounds, ~30 s); 5 rounds give it ~70 s.
-        round: for _ in 0..<5 {
-            let hoverStart = Date()
-            while Date().timeIntervalSince(hoverStart) < 8 {
-                try? await Task.sleep(nanoseconds: 700_000_000)
-                guard Input.isFrontmost(app) else {
-                    return .init(requestId: req.requestId, status: .needsUser, detail: "Premiere lost focus, so nothing more was clicked",
-                                 clickedAt: clicks > 0 ? point : nil, maskSeen: false)
-                }
-                // Live 27.0 (NS05 V1, 2026-12-10): a 1 pt nudge every 0.7 s kept Premiere's busy pointer up and every
-                // click was ignored, while a real pointer held still made the mask on the first click. Rest still.
-                if let s = await captureScreen(), Self.redShift(from: baseline, to: Self.monitorPixels(in: s, monitor: view)) > 0.02 {
-                    previewSeen = true
-                    break
-                }
-            }
-            Input.click(at: point)
-            clicks += 1
+        // Run 14/15 (NS05 V1 and NS06 V5, nests of Nested Sequence 03): the analysis of a nest took minutes. The
+        // Bridge clicked every 8 s and gave up after ~70 s, 8 times over, and never made the mask; a few minutes after
+        // the run had stopped the red preview was there and one click made the mask at once. So: hold still on the
+        // subject and click when the preview shows; only every 45 s without it, a click anyway (some clips never
+        // showed the preview, run 13); give the analysis up to 4 minutes.
+        let started = Date()
+        var lastClick = Date.distantPast
+        func checkMade() async -> Bool {
             let clickedAt = Date()
             while Date().timeIntervalSince(clickedAt) < 6 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard let s = await captureScreen() else { continue }
                 if dismissStorageNotice(s) { continue }
                 let labels = Self.countText(in: s.image, matching: Self.isMaskLabel)
-                if labels > masksBefore { seen = true; break round }
+                if labels > masksBefore { return true }
                 if labels >= 1 {
                     let white = Self.whiteInMonitor(s, monitor: view)
                     if white.count >= whiteBefore + 40, let box = white.box,
                        clickNorm.x >= box.x - 0.05, clickNorm.x <= box.x + box.width + 0.05,
-                       clickNorm.y >= box.y - 0.05, clickNorm.y <= box.y + box.height + 0.05 { seen = true; break round }
+                       clickNorm.y >= box.y - 0.05, clickNorm.y <= box.y + box.height + 0.05 { return true }
                 }
             }
+            return false
+        }
+        while Date().timeIntervalSince(started) < Self.maskAnalysisMaxSec && clicks < 8 {
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard Input.isFrontmost(app) else {
+                return .init(requestId: req.requestId, status: .needsUser, detail: "Premiere lost focus, so nothing more was clicked",
+                             clickedAt: clicks > 0 ? point : nil, maskSeen: false)
+            }
+            guard let s = await captureScreen() else { continue }
+            if dismissStorageNotice(s) { continue }
+            let preview = Self.redShift(from: baseline, to: Self.monitorPixels(in: s, monitor: view)) > 0.02
+            if preview { previewSeen = true }
+            let sinceClick = Date().timeIntervalSince(lastClick)
+            let blind = !preview && Date().timeIntervalSince(started) >= Self.blindClickSec && sinceClick >= Self.blindClickSec
+            guard (preview && sinceClick >= 6) || blind else { continue }
+            if preview { try? await Task.sleep(nanoseconds: 800_000_000) }   // the preview finishes drawing
+            Input.click(at: point)
+            clicks += 1
+            lastClick = Date()
+            if await checkMade() { seen = true; break }
         }
         // Tracking is started from the icon-only buttons on the "Tracker" row; there is no "Track" text button, and
         // clicking the "Tracker" label does nothing. So never report tracking as started; hand it to the user.
@@ -884,6 +893,11 @@ final class UIAssistRunner: ObservableObject {
 
     /// Share of the monitor that turned markedly redder than in `base`: the Object Mask tool's red preview tint
     /// (live: 12 % of the frame for a seated performer, 0 % without the preview).
+    /// How long the Object Mask tool may analyse a clip before the Bridge gives up, and how often it clicks without
+    /// having seen the preview (run 15: a nest took minutes).
+    static let maskAnalysisMaxSec: TimeInterval = 240
+    static let blindClickSec: TimeInterval = 45
+
     static func redShift(from base: [UInt8], to now: [UInt8]) -> Double {
         guard base.count == now.count, !base.isEmpty else { return 0 }
         var n = 0

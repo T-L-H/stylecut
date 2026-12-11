@@ -697,7 +697,9 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
     // only once every mask is made (assignMasks below). Live 27.0 (run 10): right after a mask was moved onto
     // Opacity, Premiere worked in the background for minutes and the Object Mask tool ignored clicks on other clips.
     // Tracking runs ~10–12× the clip length (live: 13 s clip in ~150 s); give the Bridge time to finish.
-    const waitMs = req.tracking ? Math.min(1800, Math.max(180, req.clipSec * 25)) * 1000 + 120000 : 120000;
+    // Run 15: the Bridge now gives the Object Mask tool's analysis up to 4 minutes before tracking starts.
+    const maskExtra = u.action === "object_mask" ? 240000 : 0;
+    const waitMs = (req.tracking ? Math.min(1800, Math.max(180, req.clipSec * 25)) * 1000 + 120000 : 120000) + maskExtra;
     lastBridge = null;
     const keepPicture = () => { if (lastBridge) { u.capture = lastBridge.afterImage || u.capture; u.frontApp = lastBridge.frontApp || u.frontApp; } };
     if (u.action === "replay") {

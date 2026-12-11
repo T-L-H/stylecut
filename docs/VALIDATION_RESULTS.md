@@ -1339,3 +1339,13 @@ the word underneath) are left alone and no longer count as misses.
   16:36), but it had no way to stop a run, did not know masks are the point of the edit, and had no rule for an
   unanswered question. A "Stop the run" phone answer only rewrote run.json, which the panel never reads.
 - Fix: one shared stop (panel Stop button, phone answer, supervisor `stop_run`) through uiassist/control.json.
+
+## Run 15 (2026-12-11), on a freshly restarted Premiere
+
+- Mask 1 made and tracked. Mask 2 (NS05 V1, nest of Nested Sequence 03) not made again; the supervisor stopped the
+  run itself 2.5 minutes later (stop_run), so the 16-hour Premiere uptime was not the cause.
+- Probe after the stop: the Object Mask tool's red preview of the performer was on screen, and one click made
+  "Object Mask (01)" at once (undone). The clip can be masked; Premiere's analysis of a nest just takes minutes, while
+  the Bridge clicked every 8 s and gave up after ~70 s (and each retry at another frame started the analysis over).
+- Fix: the Bridge holds still and clicks when the preview shows (a click anyway every 45 s without it), for up to
+  4 minutes; the panel waits 4 minutes longer for a mask step.
