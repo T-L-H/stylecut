@@ -864,7 +864,7 @@ async function assignMasks(root, proj, list, refs, referenceSequenceId, signal) 
           requestId: id, action: "object_mask", assignOnly: true, assignTo: u.assignTo, sequenceId: seqId,
           referenceSequenceId, slotId: u.slotId, atSec: u.atSec, trackIndex: u.trackIndex, sequenceName: seq.name,
           frameWidth: frame.width, frameHeight: frame.height });
-        res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${id}.json`), 90000, signal);
+        res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${id}.json`), 180000, signal);   // the Bridge retries the drag while Premiere is busy (run 13)
       }
     }
     u.assigned = !!(res && res.maskAssigned === true);

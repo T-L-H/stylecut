@@ -644,19 +644,39 @@ final class UIAssistRunner: ObservableObject {
                 .min(by: { $0.rect.minY < $1.rect.minY })?.rect
             return opacity.map { (mask, $0) }
         }
-        for attempt in 1...2 {
-            guard let shot = await captureScreen(), let r = rows(shot) else {
+        // Run 13 (NS06 V5, moved right after NS05 V4's mask): Premiere was still busy from the first move; one drag
+        // did not take and the next read of Effect Controls found no rows, so the step gave up. Look again for a
+        // while and give Premiere time between drags.
+        // Run 13: after a drag the pointer rests on "fx Opacity" and hides it from the text reader, so every later
+        // read failed. Park the pointer off the labels (in Effect Controls' own timeline, right of them) first.
+        var park: UIPoint?
+        func readRows() async -> (mask: CGRect, opacity: CGRect)? {
+            for i in 0..<6 {
+                if i > 0 { try? await Task.sleep(nanoseconds: 1_500_000_000) }
+                // before the rows are known: the right edge of the screen (Premiere's audio meters), off every label
+                let fallback = NSScreen.main.map { UIPoint(x: $0.frame.width - 30, y: $0.frame.height / 2) }
+                if let p = park ?? (i > 0 ? fallback : nil) { Input.hover(at: p); try? await Task.sleep(nanoseconds: 300_000_000) }
+                if let shot = await captureScreen(), let r = rows(shot) {
+                    park = UIPoint(x: r.mask.maxX + 250, y: r.mask.minY - 30)
+                    return r
+                }
+            }
+            return nil
+        }
+        for attempt in 1...4 {
+            if attempt > 1 { try? await Task.sleep(nanoseconds: 4_000_000_000) }
+            guard let r = await readRows() else {
                 return (false, "could not find the mask and the Opacity effect in Effect Controls; drag the mask onto Opacity by hand")
             }
             if r.mask.minY > r.opacity.minY { return (true, "mask on Opacity" + (attempt > 1 ? " (dragged)" : " already")) }
             guard Input.isFrontmost(app) else { return (false, "Premiere lost focus, so the mask was not moved onto Opacity") }
             Input.drag(from: UIPoint(x: r.mask.midX, y: r.mask.midY), to: UIPoint(x: r.opacity.midX, y: r.opacity.midY))
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            if let s = await captureScreen(), let after = rows(s), after.mask.minY > after.opacity.minY {
-                return (true, "mask dragged onto Opacity in Effect Controls (as in the master)")
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if let after = await readRows(), after.mask.minY > after.opacity.minY {
+                return (true, "mask dragged onto Opacity in Effect Controls (as in the master)" + (attempt > 1 ? " on try \(attempt)" : ""))
             }
         }
-        return (false, "dragged the mask onto Opacity twice but it stayed under Unassigned Masks; drag it by hand")
+        return (false, "dragged the mask onto Opacity 4 times but it stayed under Unassigned Masks; drag it by hand")
     }
 
     /// Tracks the newest Object Mask with its Tracker row button and waits for Premiere to finish. Never presses Stop

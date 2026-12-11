@@ -1309,3 +1309,17 @@ the word underneath) are left alone and no longer count as misses.
     - 11 verified.
     - 21 unverified only because the on-screen text reader could not read the stylised font; the AI watcher read each word correctly.
     - 16 are adjustment layers, which show nothing on their own.
+
+### Run 13 (2026-12-11, 03:55–04:58 UTC, 56 steps, supervisor watching)
+
+- **Masks:** all three made and tracked by themselves. The outline check caught the Nested Sequence 06 V5 mask that run 12 missed.
+- **Opacity moves:** Nested Sequence 05 V4 was moved onto Opacity. Nested Sequence 06 V5 was not.
+  - Cause: after the first drag, the mouse pointer rested on the "fx Opacity" label and hid it from the text reader, so the next read found no rows and the step gave up.
+  - Fixes:
+    - the Bridge parks the pointer off the labels before reading;
+    - it re-reads Effect Controls for a while;
+    - it gives Premiere 4 s between up to 4 drags.
+  - The panel now waits 180 s for that answer; this takes effect after the panel is reloaded.
+  - Re-sending the same move to the fixed Bridge worked on the first try. All three performers show at 5 s (`docs/run13-three-performers.jpg`).
+- **Speeds:** 5/5. **Words:** same as run 12 (11 verified; the rest are font-reader misses or adjustment layers).
+- **No crash.** The supervisor sent 3 phone questions, all about adjustment-layer steps that show no single word.
