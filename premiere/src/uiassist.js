@@ -492,7 +492,7 @@ function goalOf(u) {
   const where = `on the clip "${u.name || u.slotId}" at ${Number(u.atSec || 0).toFixed(2)} s (video track ${u.trackIndex + 1})`;
   if (u.action === "set_speed") return `set the speed ${where} to ${Math.round(u.speed * 100)} % in Clip › Speed/Duration`;
   if (u.action === "object_mask") return u.maskImage
-    ? `add an Object Mask on the performer ${where}: the picture is the Program Monitor after the mask was made and tracked${u.assignTo ? " and attached to Opacity (so only the performer of this layer shows over the layers below)" : ""}; done when a dotted outline (with a red tint) surrounds the performer, who may stand partly outside the frame, and not something else such as the couch`
+    ? `add an Object Mask on the performer ${where}: the picture is the Program Monitor after the mask was made and tracked; done when a dotted outline (with a red tint) surrounds the performer, who may stand partly outside the frame, and not something else such as the couch`
     : `add an Object Mask on the performer ${where} (an "Object Mask" entry in Effect Controls and, in the Program Monitor, a dotted outline around the performer, who may stand partly outside the frame; the red tint shows only while the mask is being made, not after tracking)`;
   if (u.action === "set_text") return u.text ? `replace the word shown ${where} with "${u.text}", same font and style, alone in the Program Monitor`
     : `show the word ${where} alone in the Program Monitor so it can be read`;
@@ -592,8 +592,9 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
       req.projectPath = proj.path;
       req.clipSec = u.endSec - u.atSec;
     }
-    // The master's mask was attached to Opacity (cuts the clip out to the person): the Bridge drags it there too.
-    if (u.action === "object_mask" && u.assignTo) req.assignTo = u.assignTo;
+    // The master's mask was attached to Opacity (cuts the clip out to the person): the Bridge drags it there too, but
+    // only once every mask is made (assignMasks below). Live 27.0 (run 10): right after a mask was moved onto
+    // Opacity, Premiere worked in the background for minutes and the Object Mask tool ignored clicks on other clips.
     // Tracking runs ~10–12× the clip length (live: 13 s clip in ~150 s); give the Bridge time to finish.
     const waitMs = req.tracking ? Math.min(1800, Math.max(180, req.clipSec * 25)) * 1000 + 120000 : 120000;
     lastBridge = null;
@@ -722,14 +723,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
         if (u.status === "verified" && !(u.tracked && onPerson && u.onPersonDetected)) u.status = "unverified";
         if (u.tracked && !(onPerson && u.onPersonDetected)) u.review = true;
       }
-      if (u.assignTo) {
-        // Without the move onto Opacity the mask masks nothing and this copy of the performer hides the layers below.
-        u.assigned = res.maskAssigned === true;
-        if (!u.assigned) {
-          u.status = "unverified";
-          u.detail = (u.detail || "") + "; the mask is still under Unassigned Masks: drag it onto Opacity in Effect Controls";
-        }
-      }
+      if (u.assignTo && res.maskSeen) u.assignPending = true;   // moved onto Opacity after the last mask (assignMasks)
     } else if (u.action === "object_mask" && !res.clickedAt && res.status !== "done") {
       u.status = "unverified";  // the Bridge clicked nothing (no person found, Premiere not in front, …)
     } else if (res.status === "done" || res.status === "needs_user") {
@@ -743,6 +737,9 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
     }
     keepPicture();
     if (watchStep && (await watchStep(u))) { i--; continue; }
+    if (u.action === "object_mask" && !(items[i + 1] && items[i + 1].action === "object_mask")) {
+      await assignMasks(root, proj, items.filter((x) => x.assignPending), refs, referenceSequenceId, signal);
+    }
     if (u.action === "object_mask" && (u.status !== "verified" || u.review) && askPhone) {
       await askAboutMask(root, u, res, { sequenceId: seqId, sequenceName: seq.name, frameSec, referenceSequenceIds: [...refs] });
     }
@@ -770,6 +767,44 @@ async function rankMaskFrames(seq, u, look, signal) {
   return out.sort((a, b) => b.score - a.score);
 }
 rankMaskFrames.settleMs = 1000;
+
+// Moves each made mask onto the effect the editor attached theirs to (Opacity: the clip is cut out to the performer,
+// so the copies below show through), one clip at a time, after every mask of the pass is made. Without the move the
+// mask masks nothing and the step is not done.
+async function assignMasks(root, proj, list, refs, referenceSequenceId, signal) {
+  for (const u of list) {
+    if (signal && signal.aborted) return;
+    u.assignPending = false;
+    const seqId = u.sequenceId;
+    let res = null;
+    if (!refs.has(seqId)) {
+      const seq = await P.sequenceById(proj, seqId);
+      if (typeof proj.openSequence === "function") await safe(() => proj.openSequence(seq), null);
+      await proj.setActiveSequence(seq);
+      await new Promise((r) => setTimeout(r, 600));
+      const clip = await clipAt(seq, u.trackIndex, u.atSec + 0.01, "video");
+      if (clip) {
+        ppro.TrackItemSelection.createEmptySelection((sel) => { sel.addItem(clip, true); seq.setSelection(sel); });
+        await new Promise((r) => setTimeout(r, 800));
+        const id = uuid();
+        await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${id}.json`), {
+          requestId: id, action: "object_mask", assignOnly: true, assignTo: u.assignTo, sequenceId: seqId,
+          referenceSequenceId, slotId: u.slotId, atSec: u.atSec, trackIndex: u.trackIndex, sequenceName: seq.name });
+        res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${id}.json`), 90000, signal);
+      }
+    }
+    u.assigned = !!(res && res.maskAssigned === true);
+    if (u.assigned) {
+      u.detail = `${u.detail || ""}; ${res.detail}`;
+      // the watcher saw the outline on the performer and it is tracked: done now that it acts on Opacity
+      if (u.watcher && u.watcher.verdict === "done" && u.tracked && u.maskImage) { u.status = "verified"; u.review = false; }
+    } else {
+      u.status = "unverified";
+      u.detail = `${u.detail || ""}; the mask is still under Unassigned Masks: drag it onto Opacity in Effect Controls` +
+        (res && res.detail ? ` (${res.detail})` : "");
+    }
+  }
+}
 
 // What the phone is asked when an Object Mask needs the user (no babysitting at the Mac): the frame the Bridge saw.
 //  - no mask could be made → "tap the performer" (the Bridge then masks at that point and tracks it);

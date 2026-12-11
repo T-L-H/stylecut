@@ -81,6 +81,8 @@ public struct UIAssistRequest: Codable, Equatable, Sendable {
     /// object_mask: "opacity" = after making (and tracking) the mask, drag it from Effect Controls › Unassigned Masks
     /// onto the clip's Opacity effect, as the editor did (it then cuts the clip out to the subject); nil = leave it.
     public var assignTo: String?
+    /// object_mask: do not make a mask; only move the selected clip's newest mask onto `assignTo`.
+    public var assignOnly: Bool?
     /// object_mask: where to click, as 0…1 of the calibrated Program Monitor view (the picture the phone showed,
     /// tapped by the user) — instead of looking for the person.
     public var clickNorm: UIPoint?

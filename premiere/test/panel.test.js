@@ -223,6 +223,35 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
     assert.ok(requests[0].subject && requests[0].frameWidth === 1080);
   } finally { clearInterval(bridge); }
 
+  // ---- the master's mask was on Opacity: the mask is made first, then (after the pass's last mask) moved onto Opacity.
+  // Live 27.0 (run 10): moving a mask started minutes of background work that blocked the next masks.
+  {
+    const sent = [];
+    const bridgeA = setInterval(() => {
+      if (!fs.existsSync(inbox)) return;
+      for (const f of fs.readdirSync(inbox).filter((x) => x.endsWith(".json"))) {
+        const req = JSON.parse(fs.readFileSync(path.join(inbox, f), "utf-8"));
+        fs.unlinkSync(path.join(inbox, f));
+        fs.mkdirSync(outbox, { recursive: true });
+        if (req.lookOnly) {
+          fs.writeFileSync(path.join(outbox, `${req.requestId}.json`), JSON.stringify({ requestId: req.requestId, status: "done", detail: "person detected", subjectShare: 0.2, onPersonDetected: true }));
+          continue;
+        }
+        sent.push(req);
+        fs.writeFileSync(path.join(outbox, `${req.requestId}.json`), JSON.stringify(req.assignOnly
+          ? { requestId: req.requestId, status: "done", detail: "mask dragged onto Opacity", maskAssigned: true }
+          : { requestId: req.requestId, status: "done", detail: "Object Mask created at the person detected", maskSeen: true }));
+      }
+    }, 50);
+    try {
+      const one = { ...res, uiAssist: res.uiAssist.filter((u) => u.action === "object_mask").slice(0, 1)
+                                     .map((u) => ({ ...u, status: "pending", assignTo: "opacity" })) };
+      const [u] = await runUIAssist(root, one, plan, ref.guid.toString());
+      assert.deepStrictEqual(sent.map((r) => [!!r.assignOnly, r.assignTo]), [[false, undefined], [true, "opacity"]]);
+      assert.ok(u.assigned && u.status === "verified" && /Opacity/.test(u.detail), JSON.stringify(u));
+    } finally { clearInterval(bridgeA); }
+  }
+
   // ---- words the API cannot read: the Bridge reads them on screen, the backend picks the new words, the Bridge types
   const wordClip = gen.video[1].getTrackItems(1)[0];
   const typedReqs = [];
@@ -337,8 +366,9 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
     const tapReq = requests2[requests2.length - 1];
     assert.deepStrictEqual(tapReq.clickNorm, { x: 0.8, y: 0.6 });
     assert.strictEqual(tapReq.tracking, "both");
-    assert.strictEqual(requests2[0].assignTo, "opacity");   // the master's mask was on Opacity: the Bridge moves it there
-    assert.strictEqual(tapReq.assignTo, "opacity");
+    // the master's mask was on Opacity: made first (no move while other masks are still to make), then moved there
+    assert.strictEqual(requests2[0].assignTo, undefined);
+    assert.strictEqual(tapReq.assignTo, "opacity");   // a mask made from the phone's tap is moved at once
     assert.notStrictEqual(tapReq.sequenceId, ref.guid.toString());
     assert.strictEqual(item(u.reviewItemId).state, "handled");
     const confirmId = fs.readdirSync(path.join(reviewDir, "items")).map((f) => f.slice(0, -5))

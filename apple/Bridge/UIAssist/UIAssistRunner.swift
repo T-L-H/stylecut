@@ -242,6 +242,15 @@ final class UIAssistRunner: ObservableObject {
             return .init(requestId: req.requestId, status: .needsUser, detail: "Premiere was not in front, so nothing was clicked")
         }
         try? await Task.sleep(nanoseconds: 400_000_000)   // let the Program Monitor redraw the frame at the playhead
+        // Only move the selected clip's newest mask onto Opacity (the panel does this after every mask is made:
+        // live 27.0, run 10, the move starts minutes of background work during which the Object Mask tool ignores
+        // clicks on other clips).
+        if req.assignOnly == true {
+            let a = await assignNewestMaskToOpacity(app: app)
+            var r = UIAssistResult(requestId: req.requestId, status: a.ok ? .done : .needsUser, detail: a.detail)
+            r.maskAssigned = a.ok
+            return r
+        }
         // Make sure the Program panel is visible before clicking into it.
         guard let firstShot = await captureScreen() else {
             // Live: without Screen Recording permission the capture fails; say so instead of "not visible".
@@ -392,8 +401,11 @@ final class UIAssistRunner: ObservableObject {
     private func assignNewestMaskToOpacity(app: NSRunningApplication) async -> (ok: Bool, detail: String) {
         func rows(_ shot: Shot) -> (mask: CGRect, opacity: CGRect)? {
             let lines = Self.allText(in: shot)
+            // Live 27.0 OCR of the effect rows: "> fx Motion", "v fx Opacity" (disclosure arrow, fx badge, name); the
+            // Opacity parameter under the effect reads "> Ô Opacity", the mask's own "Opacity" has no badge.
             func label(_ t: String) -> String {
-                t.replacingOccurrences(of: "fx", with: "").trimmingCharacters(in: .whitespaces)
+                let words = t.split(separator: " ").map(String.init)
+                return words.contains("fx") ? (words.last ?? "") : ""
             }
             guard let mask = lines.compactMap({ l -> (n: Int, rect: CGRect)? in
                       guard let r = l.text.range(of: #"Object Mask \((\d+)\)"#, options: .regularExpression) else { return nil }
