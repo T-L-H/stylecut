@@ -1323,3 +1323,15 @@ the word underneath) are left alone and no longer count as misses.
   - Re-sending the same move to the fixed Bridge worked on the first try. All three performers show at 5 s (`docs/run13-three-performers.jpg`).
 - **Speeds:** 5/5. **Words:** same as run 12 (11 verified; the rest are font-reader misses or adjustment layers).
 - **No crash.** The supervisor sent 3 phone questions, all about adjustment-layer steps that show no single word.
+
+## Run 14 (2026-12-11), stopped early
+
+- Mask 1 (Nested Sequence 05 V4) made, tracked, moved onto Opacity. Masks 2 and 3 (the Nested Sequence 03 copies on
+  NS05 V1 and NS06 V5) not made: 40 clicks over 12 minutes, the Object Mask tool never showed its preview and made
+  nothing. The same clips were masked in run 13. Premiere had been running for 16 hours (2 GB).
+- The run went on into the word steps; it was cancelled at step 45 of 56 (no Cancel exists in the panel: the
+  remaining Bridge requests were answered "cancelled").
+- Fix: the panel now stops right after the mask steps when any mask was not made or not moved onto Opacity, and
+  skips the rest for the next run (a failed run now costs ~15 minutes, not an hour).
+- Still open: why Premiere's mask tool stopped responding after the first mask (next: restart Premiere before the
+  run, then probe a mask on NS05 V1 alone).

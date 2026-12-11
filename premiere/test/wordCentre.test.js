@@ -63,6 +63,17 @@ test("the mask is made on the frame where the person fills most of the picture",
   assert.ok(r[0].person);
 });
 
+test("the run stops after the mask steps when a mask was not made or not moved onto Opacity (run 14)", () => {
+  const { _internal: { maskPhaseMissing } } = require("../src/uiassist");
+  const ok = { action: "object_mask", slotId: "a", maskMade: true, assignTo: "opacity", assigned: true };
+  const notMade = { action: "object_mask", slotId: "b", maskMade: false, assignTo: "opacity" };
+  const notMoved = { action: "object_mask", slotId: "c", maskMade: true, assignTo: "opacity", assigned: false };
+  const noEffect = { action: "object_mask", slotId: "d", maskMade: true };
+  const word = { action: "set_text", slotId: "w" };
+  assert.deepStrictEqual(maskPhaseMissing([ok, noEffect, word]), []);
+  assert.deepStrictEqual(maskPhaseMissing([ok, notMade, notMoved, word]).map((x) => x.slotId), ["b", "c"]);
+});
+
 test("a word blurred by its transition all but its last frames is measured just before its end", async () => {
   const { _internal: { settledFrame } } = require("../src/uiassist");
   let now = 0;

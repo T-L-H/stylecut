@@ -790,6 +790,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
         if (u.tracked && !(onPerson && u.onPersonDetected)) u.review = true;
       }
       if (u.assignTo && res.maskSeen) u.assignPending = true;   // moved onto Opacity after the last mask (assignMasks)
+      u.maskMade = res.maskSeen === true;
     } else if (u.action === "object_mask" && !res.clickedAt && res.status !== "done") {
       u.status = "unverified";  // the Bridge clicked nothing (no person found, Premiere not in front, …)
     } else if (res.status === "done" || res.status === "needs_user") {
@@ -812,6 +813,18 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
     await checkpoint(root, proj, result, referenceSequenceId, resumeInfo);
     if (onProgress) onProgress((i + 1) / items.length);
     if (signal && signal.aborted) break;
+    // Run 14: masks 2 and 3 were not made, yet the run went on through 50 word steps (an hour) before anyone could
+    // act. The masks are the heart of the edit (three performers in one take): when the mask steps are over and one
+    // is missing or still not on Opacity, stop here; the rest wait for the next run.
+    if (u.action === "object_mask" && !(items[i + 1] && items[i + 1].action === "object_mask")) {
+      const missing = maskPhaseMissing(items.slice(0, i + 1));
+      if (missing.length) {
+        const why = `stopped early: ${missing.length} Object Mask(s) not made or not on Opacity (${missing.map((x) => x.name || x.slotId).join(", ")})`;
+        for (const x of items.slice(i + 1)) if (x.status === "pending" || !x.status) { x.status = "skipped"; x.detail = why; }
+        await journal(root, { stoppedEarly: why });
+        break;
+      }
+    }
   }
   } finally {
     const count = {};
@@ -819,6 +832,12 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
     await journal(root, { state: signal && signal.aborted ? "cancelled" : "done", waitingFor: null, finishedAt: new Date().toISOString(), result: count });
   }
   return result.uiAssist;
+}
+
+// The mask steps of a pass that did not end as the master: no mask made, or (where the editor attached it to an
+// effect) made but not moved there.
+function maskPhaseMissing(list) {
+  return list.filter((x) => x.action === "object_mask" && (!x.maskMade || (x.assignTo && !x.assigned)));
 }
 
 // The frames of a clip to mask on, best first: the Bridge only looks (no click) and says how much of the picture the
@@ -1005,4 +1024,4 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
   return lines;
 }
 
-module.exports = { runUIAssist, handleAnswers, maskAtPoint, pendingResume, _internal: { centreMove, wordBoxOk, sameBox, settledFrame, rankMaskFrames, wordFactor } };
+module.exports = { runUIAssist, handleAnswers, maskAtPoint, pendingResume, _internal: { maskPhaseMissing, centreMove, wordBoxOk, sameBox, settledFrame, rankMaskFrames, wordFactor } };
