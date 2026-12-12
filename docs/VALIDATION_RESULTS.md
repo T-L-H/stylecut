@@ -1444,3 +1444,20 @@ the word underneath) are left alone and no longer count as misses.
 - **Placements:** you can drag places along the song strip and they snap to the beat when you let go. In the words list you can retype a word I heard wrong, and the fix goes into the song's lyrics. "Add a word I missed" puts a new word into the nearest line.
 - **"Something's wrong":** the shout reaches the Mac together with the picture you saw. The supervisor notes it and learns a lesson from it. Checked live in the simulator: "Wrong word on screen" was noted at step 56, with no run active. During a run, a shout containing "stop" stops the run. Any other shout gets an AI look at the picture, which then fixes, skips or asks.
 - **Old questions clear themselves:** after run 22 there were 94 open questions on the phone. Mask questions from earlier runs are now withdrawn when a new run starts, and the supervisor withdraws its own questions once their run is over. 35 went right away, leaving 59.
+
+## "Like this?" sketches and clip-reuse questions (2026-12-12)
+
+- **"Like this?":** after you answer a "where do you want it?" question, the phone gets a rough sketch of the new song's part next to your master drawn the same way. Both are made in about 6 s with no Premiere and no generated video. The sketch shows only what the plan holds:
+  - the cuts;
+  - the words on screen;
+  - the shaking word hits;
+  - labels for the impact sounds.
+  Masks, fonts and effects are left to Premiere. The phone opens on the new sketch, and one tap shows your edit.
+- **Fix with a note:** the note goes to the AI. It may only move, add or remove the impacts you used and choose or spell the words. Live with Claude on the benchmark:
+  - "move the shake one beat later" moved all 4 shake hits to 18.88, 21.97, 25.04 and 28.13 s and sent a new sketch ("Like this now?").
+  - "show RATHER too and move the shake one beat later" found RATHER already shown and only moved the hits. Only real changes are saved.
+  - "add a glow on every word and a zoom transition" was refused: those are new effects your master doesn't use, and nothing changed.
+  - Without the AI, the "where do you want it?" questions open again with your note on them.
+  The test answers were removed afterwards, so the benchmark has no saved places.
+- **Fixed along the way:** the AI's answer formats were refused by the API (400) because their objects weren't closed. Every schema is now closed before it is sent; this also affects the word-choice and supervisor calls. Re-asking a question under the same id (for example after "Decide later") no longer picks up its old answer.
+- **"Use this clip again?":** for each video clip your master uses that isn't from the shoot (a Snapchat clip, b-roll), each new song asks: use the same clip, use this song's footage there (in sync with the song), or leave it out. The phone plays the clip. Answers become footage-mapping overrides for the next Make. Stills, sounds and performance clips aren't asked about. The benchmark master has no such clip, so the phone screen was checked with a TEST question, which was withdrawn afterwards.

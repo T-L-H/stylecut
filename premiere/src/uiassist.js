@@ -1198,6 +1198,18 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
       catch (e) { await review.close(root, item.itemId, "handled", `failed: ${e.message}`); lines.push(`Placement: ${e.message}`); }
       continue;
     }
+    if (ctx.for === "clip_reuse") {
+      if (!runJob) continue;
+      try { lines.push((await require("./reuseQuestions").handleReuseAnswer(root, item, answer, runJob)).line); }
+      catch (e) { await review.close(root, item.itemId, "handled", `failed: ${e.message}`); lines.push(`Clip: ${e.message}`); }
+      continue;
+    }
+    if (ctx.for === "like_this") {
+      if (!runJob) continue;
+      try { lines.push((await require("./placementQuestions").handleLikeThisAnswer(root, item, answer, runJob)).line); }
+      catch (e) { await review.close(root, item.itemId, "handled", `failed: ${e.message}`); lines.push(`Like this: ${e.message}`); }
+      continue;
+    }
     if (ctx.for === "word_choice") {
       if (!runJob) continue;
       try { lines.push((await require("./anchorQuestions").handleWordAnswer(root, item, answer, runJob)).line); }

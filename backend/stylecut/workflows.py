@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 
 from . import blueprint as bp
@@ -563,7 +564,9 @@ def master_word(params, progress=None, cancel=None):
 def _song_plan(prod_dir: Path, prod: Production, blue: dict, song_id: str, ref_music, tgt_music, params: dict,
                rejected: dict | None, mode: str | None = None) -> tuple[dict, dict]:
     blue = _with_master_words(prod_dir, blue)
-    m = mapping.auto_map(blue, prod, song_id, (params.get("overrides") or {}).get(song_id))
+    from . import placements
+    ov = {**placements.reuse_overrides(placements.reuse_load(prod_dir, song_id)), **((params.get("overrides") or {}).get(song_id) or {})}
+    m = mapping.auto_map(blue, prod, song_id, ov or None)
     p = plan.build_plan(blue, m, prod, song_id, ref_music, tgt_music,
                         aspect_ratio=params.get("aspectRatio"),
                         fill_unmatched_sections=bool(params.get("fillUnmatchedSections")),
@@ -1351,7 +1354,17 @@ def placement_questions(params, progress=None, cancel=None):
                        f"I put it on {len(bases)} beat{'s' if len(bases) != 1 else ''} of {song['name']}. Play the song and tap where "
                        "you want it — each tap snaps to the nearest beat — or keep mine."),
             "marks": [{"t": t} for t in bases]})
-    plan_doc = read_json(Path(params["planPath"])) if params.get("planPath") and Path(params["planPath"]).exists() else {}
+    plan_doc = read_json(Path(params["planPath"])) if params.get("planPath") and Path(params["planPath"]).exists() else None
+    if plan_doc is None and song_id != blue["referenceSongId"] and params.get("freshPlan"):
+        # no plan given ("like this?" fixes): this song's plan as the next Make would build it, for its impact sounds
+        try:
+            from .decisions import rejections
+            rec_path = prod_dir / "Metadata" / "DecisionRecord.json"
+            plan_doc, _ = _song_plan(prod_dir, prod, blue, song_id, load_music(prod_dir, blue["referenceSongId"]),
+                                     load_music(prod_dir, song_id), {}, rejections(read_json(rec_path)) if rec_path.exists() else None)
+        except Exception:  # noqa: BLE001
+            plan_doc = None
+    plan_doc = plan_doc or {}
     sounds: dict[str, dict] = {}
     for p in plan_doc.get("placements") or []:
         if p.get("impactKey"):
@@ -1407,7 +1420,220 @@ def save_placement(params, progress=None, cancel=None):
                                   params.get("label"))
 
 
-REGISTRY.update({"placement_questions": placement_questions, "save_placement": save_placement})
+def placement_preview(params, progress=None, cancel=None):
+    """params: productionDir, songId, mediaDir [, key]. "Like this?": a rough sketch (draft.py, sketch=True) of the part
+    of the song the edit uses, built with where the creator put things, next to the same sketch of their master edit.
+    Only what the plan holds is drawn: the cuts, the words on screen, the impact copies and the impact sounds. Returns
+    {entries: [master, yours], songName, startSec, durationSec, summary, note}; nothing changes."""
+    from . import draft
+    from .decisions import rejections
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    song_id = params["songId"]
+    ref = read_json(prod_dir / "Metadata" / "Reference.json")
+    blue = _with_master_words(prod_dir, read_json(ref["blueprintPath"]))
+    song_in = float(blue.get("songInSec") or 0.0)
+    lead = float(blue.get("songStartSec") or 0.0)
+    length = max((sl["end"]["absSec"] for sl in blue["slots"] if (sl.get("end") or {}).get("absSec") is not None), default=0.0)
+    song = prod.song(song_id)
+    start = float(song.get("startAtSec") if song.get("startAtSec") is not None else song_in)
+    dur = max(1.0, length - lead)
+    media_dir = Path(params["mediaDir"])
+    ref_song = blue["referenceSongId"]
+    ref_music, tgt_music = load_music(prod_dir, ref_song), load_music(prod_dir, song_id)
+    rec_path = prod_dir / "Metadata" / "DecisionRecord.json"
+    rejected = rejections(read_json(rec_path)) if rec_path.exists() else None
+    entries, notes = [], []
+    master_name = f"like-master-{int(round(song_in * 10))}-{int(round(dur * 10))}.mp4"
+    try:
+        if not (media_dir / master_name).exists():
+            # the master song plays from its own in-point (in memory only: the production is not saved)
+            mprod = Production.load(prod_dir)
+            msong = mprod.song(ref_song)
+            if msong.get("startAtSec") is None:
+                msong["startAtSec"] = song_in
+            master, _ = _song_plan(prod_dir, mprod, blue, ref_song, ref_music, ref_music, {}, rejected, mode="strict")
+            draft.render(master, prod_dir, media_dir / master_name, song_in, dur, sketch=True)
+        entries.append({"id": "master", "kind": "Your edit", "title": "Your master edit, drawn the same rough way",
+                        "video": master_name, "context": f"{prod.song(ref_song)['name']} · {song_in:.0f}s"})
+    except Exception as e:  # noqa: BLE001  the master is a help, never a blocker
+        notes.append(f"Your master could not be drawn here ({str(e)[:80]}).")
+    _check(cancel)
+    p, _ = _song_plan(prod_dir, prod, blue, song_id, ref_music, tgt_music, {}, rejected)
+    key = re.sub(r"[^\w-]+", "-", str(params.get("key") or "all"))
+    name = f"like-{song_id[:8]}-{key}-{int(time.time())}.mp4"
+    r = draft.render(p, prod_dir, media_dir / name, start, dur, sketch=True)
+    m = r.get("marks") or {"words": [], "hits": [], "sounds": []}
+    # an impact is one moment, however many words its copies show (the master stacks two words per hit)
+    moments = []
+    for h in m["hits"]:
+        if not moments or h["start"] - moments[-1] > 1.0:
+            moments.append(h["start"])
+    m = {**m, "hits": moments}
+    summary = (f"{len(m['words'])} word{'s' if len(m['words']) != 1 else ''} on screen, "
+               f"{len(m['hits'])} impact{'s' if len(m['hits']) != 1 else ''}, "
+               f"{len(m['sounds'])} sound{'s' if len(m['sounds']) != 1 else ''}")
+    entries.append({"id": "yours", "kind": "Like this?", "title": f"{song['name']} with where you put things",
+                    "video": name, "context": f"{song['name']} · {start:.0f}s · {summary}"})
+    return {"entries": entries, "songName": song["name"], "startSec": round(start, 4), "durationSec": round(dur, 4),
+            "summary": summary, "note": r["note"], "warnings": notes + [f"Not found: {x}" for x in r.get("missing") or []]}
+
+
+FIX_SYSTEM = """You help a music-video editor adjust where things go in an edit StyleCut is copying from their own master edit.
+You may ONLY: move, add or remove the places of impacts the creator already used (the keys given), and choose which sung
+words are shown or fix how a word is spelled. You must NEVER add a new kind of effect, font, colour, transition, animation
+or technique: StyleCut copies the creator's own edit and never makes it "better". If the note asks for something the
+master does not use, set understood to false and say so plainly in reply. Times are song seconds; impact times should sit
+on the beats given. Keep everything the note does not mention exactly as it is. Reply with JSON only."""
+
+FIX_SCHEMA = {"type": "object", "additionalProperties": False, "properties": {
+    "understood": {"type": "boolean"}, "reply": {"type": "string"},
+    "impacts": {"type": "array", "items": {"type": "object", "additionalProperties": False, "properties": {
+        "key": {"type": "string"}, "times": {"type": "array", "items": {"type": "number"}}}, "required": ["key", "times"]}},
+    "words": {"type": "array", "items": {"type": "object", "additionalProperties": False, "properties": {
+        "start": {"type": "number"}, "text": {"type": "string"}, "on": {"type": "boolean"}}, "required": ["start", "text", "on"]}}},
+    "required": ["understood", "reply", "impacts", "words"]}
+
+
+def _apply_fix(raw: dict | None, state: dict) -> dict:
+    """Keep only what the fix may change: known impact keys, times inside the song part, and the song's own sung
+    words (shown or not, spelling). Returns {impacts: {key: times}, words: [...] | None, reply, understood}."""
+    lo, hi = state["fromSec"] - 0.01, state["toSec"] + 0.01
+    keys = {q["key"] for q in state["questions"] if q["mode"] == "points"}
+    out = {"understood": bool((raw or {}).get("understood")), "reply": str((raw or {}).get("reply") or "").strip()[:400],
+           "impacts": {}, "words": None}
+    if not out["understood"]:
+        return out
+    for im in (raw or {}).get("impacts") or []:
+        if im.get("key") in keys:
+            ts = sorted({round(float(t), 4) for t in im.get("times") or [] if isinstance(t, (int, float)) and lo <= t <= hi})
+            out["impacts"][im["key"]] = ts
+    wq = next((q for q in state["questions"] if q["mode"] == "words"), None)
+    if wq and (raw or {}).get("words"):
+        sung = list(wq["marks"])
+        given = [w for w in raw["words"] if isinstance(w.get("start"), (int, float))]
+        words = []
+        for mk in sung:
+            g = min(given, key=lambda w: abs(w["start"] - mk["t"]), default=None)
+            if g is not None and abs(g["start"] - mk["t"]) < 0.15:
+                tx = str(g.get("text") or "").strip() or mk["text"]
+                words.append({"start": mk["t"], "text": tx, "on": bool(g.get("on"))})
+            else:
+                words.append({"start": mk["t"], "text": mk["text"], "on": bool(mk.get("on"))})
+        out["words"] = words
+    if not out["impacts"] and out["words"] is None:
+        out["understood"] = False
+        out["reply"] = out["reply"] or "I could not turn that into a change of where things go."
+    return out
+
+
+def placement_fix(params, progress=None, cancel=None):
+    """params: productionDir, songId, note [, planPath]. The creator said what to fix after a "like this?" sketch. The
+    AI (when ai.json allows it) turns the note into new places for the impacts they used and new word choices — never
+    a new technique — and they are saved like phone answers. Returns {understood, reply, changed: [keys], available}."""
+    from . import placements, reasoning
+    prod_dir = Path(params["productionDir"])
+    song_id = params["songId"]
+    note = str(params.get("note") or "").strip()
+    prov = reasoning.provider_from_config(reasoning.load_config(_stylecut_root(prod_dir)))
+    ok, why = prov.available()
+    if not ok or isinstance(prov, reasoning.NoModel):
+        return {"available": False, "understood": False, "reply": why, "changed": []}
+    state = placement_questions({**{k: v for k, v in params.items() if k != "mediaDir"}, "freshPlan": True})
+    lines = [f"The editor said: \"{note}\"", f"Song part: {state['fromSec']:.2f}s to {state['toSec']:.2f}s.",
+             "Beats: " + ", ".join(f"{b:.2f}" for b in state["beats"])]
+    for q in state["questions"]:
+        if q["mode"] == "points":
+            what = q["detail"].split(". ")[0]
+            lines.append(f"Impact key {q['key']} — {q['title']} {what}. Now at " + ", ".join(f"{m['t']:.2f}" for m in q["marks"]))
+        else:
+            lines.append("Sung words (start, text, shown): " + "; ".join(
+                f"{m['t']:.2f} {m['text']} {'yes' if m['on'] else 'no'}" for m in q["marks"]))
+    raw, why = reasoning._ask(prov, FIX_SYSTEM, "\n".join(lines), FIX_SCHEMA)
+    if raw is None:
+        return {"available": False, "understood": False, "reply": why, "changed": []}
+    fix = _apply_fix(raw, state)
+    changed = []
+    if fix["understood"]:
+        music = load_music(prod_dir, song_id)
+        for key, ts in fix["impacts"].items():
+            q = next(q for q in state["questions"] if q["key"] == key)
+            now = sorted(m["t"] for m in q["marks"])
+            if len(now) == len(ts) and all(abs(a - b) < 0.02 for a, b in zip(now, ts)):
+                continue   # sent back as it was: not an answer of the creator's
+            placements.save_impact(prod_dir, song_id, key, ts, music, float(q.get("offsetSec") or 0.0), q["title"])
+            changed.append(key)
+        wq = next((q for q in state["questions"] if q["mode"] == "words"), None)
+        if fix["words"] is not None and wq is not None:
+            was = [(m["t"], m["text"], bool(m.get("on"))) for m in wq["marks"]]
+            if was != [(w["start"], w["text"], w["on"]) for w in fix["words"]]:
+                placements.save_words(prod_dir, song_id, fix["words"])
+                changed.append("words")
+        if not changed:
+            fix["understood"] = False
+            fix["reply"] = fix["reply"] or "Nothing would change."
+    return {"available": True, "understood": fix["understood"], "reply": fix["reply"], "changed": changed}
+
+
+def reuse_questions(params, progress=None, cancel=None):
+    """params: productionDir, songId, mediaDir. "Use this clip again?": for each video clip the master uses that is not
+    from the shoot (placements.reuse_slots), a short clip of it and the choices for this song — the same clip, one of
+    this song's takes (in sync with the song), or leave it out. Returns {songName, questions: [{questionId, slotId,
+    title, detail, video, options: [{label, choice, takeId?}], current}]}; nothing changes."""
+    from . import placements
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    song_id = params["songId"]
+    ref = read_json(prod_dir / "Metadata" / "Reference.json")
+    blue = read_json(ref["blueprintPath"])
+    if song_id == blue["referenceSongId"]:
+        return {"songName": prod.song(song_id)["name"], "questions": []}
+    song = prod.song(song_id)
+    lead = float(blue.get("songStartSec") or 0.0)
+    takes = [t for t in prod.takes if t["songId"] == song_id and t.get("assetId") and t.get("status") != "rejected"]
+    answers = placements.reuse_load(prod_dir, song_id)
+    media_dir = Path(params["mediaDir"]) if params.get("mediaDir") else None
+    out = []
+    for s in placements.reuse_slots(blue):
+        a = (s.get("start") or {}).get("absSec") or 0.0
+        b = (s.get("end") or {}).get("absSec") or a
+        name = s.get("name") or "a clip"
+        video = None
+        if media_dir and s.get("mediaPath") and Path(s["mediaPath"]).exists():
+            video = f"reuse-{s['slotId'][-8:]}.mp4"
+            if not (media_dir / video).exists():
+                try:
+                    media.clip(s["mediaPath"], media_dir / video, float(s.get("sourceInSec") or 0.0), max(1.0, min(8.0, b - a)))
+                except Exception:  # noqa: BLE001  the question still works without the clip
+                    video = None
+        opts = [{"label": "Use the same clip", "choice": "same"}]
+        for t in takes:
+            angle = prod.angle(t["angleId"])["name"] if t.get("angleId") else "camera"
+            opts.append({"label": f"Use {song['name']} footage ({angle}, take {t.get('takeNumber', 1)})", "choice": "take",
+                         "takeId": t["takeId"]})
+        opts.append({"label": "Leave it out", "choice": "exclude"})
+        where = f"{max(0.0, a - lead):.1f}s" if a - lead > 0.05 else "the start"
+        out.append({"questionId": s["slotId"], "slotId": s["slotId"], "video": video, "options": opts,
+                    "current": answers.get(s["slotId"]),
+                    "title": f"Use \"{name}\" again?",
+                    "detail": (f"Your edit shows {name} at {where} for {b - a:.1f}s. It isn't from the shoot "
+                               f"(it could be a Snapchat clip, b-roll or a sting). For {song['name']}: use the same clip, "
+                               "use this song's own footage there (in sync with the song), or leave it out?")})
+    return {"songName": song["name"], "questions": out}
+
+
+def save_reuse(params, progress=None, cancel=None):
+    """params: productionDir, songId, slotId, choice ("same" | "take" | "exclude") [, takeId, name]. The next Make uses it."""
+    from . import placements
+    return placements.reuse_save(Path(params["productionDir"]), params["songId"], params["slotId"], params["choice"],
+                                 params.get("takeId"), params.get("name"))
+
+
+REGISTRY.update({"reuse_questions": reuse_questions, "save_reuse": save_reuse})
+
+
+REGISTRY.update({"placement_questions": placement_questions, "save_placement": save_placement,
+                 "placement_preview": placement_preview, "placement_fix": placement_fix})
 
 
 REGISTRY.update({"transcribe_song": transcribe_song, "lyric_questions": lyric_questions,

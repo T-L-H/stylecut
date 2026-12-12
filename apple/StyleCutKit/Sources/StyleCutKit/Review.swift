@@ -18,6 +18,8 @@ public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
                                           // (`options[0]` is the text StyleCut heard, shown pre-filled)
         case placeOnSong = "place_on_song"   // "where do you want it?" on the song's `timeline`: tap the places for an
                                              // impact (answer `times`) or tick and fix the words (answer `words`)
+        case likeThis = "like_this"          // "like this?": a rough sketch with the creator's choices (`entries`: their
+                                             // master "master" and StyleCut's "yours"); approve, or fix with a `note`
     }
     public var id: String { itemId }
     public var itemId: String
@@ -68,6 +70,7 @@ public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
         case .compare: return (entries ?? []).filter { $0.id != "master" }.map { "option:" + $0.id } + ["skip"]
         case .fixText: return ["approve", "fix", "skip"]
         case .placeOnSong: return ["save", "skip"]
+        case .likeThis: return ["approve", "fix", "skip"]
         }
     }
 }
@@ -164,7 +167,9 @@ public struct ReviewAnswer: Codable, Equatable, Sendable {
             guard let p = point, (0...1).contains(p.x), (0...1).contains(p.y) else { return "tap a point on the picture" }
         }
         if let n = note, n.count > 1000 { return "note too long" }
-        if choice == "fix", (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "type the right words" }
+        if choice == "fix", (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return item.kind == .likeThis ? "say what to fix" : "type the right words"
+        }
         if choice == "save", item.kind == .placeOnSong {
             guard let tl = item.timeline else { return "this question has no timeline" }
             if tl.mode == "words" {

@@ -100,7 +100,8 @@ def _override(slot: dict, ov: dict, production: Production, target_song_id: str)
             raise MappingError("Performance footage from another song cannot be reused unless the asset is "
                                "explicitly marked allowCrossSongReuse.")
         take_id = take_id or (owner["takeId"] if owner else None)
-    return _e(sid, asset["assetId"], take_id, "manual", "user mapping", "high", userOverride=True)
+    extra = {"songLocked": True} if ov.get("songLocked") and take_id else {}
+    return _e(sid, asset["assetId"], take_id, "manual", "user mapping", "high", userOverride=True, **extra)
 
 
 def _e(slot_id, asset_id, take_id, status, reason, confidence, **extra) -> dict:

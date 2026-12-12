@@ -375,6 +375,18 @@ final class UIAssistTests: XCTestCase {
         XCTAssertEqual(it.mediaNames, ["m.mp4", "h.mp4", "b.mp4"])
     }
 
+    func testLikeThis() throws {
+        let json = #"{"itemId":"like-1","kind":"like_this","title":"Like this?","createdAt":"2026-12-12T00:00:00Z","state":"open","entries":[{"id":"master","kind":"Your edit","title":"t","video":"like-master.mp4"},{"id":"yours","kind":"Like this?","title":"t","video":"like-2.mp4"}]}"#
+        let it = try JSONDecoder().decode(ReviewItem.self, from: Data(json.utf8))
+        XCTAssertEqual(it.kind, .likeThis)
+        XCTAssertEqual(it.choices, ["approve", "fix", "skip"])
+        XCTAssertEqual(it.mediaNames, ["like-master.mp4", "like-2.mp4"])
+        let at = "2026-12-12T00:00:01Z"
+        XCTAssertNil(ReviewAnswer(itemId: "like-1", choice: "approve", answeredAt: at).refusalReason(for: it))
+        XCTAssertEqual(ReviewAnswer(itemId: "like-1", choice: "fix", note: " ", answeredAt: at).refusalReason(for: it), "say what to fix")
+        XCTAssertNil(ReviewAnswer(itemId: "like-1", choice: "fix", note: "impact one beat later", answeredAt: at).refusalReason(for: it))
+    }
+
     func testPlaceOnSong() throws {
         // "Where do you want it?": the song clip is one of the item's media; taps snap to the beat (+ the master's offset)
         let it = try JSONDecoder().decode(ReviewItem.self, from: Data(#"{"itemId":"place-1","kind":"place_on_song","title":"Where do you want the impact?","createdAt":"2026-12-11T05:00:00Z","timeline":{"audio":"place-a.mp4","fromSec":16,"toSec":29,"beats":[18.0,18.4,18.8],"mode":"points","marks":[{"t":18.393}],"snapOffsetSec":-0.007}}"#.utf8))

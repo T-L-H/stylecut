@@ -160,7 +160,8 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
         conf = _worst(c1, c2, e["confidence"])
         # source in point
         src_in = slot.get("sourceInSec") or 0.0
-        if slot["sourceTiming"] == "song_locked":
+        # a clip the creator swapped for this song's own footage plays in sync with the song (placements.reuse_*)
+        if slot["sourceTiming"] == "song_locked" or e.get("songLocked"):
             if slot["role"] == "song_audio":
                 src_in = max(0.0, ts) if ts >= 0 else 0.0
             else:

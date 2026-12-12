@@ -86,7 +86,7 @@ struct ReviewRow: View {
         }
     }
     var icon: String {
-        switch item.kind { case .confirm: "checkmark.seal"; case .tapSubject: "hand.tap"; case .choose: "list.bullet"; case .watchEdit: "play.rectangle"; case .reviewDecisions: "sparkles.rectangle.stack"; case .compare: "rectangle.split.2x1"; case .footageReview: "eye"; case .fixText: "text.bubble"; case .placeOnSong: "waveform.badge.plus" }
+        switch item.kind { case .confirm: "checkmark.seal"; case .tapSubject: "hand.tap"; case .choose: "list.bullet"; case .watchEdit: "play.rectangle"; case .reviewDecisions: "sparkles.rectangle.stack"; case .compare: "rectangle.split.2x1"; case .footageReview: "eye"; case .fixText: "text.bubble"; case .placeOnSong: "waveform.badge.plus"; case .likeThis: "hand.thumbsup" }
     }
 }
 
@@ -126,6 +126,10 @@ struct ReviewItemView: View {
                             .textFieldStyle(.roundedBorder).lineLimit(1...4).dismissableKeyboard(text: $note)
                             .onAppear { if note.isEmpty { note = it.options?.first ?? "" } }
                     }
+                    if it.kind == .likeThis {
+                        TextField("What should change? Where things go or which words; nothing new is added", text: $note, axis: .vertical)
+                            .textFieldStyle(.roundedBorder).lineLimit(1...4).dismissableKeyboard(text: $note)
+                    }
                     if it.kind == .confirm || it.kind == .watchEdit {
                         TextField(it.kind == .watchEdit ? "What should change? (needed for Needs changes)" : "Note (optional)", text: $note, axis: .vertical)
                             .textFieldStyle(.roundedBorder).lineLimit(1...4).dismissableKeyboard(text: $note)
@@ -140,13 +144,17 @@ struct ReviewItemView: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
-        .onAppear { if let it = item, it.kind == .compare { for e in it.entries ?? [] { client.requestMedia(it, e.video) } } }
+        .onAppear {
+            if let it = item, it.kind == .compare || it.kind == .likeThis { for e in it.entries ?? [] { client.requestMedia(it, e.video) } }
+            // "like this?": StyleCut's sketch first, the creator's master one tap away
+            if let it = item, it.kind == .likeThis, let i = (it.entries ?? []).firstIndex(where: { $0.id == "yours" }) { showing = i }
+        }
         .navigationTitle(item.map { $0.sequenceName ?? "Question" } ?? "Question")
         .navigationBarTitleDisplayMode(.inline)
     }
 
     @ViewBuilder func media(_ it: ReviewItem) -> some View {
-        if it.kind == .compare, let es = it.entries, !es.isEmpty {
+        if it.kind == .compare || it.kind == .likeThis, let es = it.entries, !es.isEmpty {
             let e = es[min(showing, es.count - 1)]
             Picker("Show", selection: $showing) {
                 ForEach(Array(es.enumerated()), id: \.offset) { i, x in Text(x.kind).tag(i) }
@@ -199,6 +207,14 @@ struct ReviewItemView: View {
                     answerButton("Save my fix", "fix", prominent: true, enabled: !typed.isEmpty)
                 }
                 answerButton("Skip for now", "skip", subtle: true)
+            case .likeThis:
+                let typed = !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if typed {
+                    answerButton("Fix this", "fix", prominent: true)
+                } else {
+                    answerButton("Looks right", "approve", prominent: true)
+                }
+                answerButton("Decide later", "skip", subtle: true)
             case .compare:
                 // an entry with id "master" is the creator's own edit, shown for comparison only (nothing to pick)
                 ForEach(Array((it.entries ?? []).enumerated()).filter { $0.element.id != "master" }, id: \.offset) { i, e in

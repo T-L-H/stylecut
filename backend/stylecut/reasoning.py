@@ -103,6 +103,19 @@ class Ollama:
             return json.loads(json.loads(r.read())["message"]["content"])
 
 
+def strict_schema(schema: dict) -> dict:
+    """The API's JSON output needs every object closed (additionalProperties false; live 2026-12-12 a schema without it
+    was refused with a 400). Returns a copy with that set on every object, at any depth."""
+    if isinstance(schema, dict):
+        out = {k: strict_schema(v) for k, v in schema.items()}
+        if out.get("type") == "object":
+            out["additionalProperties"] = False
+        return out
+    if isinstance(schema, list):
+        return [strict_schema(v) for v in schema]
+    return schema
+
+
 class Anthropic:
     name, external = "anthropic", True
 
@@ -134,7 +147,7 @@ class Anthropic:
         with client.messages.stream(
             model=self.model, max_tokens=16000, system=system,
             messages=[{"role": "user", "content": content}],
-            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": schema or OUTPUT_SCHEMA}},
+            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": strict_schema(schema or OUTPUT_SCHEMA)}},
         ) as stream:
             resp = stream.get_final_message()
         if resp.stop_reason == "refusal":

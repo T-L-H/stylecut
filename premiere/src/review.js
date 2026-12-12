@@ -15,6 +15,8 @@ function paths(root) {
 // mirror lights it up. place_on_song: `timeline` {audio, fromSec, toSec, beats, mode "points"|"words", marks, snapOffsetSec}.
 async function ask(root, { itemId = null, kind, title, detail = null, sequenceName = null, image = null, video = null, options = null, context = null, entries = null, timeline = null, focus = null }) {
   itemId = itemId || uuid();
+  // asked again under the same id ("Decide later", "like this?" again): an earlier answer must not answer it
+  try { const a = storage.join(paths(root).answers, `${itemId}.json`); if (await storage.exists(a)) await storage.remove(a); } catch (e) { /* none */ }
   await storage.writeJson(storage.join(paths(root).items, `${itemId}.json`), {
     itemId, kind, title, detail, sequenceName, image, video, options, context, ...(entries ? { entries } : {}),
     ...(timeline ? { timeline } : {}),

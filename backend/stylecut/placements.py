@@ -164,3 +164,56 @@ def picked_sung(picked: list[dict], sung: list[dict], tol: float = 0.15) -> list
                         "pos": 0, "n": 1, "last": True, "first": True})
     out.sort(key=lambda w: w["start"])
     return out
+
+
+# --- Clip reuse: footage the master uses that is not from the shoot (a Snapchat clip, b-roll, a logo sting) ---------
+# The creator says per song: use the same clip again, use this song's own footage instead (in sync with the song), or
+# leave it out. Stored in Metadata/ClipReuse/<songId>.json as {slotId: {choice, takeId?}} and turned into footage
+# mapping overrides (mapping.py); a slot with no answer keeps the reuse StyleCut does today.
+STILL = {".png", ".jpg", ".jpeg", ".psd", ".ai", ".tif", ".tiff", ".gif", ".bmp", ".heic", ".svg"}
+
+
+def reuse_path(prod_dir: Path | str, song_id: str) -> Path:
+    return Path(prod_dir) / "Metadata" / "ClipReuse" / f"{song_id}.json"
+
+
+def reuse_load(prod_dir: Path | str, song_id: str) -> dict:
+    p = reuse_path(prod_dir, song_id)
+    return read_json(p) if p.exists() else {}
+
+
+def reuse_save(prod_dir: Path | str, song_id: str, slot_id: str, choice: str, take_id: str | None = None,
+               name: str | None = None) -> dict:
+    if choice not in ("same", "take", "exclude"):
+        raise ValueError(f"unknown clip choice {choice!r}")
+    if choice == "take" and not take_id:
+        raise ValueError("choosing this song's footage needs a take")
+    doc = reuse_load(prod_dir, song_id)
+    doc[slot_id] = {"choice": choice, **({"takeId": take_id} if take_id else {}), **({"name": name} if name else {})}
+    atomic_write_json(reuse_path(prod_dir, song_id), doc)
+    return doc[slot_id]
+
+
+def reuse_overrides(doc: dict) -> dict:
+    """Mapping overrides from the creator's answers: leave out → excluded; this song's footage → that take, played in
+    sync with the song (not from the old clip's in-point); the same clip → no override (reused as now)."""
+    out = {}
+    for sid, a in (doc or {}).items():
+        if a.get("choice") == "exclude":
+            out[sid] = {"exclude": True}
+        elif a.get("choice") == "take" and a.get("takeId"):
+            out[sid] = {"takeId": a["takeId"], "songLocked": True}
+    return out
+
+
+def reuse_slots(blueprint: dict) -> list[dict]:
+    """The master's video clips that are not from the shoot and not stills: the ones worth asking about."""
+    out = []
+    for s in blueprint.get("slots") or []:
+        if s.get("trackKind") != "video" or s.get("role") not in ("unmapped", "reused") or s.get("disabled"):
+            continue
+        mp = s.get("mediaPath")
+        if mp and Path(mp).suffix.lower() in STILL:
+            continue
+        out.append(s)
+    return out

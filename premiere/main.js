@@ -999,6 +999,8 @@ function askAnchorsInBackground(songId, planPaths, tries = 0) {
       if (plan && plan.targetSongId) {
         try { n += await require("./src/placementQuestions").askPlacementQuestions(root, { productionDir: S.dir, songId: plan.targetSongId, planPath, runJob }); }
         catch (e) { console.warn("placement questions:", e.message); }
+        try { n += await require("./src/reuseQuestions").askReuseQuestions(root, { productionDir: S.dir, songId: plan.targetSongId, runJob }); }
+        catch (e) { console.warn("clip reuse questions:", e.message); }
       }
     }
     if (n) toast(`Sent ${n} question${n > 1 ? "s" : ""} to your phone about your edit. Answers apply on the next Make again.`);
