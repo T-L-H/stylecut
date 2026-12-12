@@ -145,6 +145,8 @@ async function loadProduction(dir) {
     const p = meta("MusicAnalysis", `${s.songId}.json`);
     if (await storage.exists(p)) S.music[s.songId] = await storage.readJson(p);
   }
+  // the tool's own check of what it learned from the master and what is missing (backend learn_audit)
+  S.audit = (await storage.exists(meta("LearnAudit.json"))) ? await storage.readJson(meta("LearnAudit.json")) : null;
   S.lyrics = {};
   for (const s of S.prod.songs) {
     const lp = meta("Lyrics", `${s.songId}.json`);
@@ -214,6 +216,23 @@ function modePicker() {
 }
 
 // Home: four steps, one main button each (src/guide.js). Tools for fine-tuning are under "More tools".
+// What StyleCut learned from the master and what it is missing, checked by the tool itself after every Learn
+// (live 2026-12-12: "I can't see what has been learned and not").
+function auditCard() {
+  const a = S.audit;
+  if (!a || (S.blueprint && a.blueprintId && a.blueprintId !== S.blueprint.blueprintId)) return "";
+  const icon = { learned: "✓", partial: "◐", missing: "✗" };
+  const next = { phone: "on your phone", you: "your move", auto: "", none: "" };
+  const rows = [...a.items].sort((x, y) => ["missing", "partial", "learned"].indexOf(x.status) - ["missing", "partial", "learned"].indexOf(y.status));
+  return `<div class="note audit"><b>What I learned · ${a.counts.learned} ✓ · ${a.counts.partial} partly · ${a.counts.missing} missing</b>
+    ${a.ai && a.ai.summary ? `<div class="small">${esc(a.ai.summary)}</div>` : ""}
+    ${rows.map((i) => `<div class="small audit-row ${i.status}"><span class="audit-icon">${icon[i.status] || "·"}</span>
+      <span class="grow">${esc(i.say)}${i.detail && i.status !== "learned" ? ` <span class="muted">${esc(i.detail)}</span>` : ""}</span>
+      ${next[i.fix] ? `<span class="muted">${next[i.fix]}</span>` : ""}</div>`).join("")}
+    ${(a.ai && a.ai.extraGaps || []).map((g) => `<div class="small audit-row missing"><span class="audit-icon">✗</span><span class="grow">${esc(g.say)} <span class="muted">(AI noticed)</span></span></div>`).join("")}
+  </div>`;
+}
+
 views.guide = () => {
   const steps = guide.steps(S);
   const mark = (st, i) => st.state === "done" ? "✓" : String(i + 1);
@@ -236,7 +255,7 @@ views.guide = () => {
         ${S.busy && st.state === "current" ? `<div class="progress"><div style="width:${S.progress * 100}%"></div></div><div class="muted small progress-label">${esc(S.progressLabel || "")}</div>${stopButton()}` : ""}
         ${st.primary || (st.secondary || []).length ? `<div class="actions">${st.primary ? btn(st.primary, "primary") : ""}${(st.secondary || []).map((b) => btn(b, "ghost")).join("")}</div>` : ""}
       </div>`}
-    </div>`).join("")}
+    </div>${st.id === "teach" && st.state === "done" ? auditCard() : ""}`).join("")}
     ${S.prod && S.unfinished && !S.busy ? `<div class="note"><b>UI Assist stopped</b><div>${esc(songName(S.unfinished.songId) || "")}: ${S.unfinished.left} step(s) left. Finished steps are kept.</div>
       <div class="actions"><button class="primary" data-action="carry-on">Carry on</button></div></div>` : ""}
     ${S.prod && S.lastWarnings && S.lastWarnings.length ? `<div class="note warn-note"><b>Check these</b>${S.lastWarnings.slice(0, 6).map((w) => `<div>${esc(w)}</div>`).join("")}
@@ -777,6 +796,11 @@ const actions = {
     S.techniques = (await storage.readJson(r.techniquesPath)).techniques;
     if (r.decisionRecordPath) { S.decisionRecord = await storage.readJson(r.decisionRecordPath); S.decisionCounts = S.decisionRecord.counts; }
     if (S.reference.sessionId) S.analysis = await storage.readJson(meta("LearningSessions", S.reference.sessionId, "analysis.json"));
+    prog(0.97, "Checking what I learned and what is missing");
+    try {
+      S.audit = await b.run("learn_audit", { productionDir: S.dir, blueprintPath: r.blueprintPath,
+        sessionId: S.reference.sessionId || undefined, reusedItems: S.reference.reusedItems || [] });
+    } catch (e) { console.warn("learn audit skipped:", e && e.message); }
   }),
   "tech-approve": (el) => updateTechnique(el.dataset.id, { userApproved: true, rejected: false }),
   "tech-reject": (el) => updateTechnique(el.dataset.id, { userApproved: false, rejected: true }),

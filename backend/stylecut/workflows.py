@@ -1950,3 +1950,35 @@ def fix_from_note(params, progress=None, cancel=None):
 
 
 REGISTRY["fix_from_note"] = fix_from_note
+
+
+def learn_audit(params, progress=None, cancel=None):
+    """params: productionDir, blueprintPath [, sessionId, reusedItems, phone=True]. The tool's own check of what it
+    learned from the master and what is missing (learnaudit.py), written to Metadata/LearnAudit.json; open gaps the
+    creator can answer go to the phone."""
+    from . import learnaudit
+    from .reasoning import load_config, provider_from_config
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    blue = read_json(params["blueprintPath"])
+    learned_path = prod_dir / "Metadata" / LEARNED
+    learned = read_json(learned_path) if learned_path.exists() else None
+    if not learned or learned.get("blueprintId") != blue.get("blueprintId"):
+        music = load_music(prod_dir, blue["referenceSongId"])
+        learned = write_learned_techniques(prod_dir, prod, blue, music,
+                                           song_movements(prod_dir, prod, blue["referenceSongId"], music))
+    snaps = None
+    if params.get("sessionId"):
+        sdir = session_dir(prod_dir, params["sessionId"]) / "snapshots"
+        snaps = [read_json(p) for p in sorted(sdir.glob("*.json"))[-40:]] if sdir.exists() else None
+    root = _stylecut_root(prod_dir)
+    provider = provider_from_config(load_config(root))
+    res = learnaudit.audit(blue, prod, lyrics_doc=load_lyrics(prod_dir, blue["referenceSongId"]),
+                           techniques=(learned or {}).get("techniques"), session_snapshots=snaps,
+                           reused_items=params.get("reusedItems"), provider=provider)
+    atomic_write_json(prod_dir / "Metadata" / "LearnAudit.json", res)
+    res["phoneItems"] = learnaudit.phone_items(root, prod_dir, res) if params.get("phone", True) else []
+    return res
+
+
+REGISTRY["learn_audit"] = learn_audit
