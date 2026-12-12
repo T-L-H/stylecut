@@ -286,55 +286,35 @@ STEPS = [
                 "up your takes)”. A new sequence “<song 1> master” opens with both camera setups stacked (setup 2 on "
                 "top) and the song lined up. Then press “Use open sequence as master”, and “Start recording my "
                 "edit”. A red “Learning” dot means StyleCut is watching."),
-    dict(id="moves", title="11 · Cut on your own moves", check=soft(lambda s: s["newClips"] >= 2, "new cuts"),
-         detail="Press Space to play and watch yourself; find a clap, a point or a sharp move. Stop there and use ← "
-                "and → (one frame each) to land exactly on it. Click the clip on the TOP video track and press Cmd+K "
-                "to cut it at the playhead. Do this on 3–4 moves through the song. Then click every other piece of "
-                "the top clip and press Delete, so the picture switches between your two setups on your moves." + NOTE),
-    dict(id="zoom", title="12 · A zoom punch (keyframes)", check=soft(lambda s: s["keyframed"], "a keyframed setting"),
-         detail="Click a clip that starts at one of your cuts. Open Window › Effect Controls. Press ↑/↓ to jump the "
-                "playhead to that clip's first frame. Next to Motion › Scale click the stopwatch (a keyframe at 100). "
-                "Press → 5 times, click the Scale number, type 130, Enter. Do the same at the start of a second clip, "
-                "so StyleCut sees you do it more than once." + NOTE),
-    dict(id="weird", title="13 · Weird effects", check=soft(lambda s: len(s["effects"]) >= 2, "two or more effects"),
-         detail="Open Window › Effects, type in its search box and drag effects onto clips: try “Mirror”, “Wave "
-                "Warp”, “Posterize”, “Invert”, “Lens Distortion”, “Replicate” or “Echo”. Put ONE of them on 2 clips "
-                "of the same setup — StyleCut should learn “on that setup”. Tweak sliders in Effect Controls if you "
-                "like; it keeps your exact values." + NOTE),
-    dict(id="speed", title="14 · Speed change on b-roll", check=soft(lambda s: s["speed"], "a speed change"),
-         detail="Project panel › StyleCut › " + PROD + " › Shared › broll: drag the clip onto the empty track above your "
-                "clips, somewhere in the middle. Right-click it › Speed/Duration… › Speed 200 › OK." + NOTE),
-    dict(id="text", title="15 · A text hit on a word", check=soft(lambda s: s["text"] >= 1, "a text layer"),
-         detail="Find a word you sing on a beat. Playhead there, press T, click in the big picture (Program monitor) "
-                "and type the word. Press V. Drag the text clip's right edge so it lasts about half a second. Give it a "
-                "punch: keyframe its Scale as in card 12, or drop Wave Warp on it." + NOTE),
-    dict(id="own", title="16 · Something of your own", check=soft(lambda s: True, ""),
-         detail="Anything else you like or never tried: a transition between two clips (Effects › Video Transitions › "
-                "Cross Dissolve or Dip to White), a blend mode (Effect Controls › Opacity › Blend Mode › Screen), a "
-                "Lumetri colour look (Window › Lumetri Color)… Do it twice if it should repeat in a pattern." + NOTE),
-    dict(id="learn", title="17 · Stop and let it learn", check=check_learned,
+    dict(id="free", title="11 · Edit it your way", check=soft(lambda s: s["newClips"] >= 2, "edits since recording began"),
+         detail="Edit the master however you like — your normal style, as much or as little as you want: cuts, zooms, "
+                "effects, speed changes, text, transitions, colour. StyleCut is recording every step and learns from "
+                "what you do (patterns you repeat are what it can carry to the other songs). When you're happy, write a "
+                "short list of what you did in the note (e.g. “cut on every snare, zoom on hits, B&W on Close, words on "
+                "the chorus”) and tap “Looks right” — the results compare it with what StyleCut makes."),
+    dict(id="learn", title="12 · Stop and let it learn", check=check_learned,
          detail="In the panel press “Stop recording”, then “Nothing is reused” (or select clips that are the same in "
                 "every song and mark them), then “Learn my style” and wait. The Mac lists every technique it found "
                 "and where it thinks you use it."),
-    dict(id="make", title="18 · Make songs 2 and 3", check=check_made_all,
+    dict(id="make", title="13 · Make songs 2 and 3", check=check_made_all,
          detail="Panel, step 3: keep “Adaptive” and press “Make 2 songs”. It builds a new sequence for each (“<song> - "
                 "StyleCut”); your master isn't changed. Takes a few minutes. Don't judge yet."),
-    dict(id="questions", title="19 · Answer StyleCut's questions", check=check_answers,
+    dict(id="questions", title="14 · Answer StyleCut's questions", check=check_answers,
          detail="Questions arrive on the phone (Questions tab) after making: e.g. “Use Mirror on the Close setup in new "
                 "songs?”, or timing questions with two previews. Answer them the way YOU want. Then in the panel press "
                 "“Make again” so both songs use your answers. Tap “Looks right” when done (or if none came)."),
-    dict(id="compare", title="20 · Compare on the timeline",
-         detail="Open each “- StyleCut” sequence and play it next to your master. For each thing you did (cards 11–16): "
+    dict(id="compare", title="15 · Compare on the timeline",
+         detail="Open each “- StyleCut” sequence and play it next to your master. For each thing you did (your list on card 11): "
                 "did it come back, in the right kind of place, with your settings? In the note list them: ✓ right, "
                 "~ close, ✗ missing or wrong (what's off) — for song 2 and song 3."),
-    dict(id="approve", title="21 · Approve and export each song", check=check_exports,
+    dict(id="approve", title="16 · Approve and export each song", check=check_exports,
          detail="Panel, step 4: “Send 2 to phone”. On the phone a card arrives for each song: watch it full screen, "
                 "then “Approve export” (or “Needs changes” with a note). Each approved song is exported on its own into "
                 f"~/StyleCut/Productions/{F}/Exports. Wait until the panel says both exports finished."),
-    dict(id="watch", title="22 · Watch the finished videos",
+    dict(id="watch", title="17 · Watch the finished videos",
          detail=f"In Finder open ~/StyleCut/Productions/{F}/Exports and play both videos start to end. Picture and song "
                 "in sync the whole way? Does it look like your edit? Note anything off."),
-    dict(id="done", title="23 · Anything else?",
+    dict(id="done", title="18 · Anything else?",
          detail="Last one: anything confusing in the whole process, or anything you expected StyleCut to pick up that "
                 "it didn't? Looks right = nothing to add. Thanks!"),
 ]
