@@ -49,15 +49,32 @@ def _take_for_asset(production: Production, asset_id: str) -> dict | None:
     return next((t for t in production.takes if t.get("assetId") == asset_id), None)
 
 
-def song_time_mapping(final_seq: dict, production: Production, song_id: str) -> tuple[float, float, list[str]]:
-    """Return (seq_start_of_song_audio, song_in_point, warnings): song_t = seq_t - start + in."""
+def song_time_mapping(final_seq: dict, production: Production, song_id: str,
+                      nested: dict[str, dict] | None = None) -> tuple[float, float, list[str]]:
+    """Return (seq_start_of_song_audio, song_in_point, warnings): song_t = seq_t - start + in.
+    The song may sit inside a nest (creators nest the whole edit to zoom it at the end): nest time t shows at
+    top time t + (nest clip start - nest clip in)."""
     song = production.song(song_id)
-    for c in _clips(final_seq):
-        if c["trackKind"] != "audio":
-            continue
-        a = resolve_asset(c, production)
-        if a and a["assetId"] == song.get("audioAssetId"):
-            return ticks_to_sec(c["startTicks"]), ticks_to_sec(c.get("inTicks")) or 0.0, []
+
+    def find(seq: dict, off: float, seen: set) -> tuple[float, float] | None:
+        for c in _clips(seq):
+            if c["trackKind"] != "audio":
+                continue
+            a = resolve_asset(c, production)
+            if a and a["assetId"] == song.get("audioAssetId"):
+                return ticks_to_sec(c["startTicks"]) + off, ticks_to_sec(c.get("inTicks")) or 0.0
+        for c in _clips(seq):
+            nid = c.get("nestedSequenceId")
+            if nid and nested and nid in nested and nid not in seen:
+                hit = find(nested[nid], off + ticks_to_sec(c["startTicks"]) - (ticks_to_sec(c.get("inTicks")) or 0.0),
+                           seen | {nid})
+                if hit:
+                    return hit
+        return None
+
+    hit = find(final_seq, 0.0, set())
+    if hit:
+        return hit[0], hit[1], []
     return 0.0, 0.0, ["Reference song audio clip not found on any audio track; assuming the song starts at "
                       "sequence time 0. Music-relative anchors may be wrong."]
 
@@ -97,7 +114,7 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
                 tracked_by_ref[t["clipRef"]] = r["tracking"]
     warnings: list[str] = []
     unsupported: list[dict] = []
-    song_start, song_in, w = song_time_mapping(final_seq, production, ref_song_id)
+    song_start, song_in, w = song_time_mapping(final_seq, production, ref_song_id, nested)
     warnings += w
     if music is None:
         warnings.append("No music analysis for the reference song; slots have absolute timing only.")
@@ -170,7 +187,8 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
             timing, slip = "absolute", None
             speed = c.get("speed")
             if role == "performance" and take and src_in is not None:
-                sync_off = (take.get("sync") or {}).get("appliedOffsetSec")
+                from .movement import sync_offset  # applied offset, else the phone's scheduled song start
+                sync_off = sync_offset(take)
                 if sync_off is None:
                     warnings.append(f"Take {take['takeId']} has no applied sync offset; slot keeps absolute source timing.")
                 elif speed not in (None, 1, 1.0):

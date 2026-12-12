@@ -188,7 +188,8 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
                 src_in = max(0.0, ts) if ts >= 0 else 0.0
             else:
                 take = production.take(e["takeId"]) if e.get("takeId") else None
-                off = ((take or {}).get("sync") or {}).get("appliedOffsetSec")
+                from .movement import sync_offset  # applied offset, else the phone's scheduled song start
+                off = sync_offset(take)
                 if off is None:
                     w.append("no sync offset for target take; source in copied from reference")
                     conf = "manual_review"

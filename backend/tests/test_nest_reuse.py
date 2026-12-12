@@ -30,3 +30,21 @@ def test_learning_sees_clips_inside_nests():
     view = _with_nests(snap, "top")
     assert any(c.get("ref") == "bg" for t in view["videoTracks"] for c in t["items"])
     assert len(snap["sequences"][0]["videoTracks"]) == 1  # the snapshot itself is untouched
+
+
+def test_song_found_inside_a_nest():
+    from types import SimpleNamespace
+    from stylecut import blueprint as bp
+    song_clip = {"trackKind": "audio", "trackIndex": 0, "startTicks": "0", "endTicks": str(20 * T),
+                 "inTicks": str(24 * T), "mediaPath": "/x/Songs/song.wav"}
+    top = {"sequenceId": "top", "videoTracks": [], "audioTracks": [{"index": 0, "items": [
+        {"trackKind": "audio", "trackIndex": 0, "startTicks": str(1 * T), "endTicks": str(21 * T),
+         "inTicks": "0", "nestedSequenceId": "n1"}]}]}
+    nest = {"sequenceId": "n1", "videoTracks": [], "audioTracks": [{"index": 0, "items": [song_clip]}]}
+    prod = SimpleNamespace(song=lambda sid: {"audioAssetId": "A"})
+    orig = bp.resolve_asset
+    bp.resolve_asset = lambda c, p: {"assetId": "A"} if c is song_clip else None
+    try:
+        assert bp.song_time_mapping(top, prod, "s", {"n1": nest}) == (1.0, 24.0, [])
+    finally:
+        bp.resolve_asset = orig

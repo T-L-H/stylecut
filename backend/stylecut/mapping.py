@@ -45,10 +45,11 @@ def _auto(slot: dict, production: Production, target: dict, target_song_id: str)
             angle = production.angle(slot["angleId"])["name"]
             return _e(sid, None, None, "missing", f"No take of '{target['name']}' for angle '{angle}'.", "manual_review")
         pref = take["status"] == "preferred"
-        sync = take.get("sync") or {}
-        conf = "high" if pref and sync.get("appliedOffsetSec") is not None else "medium"
+        from .movement import sync_offset  # applied offset, else the phone's scheduled song start
+        synced = sync_offset(take) is not None
+        conf = "high" if pref and synced else "medium"
         reason = "preferred take" if pref else "latest non-rejected take (no preferred take marked)"
-        if sync.get("appliedOffsetSec") is None and slot.get("sourceTiming") == "song_locked":
+        if not synced and slot.get("sourceTiming") == "song_locked":
             conf = "manual_review"
             reason += "; take has no confirmed sync offset"
         return _e(sid, take["assetId"], take["takeId"], "mapped", reason, conf)
