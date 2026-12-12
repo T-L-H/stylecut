@@ -45,6 +45,7 @@ STALL_FOR_STOP = 300        # s on one step before a run that is not on a mask s
 
 BRIDGE_APP_DEFAULT = Path.home() / "stylecut/apple/build/Build/Products/Debug/StyleCutBridge.app"
 PREMIERE_PROC = "Premiere Pro 2027.app/Contents/MacOS/Adobe Premiere Pro 2027"
+PREMIERE_HOST = "27."   # the UXP host version the panel reports in Premiere 2027 (Beta is 26.x)
 # Adobe's crash dialog for Premiere Pro 2027 ("Don't Send"). Not "AdobeCrashReporter.framework": Adobe's background
 # helpers run from paths with that name all the time.
 CRASH_PROC = "Premiere Pro 2027.app/Contents/AdobeCrashReport.app/Contents/MacOS/AdobeCrashReport"
@@ -348,6 +349,13 @@ class Supervisor(threading.Thread):
         self.stopped.add(run.get("runId"))
         self.recovery = None
         self.control(stop=True, stopReason=why, stopBy=by, stopAt=_iso(self.clock()))
+        # Run 20: the panel had died in a crash, so nothing wrote the stopped run down and "Carry on" could not reach
+        # its last 8 words. Its last saved place becomes the stopped run (a live panel writes its own over it), and
+        # run.json stops saying "running" (Carry on is hidden while a run is on).
+        cp = _read(self.ua / "resume.json")
+        if cp and cp.get("result"):
+            atomic_write_json(self.ua / "last-run.json", {**cp, "state": "stopped", "at": _iso(self.clock())})
+        atomic_write_json(self.ua / "run.json", {**run, "state": "stopped", "stoppedBy": by, "updatedAt": _iso(self.clock())})
         (self.ua / "resume.json").unlink(missing_ok=True)
         self.note("action", f"stopped the run ({by}): {why}")
         return True
@@ -481,6 +489,7 @@ class Supervisor(threading.Thread):
             rec["phase"] = "panel"
             return True
         if ph == "panel":
+            rec.setdefault("panelAt", now)
             st = self._job(rec, "load_panel", 60)
             if st == "running":
                 return True
@@ -497,6 +506,18 @@ class Supervisor(threading.Thread):
                 self.learn("After a Premiere crash, reopening the project and loading the panel lets the run carry on.", "supervisor")
                 self.recovery = None
                 return False
+            # Run 20: Premiere Beta was open too and UXP Developer Tools loaded the panel there (2027 was still
+            # starting): the panel must say it runs in Premiere 2027; if not, load it again (3 tries)
+            diag = _read(self.root / ".backend" / "panel-diagnostics.json") or {}
+            host = str((diag.get("versions") or {}).get("host") or "")
+            fresh = (_parse(diag.get("writtenAt")) or 0) >= rec["panelAt"]
+            if not (fresh and host.startswith(PREMIERE_HOST)) and now - rec["resumeFrom"] > 60 and rec.get("loads", 1) < 3:
+                rec["loads"] = rec.get("loads", 1) + 1
+                for j in ("load_panel", "dock_panel"):
+                    rec.get("jobs", {}).pop(j, None)
+                rec["phase"], rec["panelAt"] = "panel", now
+                self.note("action", f"the panel is not in Premiere 2027 yet (it answered from {host or 'nowhere'}); loading it again")
+                return True
             if now - rec["resumeFrom"] > 180:
                 self.ask("crash-noresume", "Premiere is open again but the run did not carry on",
                          "Press Run UI Assist in the StyleCut panel; finished steps are kept.", ["OK"], obs)

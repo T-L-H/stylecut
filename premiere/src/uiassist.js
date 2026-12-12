@@ -694,12 +694,17 @@ async function runUIAssist(root, result, plan, referenceSequenceId, opts = {}) {
 // .backend/uiassist/resume.json, so when Premiere crashes the supervisor reopens it, loads the panel, and the panel
 // carries on from the first step not done (resume): finished steps are never run again (a second mask on a clip).
 const RESUME_WINDOW_MS = 45 * 60 * 1000;
+// The Premiere version this panel runs in. Run 20: after a crash, UXP Developer Tools loaded the panel into Premiere
+// Beta (26.2), which was also open; a run is only ever carried on in the Premiere it started in.
+function hostVersion() {
+  try { const u = require("uxp"); return (u.host && u.host.version) || null; } catch (e) { return null; }
+}
 async function checkpoint(root, proj, result, referenceSequenceId, info) {
   if (!root) return;
   let saved = false;
   if (proj && typeof proj.save === "function") saved = !!(await safe(() => proj.save(), false));
   await safe(() => storage.writeJson(storage.join(root, ".backend", "uiassist", "resume.json"), {
-    ...(info || {}), referenceSequenceId, projectPath: proj && proj.path, result, savedProject: saved, at: new Date().toISOString() }), null);
+    ...(info || {}), referenceSequenceId, projectPath: proj && proj.path, result, savedProject: saved, host: hostVersion(), at: new Date().toISOString() }), null);
   await journal(root, { projectPath: proj && proj.path, savedAt: new Date().toISOString(), savedProject: saved });
 }
 
@@ -707,7 +712,7 @@ async function checkpoint(root, proj, result, referenceSequenceId, info) {
 // crash reload the panel no longer knew the run, and the 34 word steps left could not be reached).
 async function saveLastRun(root, result, referenceSequenceId, info, state) {
   await safe(() => storage.writeJson(storage.join(root, ".backend", "uiassist", "last-run.json"), {
-    ...(info || {}), referenceSequenceId, result, state, at: new Date().toISOString() }), null);
+    ...(info || {}), referenceSequenceId, result, state, host: hostVersion(), at: new Date().toISOString() }), null);
 }
 
 // Steps a carry-on would run: not reached (pending) or not run because the run stopped (skipped). Unverified steps
@@ -720,6 +725,7 @@ async function unfinishedRun(root, productionDir) {
   if (run && run.state === "running") return null;
   const last = await safe(() => storage.readJson(storage.join(root, ".backend", "uiassist", "last-run.json")), null);
   if (!last || !last.result || (productionDir && last.productionDir && last.productionDir !== productionDir)) return null;
+  if (last.host && hostVersion() && last.host !== hostVersion()) return null;
   const left = (last.result.uiAssist || []).filter(leftToDo).length;
   return left ? { ...last, left } : null;
 }
@@ -736,6 +742,7 @@ async function pendingResume(root) {
   const run = await safe(() => storage.readJson(storage.join(root, ".backend", "uiassist", "run.json")), null);
   const cp = await safe(() => storage.readJson(storage.join(root, ".backend", "uiassist", "resume.json")), null);
   if (!run || run.state !== "running" || !cp || !cp.result) return null;
+  if (cp.host && hostVersion() && cp.host !== hostVersion()) return null;   // another Premiere (Beta): never act there
   if (Date.now() - Date.parse(cp.at) > RESUME_WINDOW_MS) return null;
   if (!(cp.result.uiAssist || []).some((u) => u.status === "pending" || (u.assignPending && !u.assigned))) return null;
   return cp;
@@ -838,6 +845,8 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
       await replayStep(root, seq, u, req, signal);
       keepPicture();
       if (watchStep && (await watchStep(u))) { i--; continue; }
+      // Run 20: these steps never saved; Premiere crashed 56 min after the last save and 40 words were lost
+      await checkpoint(root, proj, result, referenceSequenceId, resumeInfo);
       if (onProgress) onProgress((i + 1) / items.length);
       if (signal && signal.aborted) break;
       continue;
@@ -861,6 +870,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
       if (u.noOwnWord) { if (onProgress) onProgress((i + 1) / items.length); continue; }   // not a miss: nothing to type
       if (watchStep && (await watchStep(u))) { i--; continue; }
       textMisses = u.status === "failed" || (u.watcher && u.watcher.verdict !== "done") ? textMisses + 1 : 0;
+      await checkpoint(root, proj, result, referenceSequenceId, resumeInfo);
       if (onProgress) onProgress((i + 1) / items.length);
       if (signal && signal.aborted) break;
       continue;

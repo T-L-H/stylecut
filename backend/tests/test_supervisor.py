@@ -306,3 +306,41 @@ def test_a_run_that_keeps_advancing_is_not_stopped_for_an_unanswered_question(tm
     ua2 = setup(tmp_path / "b", run={**RUNNING, "runId": "r17", "action": "set_text", "stepSince": iso(NOW - 360)}, hb=ALIVE)
     sup(tmp_path / "b", provider=ai).tick()
     assert json.loads((ua2 / "control.json").read_text())["stop"] is True
+
+
+def test_a_stop_keeps_the_last_saved_place_for_carry_on(tmp_path):
+    # run 20: Premiere crashed, the panel died; the stop must leave the run for "Carry on"
+    run = {**RUNNING, "runId": "r20"}
+    ua = setup(tmp_path, run=run, hb=ALIVE)
+    (ua / "resume.json").write_text(json.dumps({"result": {"uiAssist": [{"status": "verified"}, {"status": "pending"}]},
+                                                "productionDir": "/p", "host": "27.0.0"}))
+    s = sup(tmp_path)
+    assert s.stop_run("stuck")
+    last = json.loads((ua / "last-run.json").read_text())
+    assert last["state"] == "stopped" and last["result"]["uiAssist"][1]["status"] == "pending" and last["host"] == "27.0.0"
+    assert json.loads((ua / "run.json").read_text())["state"] == "stopped"
+    assert not (ua / "resume.json").exists()
+
+
+def test_after_a_crash_a_panel_loaded_into_premiere_beta_is_loaded_again(tmp_path):
+    run = {**RUNNING, "runId": "r", "updatedAt": iso(NOW)}
+    ua = setup(tmp_path, run=run, hb=ALIVE)
+    t = [NOW]
+    s = Supervisor(tmp_path, procs=lambda: dict(UP), provider=NoAI(), clock=lambda: t[0], opener=lambda p: None)
+    s.recovery = {"phase": "resume", "since": NOW, "runId": "r", "step": 3, "resumeFrom": NOW, "panelAt": NOW - 10,
+                  "jobs": {"load_panel": {"id": "x"}, "dock_panel": {"id": "y"}}}
+    (tmp_path / ".backend" / "panel-diagnostics.json").write_text(
+        json.dumps({"writtenAt": iso(NOW - 5), "versions": {"host": "26.2.0"}}))
+    t[0] += 30
+    s.recover(observe(tmp_path, t[0], UP), True)
+    assert s.recovery["phase"] == "resume"                 # gives the panel a minute first
+    t[0] += 40
+    s.recover(observe(tmp_path, t[0], UP), True)
+    assert s.recovery["phase"] == "panel" and s.recovery["loads"] == 2 and "load_panel" not in s.recovery["jobs"]
+    # the panel answering from Premiere 2027 is left alone
+    s.recovery.update(phase="resume", resumeFrom=t[0], panelAt=t[0])
+    (tmp_path / ".backend" / "panel-diagnostics.json").write_text(
+        json.dumps({"writtenAt": iso(t[0] + 1), "versions": {"host": "27.0.0"}}))
+    t[0] += 90
+    s.recover(observe(tmp_path, t[0], UP), True)
+    assert s.recovery["phase"] == "resume"
