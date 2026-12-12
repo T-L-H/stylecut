@@ -780,6 +780,14 @@ function prepareCarryOn(result) {
   return result;
 }
 
+// "Let Claude fix it" on the phone: the steps that failed or need checking are done again too (by Claude's hands).
+function prepareClaudeFix(result) {
+  for (const u of result.uiAssist || []) {
+    if (["failed", "needs_user", "unverified"].includes(u.status)) { u.status = "pending"; u.detail = undefined; }
+  }
+  return prepareCarryOn(result);
+}
+
 // The run to carry on after a crash, if any: run.json still says "running" (the panel died mid-run) and the
 // checkpoint is recent. Returns the checkpoint or null.
 async function pendingResume(root) {
@@ -1307,4 +1315,4 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
   return lines;
 }
 
-module.exports = { runUIAssist, requestStop, unfinishedRun, prepareCarryOn, handleAnswers, maskAtPoint, pendingResume, _internal: { responded, stopWatcher, maskPhaseMissing, maskAlreadyMade, centreMove, wordBoxOk, sameBox, settledFrame, rankMaskFrames, wordFactor } };
+module.exports = { runUIAssist, requestStop, unfinishedRun, prepareCarryOn, prepareClaudeFix, agentReady, handleAnswers, maskAtPoint, pendingResume, _internal: { responded, stopWatcher, maskPhaseMissing, maskAlreadyMade, centreMove, wordBoxOk, sameBox, settledFrame, rankMaskFrames, wordFactor } };

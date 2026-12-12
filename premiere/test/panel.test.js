@@ -649,3 +649,20 @@ test("nested sequences (the user's one-take style): every nest is copied, rebuil
   const after = JSON.stringify((await takeSnapshot([top], { opts: { includeNests: true } })).sequences);
   assert.ok(after === before, "the reference and its nests are untouched");
 });
+
+test("phone: Carry on redoes the steps not reached; Let Claude fix it also the failed ones; steps go to Claude when ready", async () => {
+  const ua = require("../src/uiassist");
+  const steps = () => ({ uiAssist: [{ status: "verified" }, { status: "failed", detail: "x" }, { status: "unverified" }, { status: "skipped" }, { status: "pending" }] });
+  assert.deepStrictEqual(ua.prepareCarryOn(steps()).uiAssist.map((u) => u.status), ["verified", "failed", "unverified", "pending", "pending"]);
+  const fixed = ua.prepareClaudeFix(steps()).uiAssist;
+  assert.deepStrictEqual(fixed.map((u) => u.status), ["verified", "pending", "pending", "pending", "pending"]);
+  assert.strictEqual(fixed[1].detail, undefined);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "sc-hands-"));
+  fs.mkdirSync(path.join(root, ".backend", "uiassist"), { recursive: true });
+  const agentFile = path.join(root, ".backend", "uiassist", "agent.json");
+  assert.strictEqual(await ua.agentReady(root), false);
+  fs.writeFileSync(agentFile, JSON.stringify({ ready: true, updatedAt: new Date().toISOString() }));
+  assert.strictEqual(await ua.agentReady(root), true);
+  fs.writeFileSync(agentFile, JSON.stringify({ ready: true, updatedAt: new Date(Date.now() - 60000).toISOString() }));
+  assert.strictEqual(await ua.agentReady(root), false, "a stale heartbeat means the agent is down");
+});

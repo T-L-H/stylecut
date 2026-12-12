@@ -276,6 +276,8 @@ class Supervisor(threading.Thread):
         self.last_restart = 0.0
         self.asked: dict[str, float] = {}
         self.requeued: set[str] = set()
+        self.seen_running: set[str] = set()   # runIds seen running (only those get a "carry on?" question)
+        self.offered: set[str] = set()
         self.skipped: set[str] = set()
         self.stopped: set = set()   # runIds this supervisor already stopped
 
@@ -409,7 +411,15 @@ class Supervisor(threading.Thread):
             outcome = "noted"
             low = str(choice).lower()
             run = (item.get("context") or {}).get("run") or {}
-            if "restart" in low and self.restart_bridge("the editor said so on the phone"):
+            if (item.get("context") or {}).get("key", "").startswith("run_over"):
+                # the panel acts on this while idle (main.js watchPhoneAnswers): carry on, or Claude redoes the rest
+                mode = "claude_fix" if "claude" in low else "carry_on" if "carry" in low else None
+                if mode:
+                    atomic_write_json(self.ua / "phone-continue.json", {"mode": mode, "runId": run.get("runId"),
+                                                                       "itemId": item["itemId"], "at": _iso(self.clock())})
+                outcome = {"claude_fix": "asked the panel to let Claude fix the steps left",
+                           "carry_on": "asked the panel to carry on"}.get(mode, "left as it is")
+            elif "restart" in low and self.restart_bridge("the editor said so on the phone"):
                 outcome = "restarted the Bridge"
             elif "stop" in low and "run" in low:
                 # run 14: this used to only rewrite run.json, which the panel never reads, so the run went on
@@ -420,6 +430,38 @@ class Supervisor(threading.Thread):
             self.note("answer", f"{item.get('title')} -> {choice}", itemId=item["itemId"])
             self.learn(f"When asked \"{item.get('title')}\" the editor answered \"{choice}\".", "phone", item.get("detail") or "")
             atomic_write_json(idir / f.name, {**item, "state": "handled", "outcome": outcome, "closedAt": _iso(self.clock())})
+
+    def offer_continue(self, obs: dict):
+        """A run that stopped (or ended with steps that failed) asks on the phone: carry on, or let Claude fix it.
+        Asked once per run, only for a run this supervisor saw running."""
+        run = obs["run"]
+        rid = run.get("runId")
+        if not rid:
+            return
+        if run.get("state") == "running":
+            self.seen_running.add(rid)
+            return
+        if rid not in self.seen_running or rid in self.offered:
+            return
+        self.offered.add(rid)
+        last = _read(self.ua / "last-run.json") or {}
+        steps = (last.get("result") or {}).get("uiAssist") or []
+        left = sum(1 for u in steps if u.get("status") in ("pending", "skipped"))
+        broken = sum(1 for u in steps if u.get("status") in ("failed", "needs_user", "unverified"))
+        if not left and not broken:
+            return
+        why = (_read(self.ua / "run.json") or {}).get("stopReason") or run.get("stoppedBy") or ""
+        if left:
+            title = f"The run stopped at step {run.get('step') or '?'} of {run.get('steps') or '?'}"
+            options = ["Carry on", "Let Claude fix it", "Leave it"]
+        else:
+            title = f"The run finished, but {broken} step{'s' if broken != 1 else ''} did not work"
+            options = ["Let Claude fix it", "Leave it"]
+        detail = (f"{left} step(s) not done yet, {broken} failed or need checking. " if left else "")
+        detail += "Carry on does the steps not done yet. Let Claude fix it also redoes the failed ones, with Claude clicking."
+        if why:
+            detail = f"Why it stopped: {why}. " + detail
+        self.ask(f"run_over:{rid}", title, detail, options, obs)
 
     def tidy_questions(self, obs: dict):
         """The supervisor's own questions about a run that is over (a newer run started, or 12 h passed) stop showing
@@ -639,6 +681,7 @@ class Supervisor(threading.Thread):
         obs = observe(self.root, now, self.procs())
         sigs = signals(obs)
         self.tidy_questions(obs)
+        self.offer_continue(obs)
         self.read_shouts(obs, sigs)   # the editor's "something's wrong" from the phone comes before routine looks
         run = obs["run"]
         acted = []

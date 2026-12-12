@@ -438,3 +438,39 @@ def test_a_step_claude_is_working_on_is_not_lost(tmp_path):
     st = sup(tmp_path).tick()
     assert "request_lost" not in st["acted"]
     assert not (ua / "control.json").exists() or "skip" not in json.loads((ua / "control.json").read_text())
+
+
+def test_a_stopped_run_asks_on_the_phone_and_the_answer_reaches_the_panel(tmp_path):
+    run = {**RUNNING, "runId": "run7", "step": 12, "steps": 27}
+    ua = setup(tmp_path, run=run, hb=ALIVE)
+    s = sup(tmp_path)
+    s.tick()
+    (ua / "run.json").write_text(json.dumps({**run, "state": "cancelled", "stopReason": "the mask did not track"}))
+    (ua / "last-run.json").write_text(json.dumps({"result": {"uiAssist": [
+        {"status": "verified"}, {"status": "failed"}, {"status": "pending"}, {"status": "pending"}]}}))
+    s.tick()
+    items = list((tmp_path / ".backend" / "review" / "items").glob("sup-*.json"))
+    assert len(items) == 1
+    item = json.loads(items[0].read_text())
+    assert item["title"] == "The run stopped at step 12 of 27"
+    assert item["options"] == ["Carry on", "Let Claude fix it", "Leave it"] and "did not track" in item["detail"]
+    s.tick()   # asked once per run
+    assert len(list((tmp_path / ".backend" / "review" / "items").glob("sup-*.json"))) == 1
+    adir = tmp_path / ".backend" / "review" / "answers"
+    adir.mkdir(parents=True)
+    (adir / items[0].name).write_text(json.dumps({"choice": "option:Let Claude fix it"}))
+    s.tick()
+    cont = json.loads((ua / "phone-continue.json").read_text())
+    assert cont["mode"] == "claude_fix" and cont["runId"] == "run7"
+    assert json.loads(items[0].read_text())["state"] == "handled"
+
+
+def test_a_run_that_finished_cleanly_asks_nothing(tmp_path):
+    run = {**RUNNING, "runId": "run8"}
+    ua = setup(tmp_path, run=run, hb=ALIVE)
+    s = sup(tmp_path)
+    s.tick()
+    (ua / "run.json").write_text(json.dumps({**run, "state": "done"}))
+    (ua / "last-run.json").write_text(json.dumps({"result": {"uiAssist": [{"status": "verified"}]}}))
+    s.tick()
+    assert not list((tmp_path / ".backend" / "review" / "items").glob("sup-*.json"))

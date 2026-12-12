@@ -1340,6 +1340,7 @@ function watchPhoneAnswers() {
   setInterval(async () => {
     const root = S.settings && (S.settings.root || (S.dir && deriveRoot(S.dir)));
     if (!root || S.busy) return;
+    if (await phoneContinue(root)) return;
     if (await idleWatchAndFixes(root)) return;
     let pending;
     try { pending = await require("./src/review").answered(root); } catch (e) { return; }
@@ -1366,6 +1367,30 @@ function watchPhoneAnswers() {
       if (lines.length) toast(lines.join(" · "));
     });
   }, 5000);
+}
+
+// A stopped run's "Carry on" / "Let Claude fix it" answered on the phone (the supervisor writes phone-continue.json).
+async function phoneContinue(root) {
+  const f = storage.join(root, ".backend", "uiassist", "phone-continue.json");
+  if (!(await storage.exists(f))) return false;
+  let c = null;
+  try { c = await storage.readJson(f); } catch (e) { /* unreadable: dropped below */ }
+  try { await storage.remove(f); } catch (e) { return false; }
+  if (!c || !c.at || Date.now() - Date.parse(c.at) > 6 * 3600 * 1000) return false;
+  const ua = require("./src/uiassist");
+  const last = await require("./src/watchTimeline").lastRun(root);
+  if (!last || !last.result) { toast("The phone said carry on, but there is no stopped run to carry on.", true); return false; }
+  if (last.productionDir && last.productionDir !== S.dir) { try { await loadProduction(last.productionDir); } catch (e) { return false; } }
+  let p = S.plans.find((x) => x.songId === last.songId);
+  if (!p) { p = { songId: last.songId, planId: last.planId, plan: null }; S.plans.push(p); }
+  if (!p.planId) p.planId = last.planId;
+  const claude = c.mode === "claude_fix";
+  if (claude && !(await ua.agentReady(root))) toast("Claude's hands are not on (StyleCut backend): the script does the steps.", true);
+  p.result = claude ? ua.prepareClaudeFix(last.result) : prepareCarryOn(last.result);
+  S.unfinished = null;
+  toast(claude ? "From your phone: Claude is fixing the steps left." : "From your phone: carrying on.");
+  uiAssistTask(p, { resume: true, referenceSequenceId: last.referenceSequenceId });
+  return true;
 }
 
 // No run on: "Watch timeline" from the phone exports the last run's timeline (no pause needed), and the editor's typed
