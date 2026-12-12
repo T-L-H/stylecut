@@ -1065,7 +1065,14 @@ final class UIAssistRunner: ObservableObject {
         // the label ("Eff|ct Controls") and the next word was not typed. Rest it just below the monitor's picture.
         Input.move(to: UIPoint(x: view.x + view.width / 2, y: view.y + view.height + 6))
         try? await Task.sleep(nanoseconds: 500_000_000)
-        guard let shot = await captureScreen() else { return .init(requestId: req.requestId, status: .needsUser, detail: "screen capture failed") }
+        guard var shot = await captureScreen() else { return .init(requestId: req.requestId, status: .needsUser, detail: "screen capture failed") }
+        // Live 2026-12-12: Premiere Composer words (motion graphics templates) took seconds to draw after the panel
+        // moved the playhead; the monitor was still black at the first look. Look again for up to 8 s.
+        var waited = 0
+        while Self.brightBox(in: shot, monitor: view) == nil && waited < 16 {
+            try? await Task.sleep(nanoseconds: 500_000_000); waited += 1
+            if let again = await captureScreen() { shot = again }
+        }
         guard let before = Self.brightBox(in: shot, monitor: view) else {
             let cap = Self.crop(shot, to: view).flatMap { saveDebug($0, name: req.requestId) } ?? "-"
             return .init(requestId: req.requestId, status: .needsUser, detail: "no word visible alone in the Program Monitor (are the other tracks hidden?) (capture: \(cap))")

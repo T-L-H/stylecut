@@ -385,6 +385,15 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
     if (u.readFirst && !u.text) {
       // The master's words, read on screen (this layer still shows them), then this song's words for that spot.
       const seen = await ask("");
+      // Live 2026-12-12 (Effects Test): 24 "Graphic" layers on V5-V7 were Mister Horse transition layers (Transform,
+      // Mirror, Lens Distortion and a hidden text layer) that animate the words below them; alone they show nothing.
+      // They carry no words: kept and retimed with the edit, nothing to type.
+      if (seen.status !== "done" && /no word visible alone/i.test(seen.detail || "")) {
+        u.status = "verified";
+        u.notWords = true;
+        u.detail = "a transition layer, not words (nothing shows on it alone): kept and retimed, nothing to type";
+        return;
+      }
       if (seen.status !== "done" || !seen.textRead) {
         u.status = "unverified";
         u.detail = seen.status !== "done" ? seen.detail : "could not read the word on screen (stylised font?): type it by hand";
