@@ -1390,5 +1390,38 @@ async function generate(productionDir, plan, blueprint, { onProgress, signal, re
            ...report.toJSON() };
 }
 
-module.exports = { generate, placeRange, keyframeTime, warpOffset, toValue, Report, Live, itemCovering, trace, batchEdit,
+// "Start my master": a NEW sequence for one song with each camera setup's picked take stacked and lined up with the
+// song (backend starter_plan). Nothing is cloned or changed; the creator edits it by hand and makes it the master.
+async function startMaster(productionDir, plan, { onProgress } = {}) {
+  const report = new Report(plan);
+  const progress = (x, label) => { if (onProgress) onProgress(x, label); };
+  const items = await new Live(null, report).projectItems();
+  const liveOpts = { delays: RETRY_SEC, items };
+  const root = new Live(null, report, liveOpts);
+  const state = await loadItemMap(productionDir, await root.read("project id", ({ proj }) => proj.guid.toString()));
+  const first = plan.placements.find((p) => p.trackKind === "video");
+  const pid = first && state.map[first.assetId];
+  const item = pid && items.get(pid);
+  if (!item) throw new Error("The takes are not in this Premiere project yet. Import the production first.");
+  // created once, outside the retry loop (a retried create would make a second sequence)
+  const proj = await P.project();
+  const seq = await proj.createSequenceFromMedia(plan.sequenceName, [item]);
+  if (!seq) throw new Error("Premiere did not create the sequence.");
+  const seqId = seq.guid.toString();
+  progress(0.2, "Lining up your takes");
+  const phase = async (name, fn) => {
+    try { return await fn(); } catch (e) { report.fail({ slotId: name, name }, `${name} did not finish: ${e.message}`, e); return null; }
+  };
+  const live = new Live(seqId, report, liveOpts);
+  await buildSequence(live, plan, plan.placements, { report, progress, phase, clones: new Map(), productionDir,
+                                                     label: plan.sequenceName, ref: null, refId: null });
+  await soft(async () => live.run("opening the master", async ({ proj: pj, seq: sq }) => {
+    if (typeof pj.openSequence === "function") await pj.openSequence(sq);
+    await pj.setActiveSequence(sq);
+  }), null);
+  progress(1, "Done");
+  return { sequenceId: seqId, sequenceName: plan.sequenceName, ...report.toJSON() };
+}
+
+module.exports = { generate, startMaster, placeRange, keyframeTime, warpOffset, toValue, Report, Live, itemCovering, trace, batchEdit,
   _internal: { cloneReference, keepTextLayers, emptySequence, setAspect, placeMedia, placeNests, rebuildEffects, placeTextLayers } };

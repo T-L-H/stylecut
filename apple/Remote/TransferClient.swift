@@ -104,8 +104,10 @@ final class TransferClient: ObservableObject {
     /// (a take interrupted by locking continues from the chunks the Mac already has).
     func resume() {
         endBackgroundTime()
-        if !connected { browser?.cancel(); browser = nil; connection?.cancel(); connection = nil; start() }
-        else { requestSync() }
+        // Always a fresh connection: after sleep or a network change the old one can still look "ready" while the
+        // Mac no longer has it (live 2026-12-12: "Connected" on the phone, no questions, nothing on the Mac's side).
+        // Cancelling runs reset(), which answers anything waiting and looks for the Mac again.
+        if let c = connection { c.cancel() } else { browser?.cancel(); browser = nil; start() }
     }
 
     /// Something new to send (a take, a reference photo): send it now, or right after the current pass.

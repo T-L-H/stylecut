@@ -24,7 +24,7 @@ from pathlib import Path
 from . import blueprint as bp
 from . import calibration, capture, learning, lyrics, mapping, media, music, plan, rhythm, sync, techniques, video
 from .production import Production
-from .util import atomic_write_json, now_iso, read_json, sha256_file
+from .util import atomic_write_json, new_id, now_iso, read_json, sha256_file
 
 
 class Cancelled(Exception):
@@ -828,6 +828,46 @@ def set_technique_answer(params, progress=None, cancel=None):
     return {"key": tq["key"], "status": tq["status"], "name": tq["name"]}
 
 
+def starter_plan(params, progress=None, cancel=None):
+    """params: productionDir, songId. "Start my master": every camera setup's picked take of one song stacked on its
+    own video track (setup 1 on V1), lined up so the song starts at 0 in each, with setup 1's take audio (the iPhone
+    mic and the song as it played) underneath. The creator edits from there; nothing is cut or styled."""
+    from .movement import sync_offset
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    song = prod.song(params["songId"])
+    s0 = float(song.get("recordStartSec") or 0.0)
+    s1 = float(song.get("recordEndSec") or song.get("durationSec") or 0.0)
+    pls, missing = [], []
+    for i, ang in enumerate(prod.doc.get("angles", [])):
+        t = prod.preferred_take(song["songId"], ang["angleId"])
+        a = prod.asset_or_none(t.get("assetId")) if t else None
+        if not a or a.get("transferState") != "verified":
+            missing.append(ang["name"])
+            continue
+        off = sync_offset(t) or 0.0               # song time = take time + off
+        dur = float(a.get("durationSec") or 0.0)
+        start = max(0.0, off - s0)                 # > 0 when the take began after the part's start
+        src_in = s0 - off + start
+        end = min(s1 - s0, (dur + off - s0) if dur else s1 - s0)
+        if end - start < 0.5:
+            missing.append(f"{ang['name']} (too short)")
+            continue
+        base = {"slotId": f"start-{i}", "name": Path(a["relativePath"]).name, "role": "performance", "sequenceId": None,
+                "nestedSequenceId": None, "assetId": a["assetId"], "takeId": t["takeId"], "mediaPath": a["relativePath"],
+                "reuseProjectItemId": None, "startSec": round(start, 6), "endSec": round(end, 6),
+                "sourceInSec": round(src_in, 6), "speed": 1, "disabled": False, "timeScale": 1.0, "text": None,
+                "components": [], "warnings": []}
+        pls.append({**base, "trackKind": "video", "trackIndex": len([p for p in pls if p["trackKind"] == "video"])})
+        if not any(p["trackKind"] == "audio" for p in pls):
+            pls.append({**base, "slotId": f"start-{i}-audio", "trackKind": "audio", "trackIndex": 0})
+    if not pls:
+        raise ValueError(f"No takes of {song['name']} have arrived on the Mac yet.")
+    return {"plan": {"planId": new_id(), "targetSongId": song["songId"], "sequenceName": f"{song['name']} master",
+                     "placements": pls, "transitions": [], "nests": [], "warnings": [], "aspectRatio": None},
+            "missing": missing}
+
+
 def _stylecut_root(prod_dir: Path) -> Path:
     return prod_dir.parent.parent if prod_dir.parent.name == "Productions" else prod_dir
 
@@ -1243,7 +1283,7 @@ def _add_tip(prod_dir: Path, tip: dict) -> None:
         f.write(json.dumps({**tip, "at": now_iso()}) + "\n")
 
 
-REGISTRY.update({"analyze_movement": analyze_movement, "learn_techniques": learn_techniques,
+REGISTRY.update({"analyze_movement": analyze_movement, "starter_plan": starter_plan, "learn_techniques": learn_techniques,
                  "set_technique_answer": set_technique_answer,
                  "master_word": master_word, 
     "replication_questions": replication_questions,

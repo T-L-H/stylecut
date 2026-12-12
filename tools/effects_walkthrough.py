@@ -29,10 +29,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from e2e_walkthrough import REVIEW, ROOT, now, production  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
-STATE = ROOT / ".backend" / "walkthrough" / "effects_state.json"
+STATE = ROOT / ".backend" / "walkthrough" / "effects3_state.json"
 RESULTS = REPO / "docs" / "EFFECTS_TEST_RESULTS.md"
-PROD = "Full Test"
-SONG1, SONG2 = "movinoug", "dance"
+PROD = "Effects Test"
 FAILED = 3
 INTRINSIC = {"AE.ADBE Motion", "AE.ADBE Opacity", "AE.ADBE Time Remapping", "ADBE Motion", "ADBE Opacity",
              "AE.ADBE Graphic Group", "AE.ADBE Text"}
@@ -116,13 +115,6 @@ def _say(s: dict) -> str:
 
 # ------------------------------------------------------------------ checks (ok=False stops the run)
 
-def check_new_master(name):
-    r = reference(name)
-    if r.get("sequenceId"):
-        return {"ok": False, "detail": f"the panel still has “{r.get('sequenceName')}” as master — press “Teach a new master”"}
-    return {"ok": True, "detail": "ready for a new master"}
-
-
 def check_master_set(name):
     r = reference(name)
     if not r.get("sequenceId"):
@@ -166,24 +158,10 @@ def _newest_plan(m, song_id):
     return best
 
 
-def check_made(name):
-    d, doc, m = _meta(name)
-    song = next((s for s in doc.get("songs", []) if s["name"] == SONG2), None)
-    r = reference(name)
-    bp = _read(Path(r.get("blueprintPath") or "/nonexistent")) or {}
-    got = _newest_plan(m, song["songId"]) if song else None
-    if not got:
-        return {"ok": False, "detail": f"no plan for {SONG2} yet"}
-    _, pl, _ = got
-    if pl.get("blueprintId") != bp.get("blueprintId"):
-        return {"ok": False, "detail": f"{SONG2} was made from the old master — press Make again"}
-    t = pl.get("techniques") or {}
-    return {"ok": True, "detail": f"“{pl.get('sequenceName')}”: {len(pl['placements'])} clips, {len(t.get('added') or [])} "
-            f"techniques added by your rules, {len(t.get('skipped') or [])} waiting/skipped"}
-
-
 def check_answers(name):
     _, _, m = _meta(name)
+    if not m:
+        return {"ok": False, "detail": "no production"}
     lt = _read(m / "LearnedTechniques.json") or {}
     asked = [t for t in lt.get("techniques") or [] if t.get("answeredAt")]
     still = [t["name"] for t in lt.get("techniques") or [] if t.get("status") == "ask" and not t["template"].get("layer")
@@ -193,82 +171,166 @@ def check_answers(name):
 
 # ------------------------------------------------------------------ the steps
 
-NOTE = " In the note box, write what you did (e.g. “Mirror on the 2 close-ups”) — the results put it next to what StyleCut made."
+def _songs(name=PROD):
+    _, doc = production(name)
+    return (doc or {}).get("songs", [])
+
+
+def check_paired(name):
+    import subprocess
+    pid = subprocess.run(["pgrep", "-f", "StyleCutBridge.app"], capture_output=True, text=True).stdout.split()
+    if not pid:
+        return {"ok": False, "detail": "StyleCut Bridge isn't running on the Mac"}
+    out = subprocess.run(["lsof", "-nP", "-a", "-p", pid[0], "-i"], capture_output=True, text=True).stdout
+    phones = [l for l in out.splitlines() if "ESTABLISHED" in l and "[::1]" not in l and "127.0.0.1" not in l]
+    return {"ok": bool(phones), "detail": f"{len(phones)} iPhone connection(s) to the Mac" if phones
+            else "no iPhone connected to the Mac yet (pair again: Bridge › Pair iPhone, scan in the app)"}
+
+
+def check_setup3(name):
+    d, doc = production(name)
+    if not d:
+        return {"ok": False, "detail": f"no production named “{name}” on the Mac yet"}
+    songs, angles = doc.get("songs", []), doc.get("angles", [])
+    audio = sum(1 for s in songs if s.get("audioAssetId"))
+    return {"ok": len(songs) >= 3 and audio >= 3 and len(angles) >= 2,
+            "detail": f"{len(songs)} songs ({audio} with audio), {len(angles)} camera setups"}
+
+
+def check_angle(k):
+    def chk(name):
+        d, doc = production(name)
+        if not d:
+            return {"ok": False, "detail": "no production"}
+        return cells_check(d, doc, list(range(len(doc.get("songs", [])))), [k])
+    return chk
+
+
+def check_made_all(name):
+    d, doc, m = _meta(name)
+    if not d:
+        return {"ok": False, "detail": "no production"}
+    r = reference(name)
+    bp = _read(Path(r.get("blueprintPath") or "/nonexistent")) or {}
+    out, ok = [], True
+    for s in doc.get("songs", [])[1:]:
+        got = _newest_plan(m, s["songId"])
+        if not got or got[1].get("blueprintId") != bp.get("blueprintId"):
+            ok = False
+            out.append(f"{s['name']}: not made from the new master yet")
+            continue
+        pl = got[1]
+        t = pl.get("techniques") or {}
+        out.append(f"{pl.get('sequenceName')}: {len(pl['placements'])} clips, {len(t.get('added') or [])} added by your rules")
+    return {"ok": ok and bool(out), "detail": "; ".join(out)}
+
+
+def check_exports(name):
+    from e2e_walkthrough import media_info
+    d, doc = production(name)
+    ex = d / "Exports" if d else None
+    movies = sorted([p for p in ex.glob("*") if p.suffix.lower() in (".mp4", ".mov", ".m4v")]) if ex and ex.exists() else []
+    want = len(doc.get("songs", [])) - 1 if doc else 2
+    info = [f"{p.name}: {media_info(p)['durationSec']} s" for p in movies]
+    return {"ok": len(movies) >= want, "detail": (f"{len(movies)} of {want} exported — " if movies else f"0 of {want} exported yet ") + "; ".join(info)}
+
+
+from e2e_walkthrough import check_broll, check_filed, cells_check  # noqa: E402
+
+NOTE = " In the note box, write what you did — the results put it next to what StyleCut made."
+F = PROD.replace(" ", "_")
 STEPS = [
-    dict(id="hello", title="FX 1 · The weird-effects test",
-         detail="This test checks whether StyleCut can learn unusual effects just by watching you edit, then repeat "
-                "them on another song. About 30–40 minutes. Each card tells you exactly what to do; it also shows at "
-                "the top of the StyleCut panel in Premiere, so you can answer there. If you're stuck, write it in the "
-                "note and tap “Not right”: Claude gets woken up to help. Tap “Looks right” to begin."),
-    dict(id="open", title="FX 2 · Open the test project", check=check_new_master,
-         detail="On the Mac, open Premiere Pro (not the Beta). File › Open Recent › “Full Test” (the test project — "
-                "never one of your real projects). Open the StyleCut panel: Window › Extensions › StyleCut. It should "
-                f"show the “{PROD}” production (if not: Switch production). If you don't see the button below, close the panel and "
-                "open it again from the same menu (it was updated today). Under step 2 “Teach your style”, press "
-                "“Teach a new master”. Your old master and the songs made from it stay as they are."),
-    dict(id="master", title="FX 3 · Make the new master and start recording", check=check_master_set,
-         detail=f"In Premiere's Project panel, find the sequence of your current {SONG1} master "
-                "(“movinoug_Wide_T1…”). Right-click it › Duplicate. Right-click the copy › Rename › “Effects master”. "
-                "Double-click it to open it in the timeline (it's already lined up with the song). In the StyleCut "
-                f"panel, pick the song “{SONG1}” and press “Use open sequence as master”, then “Start recording my "
-                "edit”. From now on StyleCut watches; work at your normal pace."),
-    dict(id="moves", title="FX 4 · Cut on your own moves", check=soft(lambda s: s["newClips"] >= 2, "new cuts"),
-         detail="Press Space to play the timeline and watch yourself: find a clap, a point or a sharp move. Stop "
-                "there, then use ← and → (one frame each) to land exactly on it. Click the clip on the top video "
-                "track to select it and press Cmd+K: that cuts it at the playhead. Do this on 2 or 3 moves. Then "
-                "click one of the new pieces and press Delete so the other camera angle shows underneath. This "
-                "tests whether the cut lands on the same move when you do it differently in song 2." + NOTE),
-    dict(id="zoom", title="FX 5 · A zoom punch (keyframes)", check=soft(lambda s: s["keyframed"], "a keyframed setting"),
-         detail="Click a clip that starts at one of your cuts. Open Window › Effect Controls. Put the playhead on the "
-                "first frame of that clip (press ↑ or ↓ to jump between cuts). Next to Motion › Scale, click the "
-                "stopwatch: a keyframe appears at 100. Press → 5 times, then click the Scale number and type 130, "
-                "Enter. Play it: a quick punch-in. Do the same on the start of a second clip, so StyleCut sees you "
-                "do it more than once (that's how it learns where it goes)." + NOTE),
-    dict(id="weird", title="FX 6 · Weird effects", check=soft(lambda s: len(s["effects"]) >= 2, "two or more effects"),
-         detail="Open Window › Effects. Type in its search box and drag effects onto clips in the timeline. Try at "
-                "least three unusual ones, for example: “Mirror”, “Wave Warp”, “Posterize”, “Invert”, “Lens "
-                "Distortion”, “Replicate”, “Echo”. Put ONE of them on 2 clips of the same camera angle (e.g. both "
-                "close-ups) — StyleCut should learn “on the close-up”. Tweak any slider you like in Effect Controls; "
-                "it learns your exact values." + NOTE),
-    dict(id="speed", title="FX 7 · A speed change on b-roll", check=soft(lambda s: s["speed"], "a speed change"),
-         detail="In the Project panel open the Shared › broll bin and drag the b-roll clip onto the empty track "
-                "above your clips (V3), somewhere in the middle. Right-click it on the timeline › Speed/Duration… › "
-                "type 200 in Speed › OK. (StyleCut only changes speed on b-roll, never on your singing, so lip sync "
-                "stays right.)" + NOTE),
-    dict(id="text", title="FX 8 · A text hit on a word", check=soft(lambda s: s["text"] >= 1, "a text layer"),
-         detail="Find a word you sing on a beat. Put the playhead there, press T (Type tool), click in the Program "
-                "monitor (the big picture) and type that word. Press V to go back to the arrow. Make the text clip "
-                "short (drag its right edge so it lasts about half a second). In Effect Controls give it a punch: "
-                "keyframe its Scale like in FX 5, or drop “Wave Warp” on it." + NOTE),
-    dict(id="own", title="FX 9 · Something of your own", check=soft(lambda s: True, ""),
-         detail="Now anything weird you'd normally do, or never tried. Ideas: drag a transition between two clips "
-                "(Effects › Video Transitions › Cross Dissolve, or Dip to White); change a clip's blend mode "
-                "(Effect Controls › Opacity › Blend Mode › Screen); draw a mask on an effect (Gaussian Blur, then "
-                "the ellipse under its name); a Lumetri colour look (Window › Lumetri Color). Do it at least twice "
-                "if you want StyleCut to repeat it in a pattern." + NOTE),
-    dict(id="learn", title="FX 10 · Stop and let it learn", check=check_learned,
-         detail="In the StyleCut panel press “Stop recording”. When it asks about clips that are the same in every "
-                "song, press “Nothing is reused”. Then press “Learn my style” and wait until it finishes. Looks "
-                "right = the panel said what it learned. The Mac lists every technique it found and where it thinks "
-                "you use it."),
-    dict(id="make", title="FX 11 · Make song 2", check=check_made,
-         detail=f"In the panel, step 3 “Make the other songs”: keep “Adaptive”, press “Make 1 song” (or “Make again” "
-                f"if {SONG2} was made before). Wait for it — a new sequence “{SONG2} - StyleCut…” appears; your master "
-                "isn't changed. Don't judge it yet; questions come next."),
-    dict(id="questions", title="FX 12 · Answer StyleCut's questions", check=check_answers,
-         detail="After making, StyleCut sends questions to the phone (Questions tab, may take a minute): e.g. “Use "
-                "Mirror on the Close setup in new songs?” — “Yes, there”, “Only where my master has it”, or “Don't "
-                "reuse it”; or timing questions with two previews. Answer them all the way YOU want it. Then in the "
-                "panel press “Make again” so song 2 uses your answers. Tap “Looks right” when done (or if no "
-                "questions came)."),
-    dict(id="compare", title="FX 13 · Compare",
-         detail=f"Open the newest “{SONG2} - StyleCut” sequence and play it next to your Effects master. For each "
-                "effect you made (FX 4–9), did it come back, in the right kind of place, with your settings? In the "
-                "note list each one: ✓ right, ~ close, ✗ missing or wrong (and what's off). “Not right” if something "
-                "important failed."),
-    dict(id="done", title="FX 14 · Anything else?",
-         detail="Last one: anything confusing in these steps, or anything you expected StyleCut to pick up that it "
-                "didn't? Looks right = nothing to add. Thanks! The full comparison is in docs/EFFECTS_TEST_RESULTS.md."),
+    dict(id="hello", title="1 · The whole process, 3 songs",
+         detail="This run goes through everything: you set up a production with 3 songs and record them on the phone, "
+                "edit song 1 by hand in Premiere (with some unusual effects) while StyleCut watches, then StyleCut makes "
+                "songs 2 and 3 and you approve and export each one. About 1–1½ hours; you can stop any time and carry "
+                "on later. Each card says exactly what to do. Stuck? Write it in the note and tap “Not right” — Claude "
+                "gets woken up to help."),
+    dict(id="pair", title="2 · Connect your iPhone", check=check_paired,
+         detail="On the Mac, open the StyleCut Bridge window (its icon is in the Dock or the menu bar) and click "
+                "“Pair iPhone”: a QR code appears. On the iPhone, open StyleCut Remote › Settings (gear) › Pair with "
+                "Mac and point the camera at the code. The grey line under “Questions from Premiere” should then say "
+                "“Connected to MacBook Pro (2)” and this card shows up on the phone. Answer it from the phone."),
+    dict(id="setup", title=f"3 · Set up “{PROD}”", check=check_setup3,
+         detail=f"On the phone: Productions › +. Name it exactly “{PROD}”. 2 camera setups, b-roll: Yes, 3 songs "
+                "(pick 3 song files), and for each choose a part of about 30 s (keeps it quick). Come back to this card "
+                "and tap “Looks right”."),
+    dict(id="rec1", title="4 · Record all 3 songs on setup 1", check=check_angle(0),
+         detail="AirPods in. Record tab: the app goes song by song on camera setup 1. Perform for real, and put in "
+                "clear moves StyleCut can follow: a clap, pointing at the camera, a turn, stepping toward the camera, "
+                "hands up — a few in every song. Keep each take and wait until it says sent."),
+    dict(id="rec2", title="5 · Move the camera: setup 2", check=check_angle(1),
+         detail="When the app tells you, move the phone to the second spot (e.g. closer, or another angle) and record "
+                "all 3 songs again. Same kind of moves. Keep each take."),
+    dict(id="broll", title="6 · Record b-roll", check=check_broll,
+         detail="Record tab: tap the song name and pick “B-roll (no music)”. Film about 10 s of anything (the room, "
+                "your hands, the street). Stop, keep it."),
+    dict(id="takes", title="7 · Pick your takes",
+         detail="Takes tab: for each song and setup, make your best take the pick (if there's only one, it already "
+                "is). Tap “Looks right” when done."),
+    dict(id="filed", title="8 · On the Mac", check=check_filed,
+         detail=f"Nothing to do: the Mac checks that every take arrived and is filed under Songs/<song>/<setup>. Tap "
+                "“Looks right”."),
+    dict(id="import", title="9 · Into Premiere",
+         detail="On the Mac in Premiere (not the Beta), open the “Full Test” project (File › Open Recent). In the "
+                f"StyleCut panel: “Switch production” › “{PROD}”, then “Import into Premiere”. Wait until it's done: "
+                "your takes, songs and b-roll land in bins under StyleCut."),
+    dict(id="master", title="10 · Start your master (song 1)", check=check_master_set,
+         detail="In the panel, step 2 “Teach your style”: pick song 1 in the list, then press “Start my master (lines "
+                "up your takes)”. A new sequence “<song 1> master” opens with both camera setups stacked (setup 2 on "
+                "top) and the song lined up. Then press “Use open sequence as master”, and “Start recording my "
+                "edit”. A red “Learning” dot means StyleCut is watching."),
+    dict(id="moves", title="11 · Cut on your own moves", check=soft(lambda s: s["newClips"] >= 2, "new cuts"),
+         detail="Press Space to play and watch yourself; find a clap, a point or a sharp move. Stop there and use ← "
+                "and → (one frame each) to land exactly on it. Click the clip on the TOP video track and press Cmd+K "
+                "to cut it at the playhead. Do this on 3–4 moves through the song. Then click every other piece of "
+                "the top clip and press Delete, so the picture switches between your two setups on your moves." + NOTE),
+    dict(id="zoom", title="12 · A zoom punch (keyframes)", check=soft(lambda s: s["keyframed"], "a keyframed setting"),
+         detail="Click a clip that starts at one of your cuts. Open Window › Effect Controls. Press ↑/↓ to jump the "
+                "playhead to that clip's first frame. Next to Motion › Scale click the stopwatch (a keyframe at 100). "
+                "Press → 5 times, click the Scale number, type 130, Enter. Do the same at the start of a second clip, "
+                "so StyleCut sees you do it more than once." + NOTE),
+    dict(id="weird", title="13 · Weird effects", check=soft(lambda s: len(s["effects"]) >= 2, "two or more effects"),
+         detail="Open Window › Effects, type in its search box and drag effects onto clips: try “Mirror”, “Wave "
+                "Warp”, “Posterize”, “Invert”, “Lens Distortion”, “Replicate” or “Echo”. Put ONE of them on 2 clips "
+                "of the same setup — StyleCut should learn “on that setup”. Tweak sliders in Effect Controls if you "
+                "like; it keeps your exact values." + NOTE),
+    dict(id="speed", title="14 · Speed change on b-roll", check=soft(lambda s: s["speed"], "a speed change"),
+         detail="Project panel › StyleCut › " + PROD + " › Shared › broll: drag the clip onto the empty track above your "
+                "clips, somewhere in the middle. Right-click it › Speed/Duration… › Speed 200 › OK." + NOTE),
+    dict(id="text", title="15 · A text hit on a word", check=soft(lambda s: s["text"] >= 1, "a text layer"),
+         detail="Find a word you sing on a beat. Playhead there, press T, click in the big picture (Program monitor) "
+                "and type the word. Press V. Drag the text clip's right edge so it lasts about half a second. Give it a "
+                "punch: keyframe its Scale as in card 12, or drop Wave Warp on it." + NOTE),
+    dict(id="own", title="16 · Something of your own", check=soft(lambda s: True, ""),
+         detail="Anything else you like or never tried: a transition between two clips (Effects › Video Transitions › "
+                "Cross Dissolve or Dip to White), a blend mode (Effect Controls › Opacity › Blend Mode › Screen), a "
+                "Lumetri colour look (Window › Lumetri Color)… Do it twice if it should repeat in a pattern." + NOTE),
+    dict(id="learn", title="17 · Stop and let it learn", check=check_learned,
+         detail="In the panel press “Stop recording”, then “Nothing is reused” (or select clips that are the same in "
+                "every song and mark them), then “Learn my style” and wait. The Mac lists every technique it found "
+                "and where it thinks you use it."),
+    dict(id="make", title="18 · Make songs 2 and 3", check=check_made_all,
+         detail="Panel, step 3: keep “Adaptive” and press “Make 2 songs”. It builds a new sequence for each (“<song> - "
+                "StyleCut”); your master isn't changed. Takes a few minutes. Don't judge yet."),
+    dict(id="questions", title="19 · Answer StyleCut's questions", check=check_answers,
+         detail="Questions arrive on the phone (Questions tab) after making: e.g. “Use Mirror on the Close setup in new "
+                "songs?”, or timing questions with two previews. Answer them the way YOU want. Then in the panel press "
+                "“Make again” so both songs use your answers. Tap “Looks right” when done (or if none came)."),
+    dict(id="compare", title="20 · Compare on the timeline",
+         detail="Open each “- StyleCut” sequence and play it next to your master. For each thing you did (cards 11–16): "
+                "did it come back, in the right kind of place, with your settings? In the note list them: ✓ right, "
+                "~ close, ✗ missing or wrong (what's off) — for song 2 and song 3."),
+    dict(id="approve", title="21 · Approve and export each song", check=check_exports,
+         detail="Panel, step 4: “Send 2 to phone”. On the phone a card arrives for each song: watch it full screen, "
+                "then “Approve export” (or “Needs changes” with a note). Each approved song is exported on its own into "
+                f"~/StyleCut/Productions/{F}/Exports. Wait until the panel says both exports finished."),
+    dict(id="watch", title="22 · Watch the finished videos",
+         detail=f"In Finder open ~/StyleCut/Productions/{F}/Exports and play both videos start to end. Picture and song "
+                "in sync the whole way? Does it look like your edit? Note anything off."),
+    dict(id="done", title="23 · Anything else?",
+         detail="Last one: anything confusing in the whole process, or anything you expected StyleCut to pick up that "
+                "it didn't? Looks right = nothing to add. Thanks!"),
 ]
 
 
@@ -297,14 +359,17 @@ def report(name=PROD) -> str:
     lt = _read(m / "LearnedTechniques.json") or {}
     r = reference(name)
     bp = _read(Path(r.get("blueprintPath") or "/nonexistent")) or {}
-    song = next((s for s in doc.get("songs", []) if s["name"] == SONG2), None)
-    got = _newest_plan(m, song["songId"]) if song else None
-    pl = got[1] if got and got[1].get("blueprintId") == bp.get("blueprintId") else None
-    lines += ["## Learned techniques and song 2", "",
-              "| Technique | Where you use it (learned rule) | Evidence | Status | In song 2 |", "|---|---|---|---|---|"]
+    targets = doc.get("songs", [])[1:]
+    plans = {}
+    for sg in targets:
+        got = _newest_plan(m, sg["songId"])
+        plans[sg["name"]] = got[1] if got and got[1].get("blueprintId") == bp.get("blueprintId") else None
+    lines += ["## Learned techniques and the new songs", "",
+              "| Technique | Where you use it (learned rule) | Evidence | Status | " + " | ".join(plans) + " |",
+              "|---|---|---|---|" + "---|" * len(plans)]
     for t in lt.get("techniques") or []:
         lines.append(f"| {t['name'][:60]} | {t['rule'].get('says')} | {t['rule'].get('evidence', '')} | {t['status']} | "
-                     f"{_in_song2(t, pl) if pl else '_not made yet_'} |")
+                     + " | ".join(_in_song2(t, pl) if pl else "_not made yet_" for pl in plans.values()) + " |")
     if bp:
         lines += ["", "## What StyleCut can't rebuild yet", ""]
         for u in bp.get("unsupported") or []:
@@ -313,10 +378,11 @@ def report(name=PROD) -> str:
         blocked = [x for x in rec if x.get("kind") == "replay" and not x.get("replayable")]
         lines.append(f"- recorded UI steps: {len(rec)}, of which {len(blocked)} can't be replayed"
                      + (": " + "; ".join(f"{x.get('label')} ({', '.join(x.get('notReplayable') or [])})" for x in blocked[:6]) if blocked else ""))
-    if pl:
-        lines += ["", "## Song 2 notes from StyleCut", ""]
-        ws = [w for p in pl["placements"] for w in p.get("warnings") or []] + (pl.get("warnings") or [])
-        lines += [f"- {w}" for w in list(dict.fromkeys(ws))[:25]] or ["- none"]
+    for nm, pl in plans.items():
+        if pl:
+            lines += ["", f"## {nm}: notes from StyleCut", ""]
+            ws = [w for p in pl["placements"] for w in p.get("warnings") or []] + (pl.get("warnings") or [])
+            lines += [f"- {w}" for w in list(dict.fromkeys(ws))[:25]] or ["- none"]
     lines.append("")
     return "\n".join(lines)
 
@@ -347,12 +413,12 @@ def _in_song2(t: dict, pl: dict) -> str:
 # ------------------------------------------------------------------ loop (same cards as tools/e2e_walkthrough.py)
 
 def item_id(step, attempt=1):
-    return f"e2e-fx-{step['id']}" + (f"-{attempt}" if attempt > 1 else "")
+    return f"e2e-fx3-{step['id']}" + (f"-{attempt}" if attempt > 1 else "")
 
 
 def post(step, attempt=1):
     item = {"itemId": item_id(step, attempt), "kind": "confirm", "title": step["title"], "detail": step["detail"],
-            "sequenceName": "Effects test", "createdAt": now(), "state": "open",
+            "sequenceName": "Full process test", "createdAt": now(), "state": "open",
             "context": {"for": "walkthrough", "step": step["id"]}}
     (REVIEW / "items").mkdir(parents=True, exist_ok=True)
     (REVIEW / "items" / f"{item['itemId']}.json").write_text(json.dumps(item))

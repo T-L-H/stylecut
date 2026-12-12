@@ -659,6 +659,15 @@ const actions = {
     });
   },
   "ls-skip": () => task("Skip recording", () => saveReference({ recordSkipped: true })),
+  // A new sequence for the picked song with every camera setup lined up with the song, ready to edit by hand.
+  "start-master": () => task("Start my master", async (prog) => {
+    const songId = fieldValue($("#ref-song"));
+    if (!songId) throw new Error("Pick the song you want to edit first.");
+    const r = await (await backend()).run("starter_plan", { productionDir: S.dir, songId });
+    const done = await require("./src/generator").startMaster(S.dir, r.plan, { onProgress: (p, step) => prog(p, step) });
+    toast(`“${done.sequenceName}” is open: your camera setups are lined up with the song.` +
+          (r.missing.length ? ` Missing: ${r.missing.join(", ")}.` : "") + " Edit it, then press “Use open sequence as master”.");
+  }),
   // Start teaching from a different edit (a new style, a test master). The old master's files stay (its blueprint,
   // decisions and made songs); its Reference.json is kept next to it as Reference.before-<time>.json.
   async "new-master"() {

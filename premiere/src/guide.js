@@ -52,7 +52,8 @@ function steps(S) {
                 { action: "analyze", label: "Learn again" }, { action: "new-master", label: "Teach a new master" }] });
   else if (!S.reference) Object.assign(teach, { state: imported ? "current" : "todo",
     detail: "Edit one song by hand, open it in the timeline, pick its song, then:",
-    songPicker: true, primary: { action: "set-reference", label: "Use open sequence as master" } });
+    songPicker: true, primary: { action: "set-reference", label: "Use open sequence as master" },
+    secondary: [{ action: "start-master", label: "Start my master (lines up your takes)" }] });
   else if (recording) Object.assign(teach, { state: "current", recording: true,
     detail: "Recording how you edit. Work as usual in Premiere, then stop.",
     primary: { action: "ls-stop", label: "Stop recording" } });
