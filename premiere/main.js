@@ -305,9 +305,9 @@ function reusedCard(r) {
     <div class="row"><button class="primary" data-action="reuse-mark">Mark Selected Clips as Reused</button>
       <button data-action="reuse-none">Nothing is reused</button></div>
     ${items.length ? `<table>${items.map((it) => {
-      const k = `${it.trackKind}:${it.trackIndex}:${it.startTicks}`;
+      const k = `${it.sequenceId || ""}:${it.trackKind}:${it.trackIndex}:${it.startTicks}`;
       return `<tr><td>${esc(it.trackKind === "video" ? "V" : "A")}${it.trackIndex + 1}</td><td>${fmt(it.startTicks)}s</td>
-        <td class="grow">${esc(it.name)}</td>
+        <td class="grow">${esc(it.name)}${it.sequenceName && it.sequenceId !== r.sequenceId ? ` <span class="muted">(in ${esc(it.sequenceName)})</span>` : ""}</td>
         <td><select data-reuse-timing="${esc(k)}"><option value="fixed" ${it.timing === "fixed" ? "selected" : ""}>same position</option>
           <option value="follow" ${it.timing !== "fixed" ? "selected" : ""}>follow the music</option></select></td>
         <td><button data-action="reuse-remove" data-key="${esc(k)}">Remove</button></td></tr>`;
@@ -723,7 +723,11 @@ const actions = {
   "reuse-mark": () => task("Mark reused", async () => {
     const proj = await P.project();
     const seq = await proj.getActiveSequence();
-    if (!seq || seq.guid.toString() !== S.reference.sequenceId) throw new Error(`Open "${S.reference.sequenceName}" in the timeline and select the clips there.`);
+    // the master itself, or a sequence nested in it (open the nest and select inside it)
+    const ref = seq ? await P.sequenceById(proj, S.reference.sequenceId) : null;
+    const tree = ref ? await takeSnapshot([ref], { trigger: "reuse", opts: { includeNests: true, params: false } }) : null;
+    const ids = new Set(((tree && tree.sequences) || []).map((s) => s.sequenceId));
+    if (!seq || !ids.has(seq.guid.toString())) throw new Error(`Open "${S.reference.sequenceName}" (or a nest inside it) in the timeline and select the clips there.`);
     const sel = await reuse.selectedItems(seq);
     if (!sel.length) throw new Error("Nothing is selected in the reference timeline.");
     await saveReference({ reusedItems: reuse.merge(S.reference.reusedItems, sel), reusedConfirmed: true });
@@ -731,7 +735,7 @@ const actions = {
   }),
   "reuse-none": () => task("Mark reused", async () => { await saveReference({ reusedItems: [], reusedConfirmed: true }); }),
   "reuse-remove": (el) => task("Mark reused", async () => {
-    const items = (S.reference.reusedItems || []).filter((it) => `${it.trackKind}:${it.trackIndex}:${it.startTicks}` !== el.dataset.key);
+    const items = (S.reference.reusedItems || []).filter((it) => `${it.sequenceId || ""}:${it.trackKind}:${it.trackIndex}:${it.startTicks}` !== el.dataset.key);
     await saveReference({ reusedItems: items });
   }),
   analyze: () => task("Analyze", async (prog) => {

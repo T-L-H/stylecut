@@ -163,7 +163,7 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
                 role, shared_id = "shared", asset["assetId"]
             elif asset["kind"] == "song_audio":
                 role = "song_audio"
-            reuse = _reused_match(c, reused_items, fps=_fps(final_seq)) if depth == 0 else None
+            reuse = _reused_match(c, reused_items, fps=_fps(final_seq), seq_id=seq_id, top_id=top_id)
             if reuse is not None and role not in ("text", "nest"):
                 role, angle_id, shared_id = "reused", None, None
             song_s, song_e = start - song_start + song_in, end - song_start + song_in
@@ -322,13 +322,17 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
     }
 
 
-def _reused_match(clip: dict, reused_items: list[dict] | None, *, fps: float | None) -> dict | None:
-    """The user's "reused" mark for this clip: same track and the same start within half a frame."""
+def _reused_match(clip: dict, reused_items: list[dict] | None, *, fps: float | None,
+                  seq_id: str | None = None, top_id: str | None = None) -> dict | None:
+    """The user's "reused" mark for this clip: same sequence (the reference, or a nest the mark was made in),
+    same track and the same start within half a frame."""
     if not reused_items:
         return None
     tol = 0.5 / (fps or 30.0)
     start = ticks_to_sec(clip["startTicks"])
     for r in reused_items:
+        if (r.get("sequenceId") or top_id) != seq_id:
+            continue
         if (r.get("trackKind") == clip["trackKind"] and int(r.get("trackIndex", -1)) == int(clip["trackIndex"])
                 and abs(ticks_to_sec(r["startTicks"]) - start) <= tol):
             return r

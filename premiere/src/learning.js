@@ -195,7 +195,9 @@ class LearningSession {
         await this._event("session.reference_missing", {}, "presence_only");
         return null;
       }
-      const snap = await takeSnapshot([seq], { sessionId: this.session.sessionId, trigger, projectGuid: this.session.projectGuid });
+      // includeNests: creators nest the whole edit (to zoom it all at the end) and keep editing inside the nest
+      const snap = await takeSnapshot([seq], { sessionId: this.session.sessionId, trigger, projectGuid: this.session.projectGuid,
+                                               opts: { includeNests: true } });
       const hash = stableStringify(snap.sequences);
       const always = ["session_start", "session_stop", "bookmark"].includes(trigger);
       if (!force && !always && hash === this.lastHash) return null;

@@ -39,13 +39,15 @@ def analyze_session(session: dict, snapshots: list[dict], events: list[dict] | N
     for s in snaps[0].get("sequences", []):
         assign_refs(s)
 
-    # 1. diff consecutive snapshots (refs flow forward through `match`)
+    # 1. diff consecutive snapshots (refs flow forward through `match`); edits inside sequences nested in the
+    #    reference (the creator nests everything to zoom the whole thing) count as edits of the reference
+
     inferred: list[dict] = []
     mask_events: list[dict] = []
     for prev, cur in zip(snaps, snaps[1:]):
         step = []
         for ch in diff_snapshots(prev, cur):
-            if seq_id and ch.get("sequenceId") not in (seq_id, None):
+            if seq_id and ch.get("sequenceId") not in (_tree_ids(prev, seq_id) | _tree_ids(cur, seq_id) | {None}):
                 continue
             ev = _as_event(ch, sid, cur)
             inferred.append(ev)
@@ -56,9 +58,10 @@ def analyze_session(session: dict, snapshots: list[dict], events: list[dict] | N
     final = snaps[-1]
     final_seq = _seq(final, seq_id)
     first_seq = _seq(first, seq_id)
+    final_view, first_view = _with_nests(final, seq_id), _with_nests(first, seq_id)
 
     # 2. experiments
-    experiments = build_experiments(sid, inferred, first_seq, final_seq, group_gap_sec)
+    experiments = build_experiments(sid, inferred, first_view, final_view, group_gap_sec)
     exp_of_event = {eid: e["experimentId"] for e in experiments for eid in e["operations"]}
 
     # 3. history: merge sources, annotate retained/abandoned through experiment status
@@ -70,7 +73,7 @@ def analyze_session(session: dict, snapshots: list[dict], events: list[dict] | N
     for ev in inferred:
         exp = exp_of_event.get(ev["eventId"])
         ev["experimentId"] = exp
-        ev["retainedInFinal"] = _retained_flag(ev, final_seq, status_of.get(exp))
+        ev["retainedInFinal"] = _retained_flag(ev, final_view, status_of.get(exp))
         history.append(ev)
     snaps_by_id = {s["snapshotId"]: s for s in snaps}
     for b in bookmarks:
@@ -176,6 +179,33 @@ def _resolve_locator(bookmark: dict, snap: dict | None, seq_id: str | None) -> s
         if c["trackKind"] == "video" and c["trackIndex"] == loc.get("trackIndex") and str(c["startTicks"]) == str(loc.get("startTicks")):
             return c.get("ref")
     return None
+
+
+def _tree_ids(snap: dict, seq_id: str | None) -> set[str]:
+    """The reference and every sequence nested in it (at any depth) that this snapshot holds."""
+    by_id = {s["sequenceId"]: s for s in snap.get("sequences", [])}
+    out, todo = set(), [seq_id] if seq_id else []
+    while todo:
+        sid = todo.pop()
+        if sid in out:
+            continue
+        out.add(sid)
+        todo.extend(c["nestedSequenceId"] for c in _clips(by_id.get(sid) or {}) if c.get("nestedSequenceId"))
+    return out
+
+
+def _with_nests(snap: dict, seq_id: str | None) -> dict | None:
+    """The reference with its nested sequences' tracks appended (same clip objects), for clip lookups by ref."""
+    top = _seq(snap, seq_id)
+    if not top:
+        return top
+    by_id = {s["sequenceId"]: s for s in snap.get("sequences", [])}
+    view = {**top, "videoTracks": list(top.get("videoTracks", [])), "audioTracks": list(top.get("audioTracks", []))}
+    for sid in _tree_ids(snap, top["sequenceId"]) - {top["sequenceId"]}:
+        if sid in by_id:
+            view["videoTracks"] += by_id[sid].get("videoTracks", [])
+            view["audioTracks"] += by_id[sid].get("audioTracks", [])
+    return view
 
 
 def _seq(snap: dict, seq_id: str | None) -> dict | None:

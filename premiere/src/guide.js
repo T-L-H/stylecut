@@ -64,7 +64,7 @@ function steps(S) {
     primary: { action: "ls-start", label: "Start recording my edit" },
     secondary: [{ action: "ls-skip", label: "I already edited it" }, { action: "new-master", label: "Pick a different master" }] });
   else if (!S.reference.reusedConfirmed) Object.assign(teach, { state: "current",
-    detail: "Select any clips that appear unchanged in every song (intro, logo, overlay), then mark them.",
+    detail: "Select any clips that appear unchanged in every song (intro, logo, overlay, background), then mark them. Inside a nest? Open the nest and select them there.",
     primary: { action: "reuse-mark", label: "Mark selected as reused" },
     secondary: [{ action: "reuse-none", label: "Nothing is reused" },
                 ...(S.reference.sessionId ? [{ action: "ls-continue", label: "Keep recording" }] : [])] });

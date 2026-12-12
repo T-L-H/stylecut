@@ -30,7 +30,7 @@ async function selectedItems(seq) {
     }
     const pi = await safe(() => it.getProjectItem(), null);
     out.push({
-      trackKind: kind, trackIndex, startTicks: ticksOf(start), endTicks: end ? ticksOf(end) : null, name,
+      sequenceId: seq.guid.toString(), sequenceName: await safe(() => seq.name, ""), trackKind: kind, trackIndex, startTicks: ticksOf(start), endTicks: end ? ticksOf(end) : null, name,
       projectItemId: pi ? await safe(() => pi.getId(), null) : null, timing: start.seconds < 0.5 ? "fixed" : "follow",
     });
   }
@@ -39,7 +39,7 @@ async function selectedItems(seq) {
 
 // Merge new marks into the existing list (same track + start replaces).
 function merge(existing, added) {
-  const key = (r) => `${r.trackKind}:${r.trackIndex}:${r.startTicks}`;
+  const key = (r) => `${r.sequenceId || ""}:${r.trackKind}:${r.trackIndex}:${r.startTicks}`;
   const map = new Map((existing || []).map((r) => [key(r), r]));
   for (const r of added) map.set(key(r), { ...(map.get(key(r)) || {}), ...r });
   return [...map.values()].sort((a, b) => Number(a.startTicks) - Number(b.startTicks));
