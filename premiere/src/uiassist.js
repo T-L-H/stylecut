@@ -515,6 +515,26 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
         }
       }
     }
+    // Run 21: HOMELESS and SLEEPING ended cut off at both sides ("OMELES"): measured through the frame's edges the
+    // word looked as wide as the frame, so the fit thought it was done, and the editor's own size (the watcher's
+    // fallback) is far too big for a word twice as long. The creator's words are always whole inside the picture:
+    // while the word touches a side it is made smaller in steps, measured on screen each time, then centred below.
+    if (tp && box && u.monitor && plausible(box) && touchesSide(box, u.monitor) && !(await safe(() => tp.scale.isTimeVarying(), false))) {
+      let s = await paramNumber(tp.scale), h = tp.hscale ? await paramNumber(tp.hscale) : null;
+      const before = s;
+      for (let r = 0; r < 8 && s && box && plausible(box) && touchesSide(box, u.monitor); r++) {
+        s *= 0.85; if (h != null) h *= 0.85;
+        await P.transactWith(proj, "StyleCut: fit word inside the frame", () => [
+          tp.scale.createSetValueAction(tp.scale.createKeyframe(s), true),
+          ...(h != null ? [tp.hscale.createSetValueAction(tp.hscale.createKeyframe(h), true)] : []),
+        ]);
+        box = await measure();
+      }
+      if (s !== before) {
+        scaled = s;
+        u.sizeNote = `${u.sizeNote ? `${u.sizeNote}; ` : ""}it ran off the side of the frame, so it was made smaller until the whole word shows`;
+      }
+    }
     // Live short2 (the editor, 2026-12-10): shrinking a word to fit pulled it off centre. The creator's Type-tool words
     // have their anchor at the text's origin (Anchor Point 0,0), so Scale shrinks them towards that corner. The word
     // is moved so its centre is where the centre of the editor's word was.

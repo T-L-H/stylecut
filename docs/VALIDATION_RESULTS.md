@@ -1393,3 +1393,23 @@ the word underneath) are left alone and no longer count as misses.
 - Fixes: on a stop the panel withdraws a request the Bridge has not taken and waits for one it is doing; the Bridge
   never acts on a request written before the last stop (control.json stopAt). The Carry on card is offered only for
   the song's newest sequence.
+
+## Run 20 (2026-12-11): Premiere crashed at word 48, carry-on failed
+
+- Premiere 2027 crashed at step 48 of 56. The supervisor reopened the project, but UXP Developer Tools (connected to
+  Premiere Beta too) loaded the panel into Beta (host 26.2.0), so the run never carried on; the supervisor stopped it.
+- The word and speed steps never saved the project or the resume point: the last save was 56 min before the crash, so
+  the words since were lost and the resume point was past its 45 min window.
+- Fixes: save and checkpoint after every step; a run carries on only in the Premiere version it started in (Beta
+  never acts on it); after a crash the supervisor reloads the panel until it answers from Premiere 27 (3 tries); a
+  supervisor stop keeps the last saved place as the stopped run for Carry on.
+
+## Run 21 (2026-12-11): complete, hands-off, 76 min
+
+- All 56 steps, no stop, no crash, no question. Masks 3/3 and speeds 5/5 (fourth run in a row); words: 16 adjustment
+  layers with no word of their own, the rest typed and checked by the watcher.
+- Checked in Premiere: 4 words the watcher saw cut off twice (HOMELESS, SLEEPING, CALLING, HAPPENS) were put back at
+  the editor's size, which for a longer word is still too big: HOMELESS showed "OMELES", SLEEPING clipped both sides.
+  Measured through the frame's edges such a word looks as wide as the frame, so the fit thought it was done.
+- Fix: while a word touches a side of the frame it is made smaller in steps (measured each time), then centred.
+- YEAH at 12.8 s looks split ("YEA" / "H"): it is the creator's glitch at the end (the whole frame is sliced).
