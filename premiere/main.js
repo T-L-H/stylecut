@@ -677,6 +677,19 @@ const actions = {
       S.reference = null; S.blueprint = null; S.profile = null; S.analysis = null;
     });
   },
+  // Put the master's song on the open master (a master made before Start my master added the song).
+  "add-song": () => task("Add the song", async () => {
+    const proj = await P.project();
+    const seq = await proj.getActiveSequence();
+    if (!seq) throw new Error("Open your master in the timeline first.");
+    const songId = (S.reference && S.reference.songId) || fieldValue($("#ref-song"));
+    if (!songId) throw new Error("Pick the song first.");
+    const r = await (await backend()).run("starter_plan", { productionDir: S.dir, songId });
+    const songPl = r.plan.placements.find((p) => p.role === "song_audio");
+    if (!songPl) throw new Error("This song's music file is not on the Mac.");
+    const { track } = await require("./src/generator").addSong(S.dir, seq.guid.toString(), songPl);
+    toast(`The song is on A${track + 1}, lined up with your takes; the other audio tracks are muted.`);
+  }),
   // Throw away the current recording (e.g. Premiere needs a fix first): back to "Start recording my edit".
   "ls-discard": () => task("Discard recording", async () => {
     if (S.session) await S.session.discard();

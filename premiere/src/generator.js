@@ -1428,5 +1428,28 @@ async function startMaster(productionDir, plan, { onProgress } = {}) {
   return { sequenceId: seqId, sequenceName: plan.sequenceName, ...report.toJSON() };
 }
 
-module.exports = { generate, startMaster, placeRange, keyframeTime, warpOffset, toValue, Report, Live, itemCovering, trace, batchEdit,
+// "Add the song": the song of the open master on its first empty audio track, lined up like Start my master does
+// (song part from 0). Nothing else in the sequence changes, except that the other audio tracks are muted so only
+// the song plays.
+async function addSong(productionDir, seqId, songPl) {
+  const report = new Report({ placements: [songPl] });
+  const items = await new Live(null, report).projectItems();
+  const live = new Live(seqId, report, { delays: RETRY_SEC, items });
+  const state = await loadItemMap(productionDir, await live.read("project id", ({ proj }) => proj.guid.toString()));
+  const track = await live.read("finding an empty audio track", async ({ seq }) => {
+    const n = await seq.getAudioTrackCount();
+    for (let i = 0; i < n; i++) if (!P.clipItems(await trackOf(seq, "audio", i)).length) return i;
+    return n;
+  });
+  const pl = { ...songPl, trackIndex: track };
+  await placeMedia(live, [pl], state.map, { cameraAudioTrack: track, cameraAudioSlots: new Map() }, report, "song", () => null);
+  if (report.failed.length) throw new Error(report.failed[0].error);
+  await soft(async () => live.run("muting the other audio", async ({ seq }) => {
+    const n = await seq.getAudioTrackCount();
+    for (let k = 0; k < n; k++) if (k !== track) await soft(async () => (await seq.getAudioTrack(k)).setMute(true));
+  }), null);
+  return { track };
+}
+
+module.exports = { generate, startMaster, addSong, placeRange, keyframeTime, warpOffset, toValue, Report, Live, itemCovering, trace, batchEdit,
   _internal: { cloneReference, keepTextLayers, emptySequence, setAspect, placeMedia, placeNests, rebuildEffects, placeTextLayers } };
