@@ -121,6 +121,22 @@ class LearningSession {
     return this.session;
   }
 
+  // Stop and set the recording aside: nothing is learned from it (its files stay, marked discarded).
+  async discard() {
+    if (!this.session) return;
+    if (this.session.sessionStatus !== "stopped") {
+      this._detach();
+      this._stopTimer();
+      await this._capture("stop");
+      this.session.stoppedAt = nowIso();
+    }
+    this.session.sessionStatus = "stopped";
+    this.session.discarded = true;
+    await this._saveSession();
+    await storage.saveSettings({ activeSession: null });
+    this.onChange(this);
+  }
+
   async bookmark(note, category = "creative_decision") {
     if (!this.session) throw new Error("No Learning Session.");
     const proj = await P.project();

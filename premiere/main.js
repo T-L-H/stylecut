@@ -677,6 +677,13 @@ const actions = {
       S.reference = null; S.blueprint = null; S.profile = null; S.analysis = null;
     });
   },
+  // Throw away the current recording (e.g. Premiere needs a fix first): back to "Start recording my edit".
+  "ls-discard": () => task("Discard recording", async () => {
+    if (S.session) await S.session.discard();
+    S.session = null; S.analysis = null;
+    await saveReference({ sessionId: null, recordSkipped: false });
+    toast("Recording discarded. Press “Start recording my edit” when you're ready.");
+  }),
   "ls-pause": () => task("Pause", () => S.session.pause()),
   "ls-resume": () => task("Resume", () => S.session.resume()),
   "ls-stop": () => task("Stop", async () => {

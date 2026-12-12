@@ -56,7 +56,8 @@ function steps(S) {
     secondary: [{ action: "start-master", label: "Start my master (lines up your takes)" }] });
   else if (recording) Object.assign(teach, { state: "current", recording: true,
     detail: "Recording how you edit. Work as usual in Premiere, then stop.",
-    primary: { action: "ls-stop", label: "Stop recording" } });
+    primary: { action: "ls-stop", label: "Stop recording" },
+    secondary: [{ action: "ls-discard", label: "Discard this recording" }] });
   else if (!S.reference.sessionId && !S.reference.recordSkipped) Object.assign(teach, { state: "current",
     detail: `Master: "${S.reference.sequenceName}". Start recording, then edit it the way you normally would.`,
     primary: { action: "ls-start", label: "Start recording my edit" },
