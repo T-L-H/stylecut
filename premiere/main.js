@@ -811,7 +811,15 @@ const actions = {
   "plan-all": () => planSongs(Array.from(document.querySelectorAll("[data-target]")).filter((c) => c.checked).map((c) => c.dataset.target)),
   exclude: (el) => { setOverride(S.mappingSong, el.dataset.slot, { exclude: true }); return planSongs([S.mappingSong]); },
   generate: () => task("Generate", (prog) => generateAll(prog)),
-  "replicate-all": () => task("Make songs", async (prog) => {
+  // Make, then straight on to the Premiere-screen steps (words in Composer/Graphic text, Object Masks): StyleCut
+  // Bridge clicks them, nothing for the creator to do (live 2026-12-12: "Why do I have to do things by hand?")
+  "replicate-all": async () => {
+    const since = new Date().toISOString();
+    await actions["make-songs"]();
+    const last = (S.log || []).filter((l) => l.at >= since).reverse().find((l) => l.task === "Make songs");
+    if (last && last.ok) await actions["ui-assist-all"]();
+  },
+  "make-songs": () => task("Make songs", async (prog) => {
     const ids = guide.targetSongs(S).map((s) => s.songId);
     if (!ids.length) throw new Error("This production has only one song.");
     // Songs without lyrics are transcribed on this Mac first (backend transcribe_song: Whisper on the vocals), so

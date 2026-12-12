@@ -83,12 +83,12 @@ function steps(S) {
     state: !S.blueprint ? "todo" : made.length === targets.length && targets.length && !assistLeft ? "done" : "current",
     detail: !S.blueprint ? "One new, editable sequence per song. Your master is never changed."
       : made.length ? `${made.length} of ${targets.length} song${targets.length === 1 ? "" : "s"} made`
-        + (assistLeft ? ` · ${assistLeft} step${assistLeft === 1 ? "" : "s"} left in Premiere (words, masks): StyleCut Bridge clicks them for you, hands off the Mac meanwhile` : "")
+        + (assistLeft ? ` · ${assistLeft} Premiere step${assistLeft === 1 ? "" : "s"} left (words, masks): StyleCut Bridge does them, keep hands off the Mac` : "")
       : `${targets.length} song${targets.length === 1 ? "" : "s"} to make`,
     modePicker: Boolean(S.blueprint),
     primary: S.blueprint && targets.length && made.length < targets.length
       ? { action: "replicate-all", label: `Make ${targets.length - made.length} song${targets.length - made.length === 1 ? "" : "s"}` }
-      : assistLeft ? { action: "ui-assist-all", label: `Finish in Premiere (${assistLeft} steps)` } : null,
+      : assistLeft ? { action: "ui-assist-all", label: `Carry on (${assistLeft} steps)` } : null,
     secondary: !S.blueprint || !targets.length ? []
       : [...(made.length ? [{ action: "replicate-all", label: "Make again" }] : []), { action: "mode-compare", label: "Compare on phone" }] });
 
