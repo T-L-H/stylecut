@@ -375,6 +375,25 @@ final class UIAssistTests: XCTestCase {
         XCTAssertEqual(it.mediaNames, ["m.mp4", "h.mp4", "b.mp4"])
     }
 
+    func testPlaceOnSong() throws {
+        // "Where do you want it?": the song clip is one of the item's media; taps snap to the beat (+ the master's offset)
+        let it = try JSONDecoder().decode(ReviewItem.self, from: Data(#"{"itemId":"place-1","kind":"place_on_song","title":"Where do you want the impact?","createdAt":"2026-12-11T05:00:00Z","timeline":{"audio":"place-a.mp4","fromSec":16,"toSec":29,"beats":[18.0,18.4,18.8],"mode":"points","marks":[{"t":18.393}],"snapOffsetSec":-0.007}}"#.utf8))
+        XCTAssertEqual(it.choices, ["save", "skip"])
+        XCTAssertEqual(it.mediaNames, ["place-a.mp4"])
+        let tl = try XCTUnwrap(it.timeline)
+        XCTAssertEqual(tl.snapped(18.75), 18.793, accuracy: 1e-9)
+        XCTAssertEqual(tl.snapped(25.0), 25.0)              // no beat near: kept as tapped
+        let now = "2026-12-11T06:00:00Z"
+        XCTAssertNotNil(ReviewAnswer(itemId: "place-1", choice: "save", answeredAt: now).refusalReason(for: it))
+        XCTAssertNotNil(ReviewAnswer(itemId: "place-1", choice: "save", answeredAt: now, times: [40]).refusalReason(for: it))
+        XCTAssertNil(ReviewAnswer(itemId: "place-1", choice: "save", answeredAt: now, times: [18.793, 20.0]).refusalReason(for: it))
+        XCTAssertNil(ReviewAnswer(itemId: "place-1", choice: "save", answeredAt: now, times: []).refusalReason(for: it))   // none at all
+        var words = it; words.timeline?.mode = "words"
+        XCTAssertNotNil(ReviewAnswer(itemId: "place-1", choice: "save", answeredAt: now, times: [18]).refusalReason(for: words))
+        XCTAssertNil(ReviewAnswer(itemId: "place-1", choice: "save", answeredAt: now,
+                                  words: [PickedWord(start: 18.0, text: "YEAH", on: true)]).refusalReason(for: words))
+    }
+
     func testFixLyricLine() throws {
         // "Is this what you sing?": the heard words come pre-filled; a fix needs the typed words
         let it = try JSONDecoder().decode(ReviewItem.self, from: Data(#"{"itemId":"lyric-1","kind":"fix_text","title":"Is this what you sing?","createdAt":"2026-12-09T05:00:00Z","video":"l.mp4","options":["get me any courage"]}"#.utf8))

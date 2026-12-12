@@ -17,6 +17,7 @@ StyleCut root (two levels above a production): Profile/EditorProfile.json (prefe
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from . import blueprint as bp
@@ -569,7 +570,8 @@ def _song_plan(prod_dir: Path, prod: Production, blue: dict, song_id: str, ref_m
                         tgt_lyrics=load_lyrics(prod_dir, song_id),
                         mode=mode or params.get("mode"), decision_modes=None if mode else params.get("decisionModes"),
                         rejected=rejected, anchors=_anchors_for(prod_dir, params),
-                        word_choices=_word_choices(prod_dir, song_id))
+                        word_choices=_word_choices(prod_dir, song_id),
+                        user_placements=_placements(prod_dir, song_id))
     # Words from scratch (the editor, 2026-12-09): this song's own number of words, placed by the creator's rules.
     # The master itself (same song) keeps its own words.
     if song_id != blue["referenceSongId"] and params.get("words", "from_scratch") == "from_scratch":
@@ -578,6 +580,11 @@ def _song_plan(prod_dir: Path, prod: Production, blue: dict, song_id: str, ref_m
         except Exception as e:   # never lose the whole plan over the words
             p["warnings"].append(f"Words could not be built from scratch ({e}); the master's words were retimed.")
     return p, m
+
+
+def _placements(prod_dir: Path, song_id: str) -> dict:
+    from . import placements
+    return placements.load(prod_dir, song_id)
 
 
 def _word_choices(prod_dir: Path, song_id: str) -> dict:
@@ -1290,6 +1297,119 @@ def fix_lyric_line(params, progress=None, cancel=None):
     return {"path": str(path), "index": i, "text": doc["lines"][i]["text"]}
 
 
+def placement_questions(params, progress=None, cancel=None):
+    """params: productionDir, songId, planPath, mediaDir. "Where do you want it?" for this song (placements.py): the
+    impacts StyleCut placed by the master's rules and the words it picked, each with what it proposes, over a clip of
+    the part of the song the edit uses and this song's beats. Returns {songName, audio, fromSec, toSec, beats,
+    questions: [{questionId, mode, key, title, detail, marks, offsetSec}]}; nothing changes."""
+    from . import placements, wordplan
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    song_id = params["songId"]
+    song = prod.song(song_id)
+    ref = read_json(prod_dir / "Metadata" / "Reference.json")
+    blue = _with_master_words(prod_dir, read_json(ref["blueprintPath"]))
+    song_in = float(blue.get("songInSec") or 0.0)
+    lead = float(blue.get("songStartSec") or 0.0)
+    length = max((s["end"]["absSec"] for s in blue["slots"] if (s.get("end") or {}).get("absSec") is not None), default=0.0)
+    start = float(song.get("startAtSec") if song.get("startAtSec") is not None else song_in)
+    end = start + length - lead
+    seq0 = lead - start
+    music_doc = load_music(prod_dir, song_id) or {}
+    beats = [round(b, 4) for b in music_doc.get("beatTimes") or [] if start - 1e-6 <= b <= end]
+    audio = None
+    asset = prod.asset_or_none(song.get("audioAssetId"))
+    if asset and params.get("mediaDir"):
+        audio = f"place-{song_id[:8]}-{int(round(start * 10))}-{int(round((end - start) * 10))}.mp4"
+        out = Path(params["mediaDir"]) / audio
+        if not out.exists():
+            try:
+                media.audio_clip(prod_dir / asset["relativePath"], out, start, end - start)
+            except Exception:  # noqa: BLE001
+                audio = None
+    chosen = placements.load(prod_dir, song_id)
+    questions = []
+    words = None
+    if song_id != blue["referenceSongId"]:
+        try:
+            words = _word_events(prod_dir, prod, blue, song_id)
+        except Exception:  # noqa: BLE001
+            words = None
+    rules = (words or {}).get("rules") or {}
+    grid = rules.get("emphasisGrid")
+    if grid and words:
+        first = grid["stack"][0]
+        bases = sorted({round(e["start"] - first["offset"], 4) for e in words["events"]
+                        if e["kind"] == "emphasis" and e.get("anchoredTo") in ("bar start",) and e["template"] == first["id"]})
+        if placements.impact_times(chosen, "emphasis") is not None:
+            bases = placements.impact_times(chosen, "emphasis")
+        n_master = len(grid.get("masterTimes") or [])
+        questions.append({
+            "questionId": "emphasis", "mode": "points", "key": "emphasis", "offsetSec": grid.get("offsetSec", 0.0),
+            "title": "Where do you want the impact?",
+            "detail": (f"In your edit the word hits with a shaking copy {n_master} times ({grid.get('evidence', 'on the bar starts')}). "
+                       f"I put it on {len(bases)} beat{'s' if len(bases) != 1 else ''} of {song['name']}. Play the song and tap where "
+                       "you want it — each tap snaps to the nearest beat — or keep mine."),
+            "marks": [{"t": t} for t in bases]})
+    plan_doc = read_json(Path(params["planPath"])) if params.get("planPath") and Path(params["planPath"]).exists() else {}
+    sounds: dict[str, dict] = {}
+    for p in plan_doc.get("placements") or []:
+        if p.get("impactKey"):
+            g = sounds.setdefault(p["impactKey"], {"name": p.get("name") or "the sound", "times": [], "offset": p.get("impactOffsetSec", 0.0)})
+            g["times"].append(round(p["startSec"] - seq0, 4))
+    for key, g in sounds.items():
+        ts = placements.impact_times(chosen, key)
+        ts = sorted(g["times"]) if ts is None else ts
+        questions.append({
+            "questionId": key.replace(":", "-"), "mode": "points", "key": key, "offsetSec": g["offset"],
+            "title": f"Where do you want {g['name']}?",
+            "detail": (f"In your edit this sound comes back on the bar starts. I put it on {len(ts)} beat{'s' if len(ts) != 1 else ''} of "
+                       f"{song['name']}. Tap where you want it (taps snap to the beat), or keep mine."),
+            "marks": [{"t": t} for t in ts]})
+    if rules.get("rule") == "sung_words":
+        sung = wordplan.sung_words(load_lyrics(prod_dir, song_id), start, end)
+        picked = placements.picked_words(chosen)
+        shown = ([(w["start"], w["text"]) for w in picked] if picked is not None else
+                 [(words["events"][k]["start"] - rules.get("offsetSec", 0.0), words["events"][k]["text"])
+                  for k in range(len(words["events"])) if words["events"][k]["kind"] == "word"])
+        # each word on screen ticks the one sung word nearest to it
+        on_at: dict[int, str] = {}
+        for t, tx in shown:
+            k = min(range(len(sung)), key=lambda i: abs(sung[i]["start"] - t), default=None)
+            if k is not None and abs(sung[k]["start"] - t) < 0.25 and k not in on_at:
+                on_at[k] = tx
+        marks = []
+        for k, w in enumerate(sung):
+            on = on_at.get(k)
+            heard = re.sub(r"[^\w']+$", "", w["text"])
+            marks.append({"t": round(w["start"], 4), "end": round(w["end"], 4),
+                          "text": on or (heard.upper() if rules.get("allCaps") else heard), "on": on is not None})
+        if marks:
+            questions.append({
+                "questionId": "words", "mode": "words", "key": "words", "offsetSec": 0.0,
+                "title": "Which words go on screen?",
+                "detail": (f"I picked {sum(m['on'] for m in marks)} of the {len(marks)} words sung in {song['name']}. Tick the ones you want, "
+                           "untick the rest, and fix any word I heard wrong."),
+                "marks": marks})
+    return {"songName": song["name"], "audio": audio, "fromSec": round(start, 4), "toSec": round(end, 4),
+            "beats": beats, "questions": questions}
+
+
+def save_placement(params, progress=None, cancel=None):
+    """params: productionDir, songId, mode ("points" | "words"), key, taps ([song seconds]) or words ([{start, text,
+    on}]) [, offsetSec, label]. Stores where the creator wants it (placements.py); the next Make uses it."""
+    from . import placements
+    prod_dir = Path(params["productionDir"])
+    if params["mode"] == "words":
+        return placements.save_words(prod_dir, params["songId"], params.get("words") or [])
+    return placements.save_impact(prod_dir, params["songId"], params["key"], params.get("taps") or [],
+                                  load_music(prod_dir, params["songId"]), float(params.get("offsetSec") or 0.0),
+                                  params.get("label"))
+
+
+REGISTRY.update({"placement_questions": placement_questions, "save_placement": save_placement})
+
+
 REGISTRY.update({"transcribe_song": transcribe_song, "lyric_questions": lyric_questions,
                  "fix_lyric_line": fix_lyric_line})
 
@@ -1345,7 +1465,10 @@ def _word_events(prod_dir: Path, prod: Production, blue: dict, song_id: str) -> 
     start = float(song.get("startAtSec") if song.get("startAtSec") is not None else song_in)
     end = start + length - lead
     tgt_sung = wordplan.sung_words(load_lyrics(prod_dir, song_id), start, end)
-    out = wordplan.plan(rules, tgt_sung, load_music(prod_dir, song_id), start, end)
+    from . import placements
+    chosen = placements.load(prod_dir, song_id)
+    out = wordplan.plan(rules, tgt_sung, load_music(prod_dir, song_id), start, end,
+                        picked=placements.picked_words(chosen), emphasis_times=placements.impact_times(chosen, "emphasis"))
     seq0 = lead - start
     for e in out["events"]:
         e["seqStart"], e["seqEnd"] = round(e["start"] + seq0, 4), round(e["end"] + seq0, 4)

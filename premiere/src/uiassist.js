@@ -1183,6 +1183,12 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
       catch (e) { await review.close(root, item.itemId, "handled", `failed: ${e.message}`); lines.push(`Lyrics: ${e.message}`); }
       continue;
     }
+    if (ctx.for === "placement") {
+      if (!runJob) continue;
+      try { lines.push((await require("./placementQuestions").handlePlacementAnswer(root, item, answer, runJob)).line); }
+      catch (e) { await review.close(root, item.itemId, "handled", `failed: ${e.message}`); lines.push(`Placement: ${e.message}`); }
+      continue;
+    }
     if (ctx.for === "word_choice") {
       if (!runJob) continue;
       try { lines.push((await require("./anchorQuestions").handleWordAnswer(root, item, answer, runJob)).line); }

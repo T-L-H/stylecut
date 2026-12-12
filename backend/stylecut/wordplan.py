@@ -203,8 +203,10 @@ def _emphasis_grid(emph_layers: list[dict], music: dict | None, edit_start: floa
             "masterTimes": [round(c[0]["start"], 4) for c in inner], "masterEditStart": round(edit_start, 4)}
 
 
-def _grid_events(grid: dict, words: list[dict], music: dict | None, edit_start: float, edit_end: float) -> list[dict]:
-    """Emphasis copies on this song's bar starts: each copy shows the word on screen at its own time."""
+def _grid_events(grid: dict, words: list[dict], music: dict | None, edit_start: float, edit_end: float,
+                 times: list[float] | None = None) -> list[dict]:
+    """Emphasis copies on this song's bar starts (or where the creator tapped: times): each copy shows the word on
+    screen at its own time."""
     def on_screen(t):
         return next((w for w in words if w["start"] - FRAME <= t < w["end"] - FRAME), None)
 
@@ -233,7 +235,9 @@ def _grid_events(grid: dict, words: list[dict], music: dict | None, edit_start: 
     lo = edit_start + (span(grid["edgeStack"]) if grid.get("edgeStack") else FRAME)
     hi = edit_end - max(min((e["dur"] for e in grid["stack"]), default=FRAME),
                         -min((e["offset"] for e in grid.get("endStack") or []), default=0.0))
-    for t in impacts.place(grid, music, [m + shift for m in grid.get("masterTimes") or []], lo, hi):
+    at = ([t for t in times if lo - 1e-6 <= t < hi] if times is not None
+          else impacts.place(grid, music, [m + shift for m in grid.get("masterTimes") or []], lo, hi))
+    for t in at:
         events += stack_at(t, grid["stack"], "bar start")
     return events
 
@@ -288,9 +292,15 @@ def _fixed(layers: list[dict], used: set, edit_start: float) -> list[dict]:
              "dur": round(ly["end"] - ly["start"], 4), "text": ly.get("text")} for ly in layers if ly["id"] not in used]
 
 
-def plan(rules: dict, sung: list[dict], music: dict | None, edit_start: float, edit_end: float) -> dict:
-    """The new song's words: {events: [{text, start, end, template, track, kind}], questions}. Song seconds."""
+def plan(rules: dict, sung: list[dict], music: dict | None, edit_start: float, edit_end: float,
+         picked: list[dict] | None = None, emphasis_times: list[float] | None = None) -> dict:
+    """The new song's words: {events: [{text, start, end, template, track, kind}], questions}. Song seconds.
+    picked: the words the creator chose on the phone (placements.py): exactly those are shown, with their text.
+    emphasis_times: where the creator tapped for the impact (the emphasis stacks), instead of the bar rule."""
     events, questions, skipped, transitions_out = [], [], [], []
+    if picked is not None:
+        from .placements import picked_sung
+        sung = [w for w in picked_sung(picked, sung) if edit_start - 1e-6 <= w["start"] < edit_end]
     if rules.get("rule") != "sung_words":
         questions.append({"topic": "words", "text": "How do you pick the words you put on screen?", "why": rules.get("why")})
     else:
@@ -304,7 +314,8 @@ def plan(rules: dict, sung: list[dict], music: dict | None, edit_start: float, e
         order = sorted(range(len(sung)), key=lambda i: (not sung[i]["last"], -len(canon(sung[i]["text"])), i))
         keep = []
         for i in order:
-            if all(abs(sung[i]["start"] - sung[j]["start"]) >= md - 1e-6 for j in keep):
+            # the creator's own picks are all shown, however close together
+            if picked is not None or all(abs(sung[i]["start"] - sung[j]["start"]) >= md - 1e-6 for j in keep):
                 keep.append(i)
         keep.sort()
         shown = [sung[i] for i in keep]
@@ -356,7 +367,8 @@ def plan(rules: dict, sung: list[dict], music: dict | None, edit_start: float, e
                                    "end": round(min(edit_end, s0 + e["dur"]), 4), "template": e["id"], "track": e["track"],
                                    "sung": i, "anchoredTo": st0["kind"] or "word"})
     if rules.get("rule") == "sung_words" and rules.get("emphasisGrid"):
-        events += _grid_events(rules["emphasisGrid"], [e for e in events if e["kind"] == "word"], music, edit_start, edit_end)
+        events += _grid_events(rules["emphasisGrid"], [e for e in events if e["kind"] == "word"], music, edit_start, edit_end,
+                               times=emphasis_times)
     # transitions between the new words, by the same places in each line
     tr_rules = rules.get("transitions") or {}
     if tr_rules:

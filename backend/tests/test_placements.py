@@ -1,0 +1,50 @@
+"""Where the creator wants things, answered on the phone (placements.py)."""
+from stylecut import impacts, placements, wordplan
+
+from test_impacts import REF, TGT
+from test_wordplan import MASTER, MUSIC, _layers, _lyr
+
+
+def test_a_tap_snaps_to_the_nearest_beat_with_the_masters_offset(tmp_path):
+    t, how = placements.snap(20.0 + 3 * 0.387 + 0.09, TGT, offset=-0.007)
+    assert how == "beat" and abs(t - (20.0 + 3 * 0.387 - 0.007)) < 1e-6
+    assert placements.snap(5.0, None) == (5.0, "as tapped")
+    got = placements.save_impact(tmp_path, "s1", "emphasis", [21.20, 21.21, 23.5], TGT, -0.007)
+    # two taps on the same beat are one; each lands on a beat
+    beats = TGT["beatTimes"]
+    assert len(got["times"]) == 2 and all(min(abs(x + 0.007 - b) for b in beats) < 1e-6 for x in got["times"])
+    assert placements.impact_times(placements.load(tmp_path, "s1"), "emphasis") == got["times"]
+
+
+def test_picked_words_are_exactly_the_words_shown_with_the_creators_text(tmp_path):
+    rules = wordplan.learn(_layers(), wordplan.sung_words(MASTER, 10, 16), MUSIC, 10.0)
+    new = _lyr([[("Yeah", 20.0), ("I'd", 20.05), ("rather", 20.1), ("be", 20.15), ("homeless", 20.6)],
+                [("Sleeping", 21.5), ("on", 21.6), ("couches", 22.0)]])
+    sung = wordplan.sung_words(new, 20, 26)
+    placements.save_words(tmp_path, "s1", [{"start": 20.05, "text": "I'D", "on": True}, {"start": 20.1, "text": "RATHER", "on": True},
+                                           {"start": 20.6, "text": "HOMELESS", "on": False}, {"start": 22.0, "text": "COUCH", "on": True}])
+    picked = placements.picked_words(placements.load(tmp_path, "s1"))
+    out = wordplan.plan(rules, sung, None, 20.0, 26.0, picked=picked)
+    words = [e["text"] for e in out["events"] if e["kind"] == "word"]
+    # 0.05 s apart (closer than the creator's shortest word) and still both shown: the creator picked them
+    assert words == ["I'D", "RATHER", "COUCH"]
+
+
+def test_tapped_impacts_replace_the_bar_rule():
+    bar = 4 * 0.889
+    words = [("w%d" % k, 10.0 + 0.9 * k) for k in range(12)]
+    lyr = {"lines": [{"words": [{"text": t, "start": s, "end": s + 0.3} for t, s in words]}]}
+    layers = [{"id": f"w{k}", "track": 1, "start": s, "end": (words[k + 1][1] if k + 1 < len(words) else 21.0),
+               "text": t.upper()} for k, (t, s) in enumerate(words)]
+    for k in (1, 2, 3):
+        b = 10.0 + k * bar
+        layers += [{"id": f"a{k}", "track": 4, "start": b, "end": b + 0.27, "text": None},
+                   {"id": f"b{k}", "track": 4, "start": b + 0.27, "end": b + 0.7, "text": None}]
+    r = wordplan.learn(layers, wordplan.sung_words(lyr, 10, 21), REF, 10.0)
+    new = {"lines": [{"words": [{"text": f"w{k}", "start": 20.0 + 0.6 * k, "end": 20.3 + 0.6 * k} for k in range(18)]}]}
+    out = wordplan.plan(r, wordplan.sung_words(new, 20, 31), TGT, 20.0, 31.0, emphasis_times=[22.322, 27.0])
+    firsts = [e["start"] for e in out["events"] if e["kind"] == "emphasis" and e["template"] == "a1"]
+    assert firsts == [22.322, 27.0]
+    # an empty answer means no impact at all
+    none = wordplan.plan(r, wordplan.sung_words(new, 20, 31), TGT, 20.0, 31.0, emphasis_times=[])
+    assert not [e for e in none["events"] if e["kind"] == "emphasis" and e.get("anchoredTo") == "bar start"]

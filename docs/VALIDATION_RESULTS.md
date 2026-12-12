@@ -1422,3 +1422,17 @@ the word underneath) are left alone and no longer count as misses.
   the three performers show in every shot checked.
 - 42 of 56 steps are "unverified" only because the stylised font cannot be read back from the screen; the watcher
   still judged each one from the picture.
+
+## "Where do you want it?" on the phone (2026-12-11, after run 22)
+
+- New phone question kind `place_on_song`. For each new song the phone gets the song's stretch (a clip to play), its
+  beats and StyleCut's proposal:
+  - impacts (the shaking word copies, the swoosh on the bar starts): tap the timeline or tap "Here!" in time with the
+    music; each tap lands on the nearest beat plus the master's small offset (phone shows it, the Mac snaps again);
+    "Keep yours" approves the proposal;
+  - words: every sung word in the edit's part, the proposed ones ticked; tick/untick, fix the text, play each word.
+- Answers are saved per song (Metadata/Placements/<songId>.json) and used by the next Make: exactly the picked words
+  (with the creator's text), impacts and sounds only where tapped. They only choose where the creator's own layers go.
+- Checked live on movinoug in the simulator through the Bridge: both questions arrived with the song playable, a tap
+  at 16.6 s landed on a beat, an answer reached the Mac. In a plan built with picks and taps: only the picked words,
+  the impact and the swooshes at the tapped beats.

@@ -63,7 +63,8 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
                ref_music: dict | None, tgt_music: dict | None, *, aspect_ratio: dict | None = None,
                fps: float | None = None, fill_unmatched_sections: bool = False, name_suffix: str = "",
                tgt_lyrics: dict | None = None, mode: str | None = None, decision_modes: dict | None = None,
-               rejected: dict | None = None, anchors: dict | None = None, word_choices: dict | None = None) -> dict:
+               rejected: dict | None = None, anchors: dict | None = None, word_choices: dict | None = None,
+               user_placements: dict | None = None) -> dict:
     """rejected: decisions.rejections(record) — what the user marked "not my style" is left out or flagged.
     anchors: anchors.slot_anchors(record) — in Adaptive, each cut / text edge lands at the creator's exact offset from
     the same kind of drum hit or beat in this song (anchors.py). Strict and fixed slots keep their times.
@@ -321,7 +322,7 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
                 warnings.append(f"Target section {i} ({label or sec.get('cluster')}, "
                                 f"{sec['startSec']:.1f}-{sec['endSec']:.1f}s) has no reference counterpart and is not covered.")
     if not strict_cuts and target_song_id != blueprint.get("referenceSongId"):
-        _impact_sounds(placements, blueprint, ref_music, tgt_music, seq0, fps, warnings)
+        _impact_sounds(placements, blueprint, ref_music, tgt_music, seq0, fps, warnings, user_placements)
     transitions = _transitions(blueprint, ref_music, tgt_music, seq0, fps, map_time)
     rej_tr = (rejected or {}).get("transitions") or []
     if rej_tr:
@@ -357,8 +358,13 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
     }
 
 
+def impact_key(group: str) -> str:
+    """The key a sound impact's phone answer is stored under (placements.py)."""
+    return f"sound:{group}"
+
+
 def _impact_sounds(placements: list[dict], blueprint: dict, ref_music: dict | None, tgt_music: dict | None,
-                   seq0: float, fps: float | None, warnings: list[str]) -> None:
+                   seq0: float, fps: float | None, warnings: list[str], user_placements: dict | None = None) -> None:
     """Sound effects the creator put on the bar starts (impacts.py) go on this song's bar starts, as many as it has.
 
     Live (short2 -> movinoug, 2026-12-10): the master's swooshes sat on every bar start of RockWitU; kept at the
@@ -389,8 +395,12 @@ def _impact_sounds(placements: list[dict], blueprint: dict, ref_music: dict | No
         ps.sort(key=lambda p: p["startSec"])
         mapped = [p["startSec"] - seq0 for p in ps]
         dur = ps[0]["endSec"] - ps[0]["startSec"]
-        grid = impacts.place(rule, tgt_music, mapped, edit_t0 + half, edit_t1 - dur)
-        if not grid:
+        tapped = ((user_placements or {}).get("impacts") or {}).get(impact_key(key))
+        if tapped and tapped.get("times") is not None:
+            grid = [t for t in tapped["times"] if edit_t0 - 1e-6 <= t <= edit_t1 - dur]
+        else:
+            grid = impacts.place(rule, tgt_music, mapped, edit_t0 + half, edit_t1 - dur)
+        if not grid and not tapped:
             continue
         tpl = ps[0]
         for p in ps:
@@ -399,7 +409,12 @@ def _impact_sounds(placements: list[dict], blueprint: dict, ref_music: dict | No
             s0 = snap(t + seq0, fps)
             placements.append({**tpl, "slotId": tpl["slotId"] if n == 0 else f"{tpl['slotId']}~{n}",
                                "startSec": round(s0, 6), "endSec": round(s0 + dur, 6),
-                               "mappingMethod": "impact_bar_start", "warnings": list(tpl.get("warnings") or [])})
+                               "mappingMethod": "impact_tapped" if tapped else "impact_bar_start",
+                               "impactKey": impact_key(key), "impactOffsetSec": rule.get("offsetSec", 0.0), "warnings": list(tpl.get("warnings") or [])})
+        if tapped:
+            warnings.append(f"{tpl.get('name') or 'Sound'}: placed where you tapped on the phone, on the beat "
+                            f"({', '.join(f'{t + seq0:.2f}' for t in grid) or 'none'} s).")
+            continue
         warnings.append(f"{tpl.get('name') or 'Sound'}: {rule['evidence']} in the master; placed on this song's "
                         f"{len(grid)} bar start{'s' if len(grid) != 1 else ''} ({', '.join(f'{t + seq0:.2f}' for t in grid)} s).")
 

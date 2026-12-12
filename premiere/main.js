@@ -996,6 +996,10 @@ function askAnchorsInBackground(songId, planPaths, tries = 0) {
         n += lq.sent;
       }
       n += await aq.askWordQuestions(root, { productionDir: S.dir, blueprintPath, planPath, runJob });
+      if (plan && plan.targetSongId) {
+        try { n += await require("./src/placementQuestions").askPlacementQuestions(root, { productionDir: S.dir, songId: plan.targetSongId, planPath, runJob }); }
+        catch (e) { console.warn("placement questions:", e.message); }
+      }
     }
     if (n) toast(`Sent ${n} question${n > 1 ? "s" : ""} to your phone about your edit. Answers apply on the next Make again.`);
   });

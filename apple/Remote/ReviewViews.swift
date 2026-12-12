@@ -81,7 +81,7 @@ struct ReviewRow: View {
         }
     }
     var icon: String {
-        switch item.kind { case .confirm: "checkmark.seal"; case .tapSubject: "hand.tap"; case .choose: "list.bullet"; case .watchEdit: "play.rectangle"; case .reviewDecisions: "sparkles.rectangle.stack"; case .compare: "rectangle.split.2x1"; case .footageReview: "eye"; case .fixText: "text.bubble" }
+        switch item.kind { case .confirm: "checkmark.seal"; case .tapSubject: "hand.tap"; case .choose: "list.bullet"; case .watchEdit: "play.rectangle"; case .reviewDecisions: "sparkles.rectangle.stack"; case .compare: "rectangle.split.2x1"; case .footageReview: "eye"; case .fixText: "text.bubble"; case .placeOnSong: "waveform.badge.plus" }
     }
 }
 
@@ -101,6 +101,8 @@ struct ReviewItemView: View {
     var body: some View {
         if let it = item, it.kind == .reviewDecisions || it.kind == .footageReview {
             DecisionsReviewView(client: client, item: it)
+        } else if let it = item, it.kind == .placeOnSong {
+            PlacementView(client: client, item: it)
         } else {
             questionBody
         }
@@ -181,7 +183,7 @@ struct ReviewItemView: View {
             case .watchEdit:
                 answerButton("Approve export", "approve", prominent: true)
                 answerButton("Needs changes", "changes", enabled: !note.trimmingCharacters(in: .whitespaces).isEmpty)
-            case .reviewDecisions, .footageReview:
+            case .reviewDecisions, .footageReview, .placeOnSong:
                 EmptyView()
             case .fixText:
                 let heard = it.options?.first ?? ""

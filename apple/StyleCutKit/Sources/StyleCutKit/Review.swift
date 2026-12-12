@@ -16,6 +16,8 @@ public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
         case footageReview = "footage_review"   // footage check: per finding "useful" / "not an issue for me", with clips
         case fixText = "fix_text"         // "is this what you sing?": approve, or fix with the right words in `note`
                                           // (`options[0]` is the text StyleCut heard, shown pre-filled)
+        case placeOnSong = "place_on_song"   // "where do you want it?" on the song's `timeline`: tap the places for an
+                                             // impact (answer `times`) or tick and fix the words (answer `words`)
     }
     public var id: String { itemId }
     public var itemId: String
@@ -35,18 +37,21 @@ public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
     public var context: JSONValue?
     /// review_decisions: one entry per decision from the master edit.
     public var entries: [ReviewEntry]?
+    /// place_on_song: the part of the song the edit uses, its beats and what StyleCut proposes.
+    public var timeline: SongTimeline?
 
     public init(itemId: String, kind: Kind, title: String, detail: String? = nil, createdAt: String,
                 sequenceName: String? = nil, productionName: String? = nil, image: String? = nil, video: String? = nil,
-                options: [String]? = nil, state: String? = "open", context: JSONValue? = nil, entries: [ReviewEntry]? = nil) {
+                options: [String]? = nil, state: String? = "open", context: JSONValue? = nil, entries: [ReviewEntry]? = nil,
+                timeline: SongTimeline? = nil) {
         self.itemId = itemId; self.kind = kind; self.title = title; self.detail = detail; self.createdAt = createdAt
         self.sequenceName = sequenceName; self.productionName = productionName; self.image = image; self.video = video
-        self.options = options; self.state = state; self.context = context; self.entries = entries
+        self.options = options; self.state = state; self.context = context; self.entries = entries; self.timeline = timeline
     }
 
     /// Every media file name this item may ask the Mac for.
     public var mediaNames: [String] {
-        [image, video].compactMap { $0 } + (entries ?? []).flatMap { [$0.video, $0.targetVideo].compactMap { $0 } }
+        [image, video, timeline?.audio].compactMap { $0 } + (entries ?? []).flatMap { [$0.video, $0.targetVideo].compactMap { $0 } }
     }
 
     /// The answers this kind accepts.
@@ -59,8 +64,49 @@ public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
         case .reviewDecisions, .footageReview: return ["save", "skip"]
         case .compare: return (entries ?? []).filter { $0.id != "master" }.map { "option:" + $0.id } + ["skip"]
         case .fixText: return ["approve", "fix", "skip"]
+        case .placeOnSong: return ["save", "skip"]
         }
     }
+}
+
+/// place_on_song: a stretch of the new song (song seconds) with its beats and StyleCut's proposal.
+public struct SongTimeline: Codable, Equatable, Sendable {
+    public struct Mark: Codable, Equatable, Sendable {
+        public var t: Double                // song seconds
+        public var end: Double?             // words: when the word ends
+        public var text: String?            // words: the word (as it would show)
+        public var on: Bool?                // words: proposed for the screen
+        public init(t: Double, end: Double? = nil, text: String? = nil, on: Bool? = nil) {
+            self.t = t; self.end = end; self.text = text; self.on = on
+        }
+    }
+    public var audio: String?               // review/media/ clip of this stretch of the song (starts at fromSec)
+    public var fromSec: Double
+    public var toSec: Double
+    public var beats: [Double]
+    public var mode: String                 // "points" (an impact) | "words"
+    public var marks: [Mark]
+    public var snapOffsetSec: Double?       // the master's offset from the beat (taps snap to beat + offset)
+    public init(audio: String?, fromSec: Double, toSec: Double, beats: [Double], mode: String, marks: [Mark],
+                snapOffsetSec: Double? = nil) {
+        self.audio = audio; self.fromSec = fromSec; self.toSec = toSec; self.beats = beats; self.mode = mode
+        self.marks = marks; self.snapOffsetSec = snapOffsetSec
+    }
+
+    /// Where a tap lands: the nearest beat (plus the master's offset); the Mac snaps again with the same rule.
+    public func snapped(_ t: Double) -> Double {
+        let off = snapOffsetSec ?? 0
+        guard let b = beats.min(by: { abs($0 + off - t) < abs($1 + off - t) }) else { return t }
+        return abs(b + off - t) <= 0.35 ? b + off : t
+    }
+}
+
+/// place_on_song (words): one sung word as the creator left it.
+public struct PickedWord: Codable, Equatable, Sendable {
+    public var start: Double
+    public var text: String
+    public var on: Bool
+    public init(start: Double, text: String, on: Bool) { self.start = start; self.text = text; self.on = on }
 }
 
 /// One decision StyleCut observed in the master edit, with a clip of that moment (and the same moment in a generated
@@ -92,10 +138,14 @@ public struct ReviewAnswer: Codable, Equatable, Sendable {
     /// review_decisions: decisionId → true (my style) / false (not my style). Decisions left out keep their answer.
     /// footage_review: findingId → true (useful) / false (not an issue for me).
     public var verdicts: [String: Bool]?
+    /// place_on_song (points): where the creator tapped, song seconds.
+    public var times: [Double]?
+    /// place_on_song (words): every word of the question, ticked or not, with the creator's text.
+    public var words: [PickedWord]?
     public init(itemId: String, choice: String, point: UIPoint? = nil, note: String? = nil, answeredAt: String,
-                deviceId: String? = nil, verdicts: [String: Bool]? = nil) {
+                deviceId: String? = nil, verdicts: [String: Bool]? = nil, times: [Double]? = nil, words: [PickedWord]? = nil) {
         self.itemId = itemId; self.choice = choice; self.point = point; self.note = note; self.answeredAt = answeredAt
-        self.deviceId = deviceId; self.verdicts = verdicts
+        self.deviceId = deviceId; self.verdicts = verdicts; self.times = times; self.words = words
     }
 
     /// Why this answer cannot be accepted for `item`, or nil.
@@ -108,6 +158,17 @@ public struct ReviewAnswer: Codable, Equatable, Sendable {
         }
         if let n = note, n.count > 1000 { return "note too long" }
         if choice == "fix", (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "type the right words" }
+        if choice == "save", item.kind == .placeOnSong {
+            guard let tl = item.timeline else { return "this question has no timeline" }
+            if tl.mode == "words" {
+                guard let w = words, !w.isEmpty else { return "tick the words you want" }
+                guard w.count <= 500, w.allSatisfy({ $0.text.count <= 60 }) else { return "too many words" }
+            } else {
+                guard let ts = times else { return "tap where you want it" }
+                guard ts.count <= 200, ts.allSatisfy({ $0 >= tl.fromSec - 1 && $0 <= tl.toSec + 1 }) else { return "a tap is outside the song" }
+            }
+            return nil
+        }
         if choice == "save" {
             let ids = Set((item.entries ?? []).map(\.id))
             let what = item.kind == .footageReview ? "finding" : "decision"
