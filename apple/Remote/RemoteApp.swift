@@ -19,6 +19,7 @@ struct StyleCutRemoteApp: App {
         }
         .onChange(of: phase) { _, p in
             if p == .active { model.client?.resume(); Keyboard.installTapToDismiss() }
+            model.client?.setOnScreen(p == .active)
             if p == .background { model.client?.enteredBackground() }
         }
     }
@@ -29,7 +30,16 @@ final class NotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotific
     weak var model: RemoteModel?
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        // Apple push: the token goes to the Bridge, which notifies while StyleCut is not open (Push.swift)
+        application.registerForRemoteNotifications()
         return true
+    }
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        UserDefaults.standard.set(deviceToken.map { String(format: "%02x", $0) }.joined(), forKey: "apnsToken")
+        Task { @MainActor in model?.client?.reportPresence() }
+    }
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        print("StyleCut: no Apple push token (\(error.localizedDescription))")
     }
     /// The app stays portrait; a video playing full screen may turn sideways, and the live mirror of Premiere is landscape.
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {

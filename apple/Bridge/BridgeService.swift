@@ -25,8 +25,12 @@ final class BridgeService: ObservableObject {
     private var reviewSignature = ""
     /// Premiere's window for phones that watch (LiveMirror.swift).
     lazy var live = LiveMirror(service: self)
+    /// Apple push for questions while StyleCut is not open on the phone (PushNotifier.swift).
+    private(set) lazy var push = PushNotifier(root: rootURL) { [weak self] in self?.note($0) }
+    private let rootURL: URL
 
     init(root: URL, pairing: PairingPayload) {
+        self.rootURL = root
         self.review = ReviewStore(root: root)
         self.store = ManifestStore(root: root)
         self.receiver = Receiver(store: store)
@@ -67,6 +71,7 @@ final class BridgeService: ObservableObject {
         // wording counts too: a question rewritten under the same id (e.g. a walkthrough step) must reach the phone
         let sig = items.map { "\($0.itemId):\($0.createdAt):\($0.title):\($0.detail ?? ""):\($0.image ?? ""):\($0.video ?? "")" }
             .joined(separator: ",")
+        push.questionsChanged(items, phoneOnScreen: sessions.values.contains { $0.deviceId != nil && $0.onScreen })
         guard force || sig != reviewSignature else { return }
         if items.count > openReview.count { note("Review: \(items.count) open question(s) for the phone") }
         reviewSignature = sig
@@ -89,6 +94,8 @@ final class PeerSession {
     let connection: NWConnection
     unowned let service: BridgeService
     var deviceId: String?
+    /// StyleCut is on the phone's screen (its last pushRegister); questions then show in the app, no push.
+    var onScreen = false
 
     init(connection: NWConnection, service: BridgeService) { self.connection = connection; self.service = service }
 
@@ -178,6 +185,12 @@ final class PeerSession {
                 var r = try JSONDecoder().decode(WatchTimelineRequest.self, from: data)
                 r.deviceId = deviceId
                 connection.sendJSON(.watchTimelineAck, service.live.watch(r))
+            case .pushRegister:
+                let r = try JSONDecoder().decode(PushRegistration.self, from: data)
+                guard let id = deviceId else { return }
+                onScreen = r.foreground
+                service.push.register(deviceId: id, r)
+                connection.sendJSON(.pushRegisterAck, PushRegistrationAck(pushReady: service.push.isReady))
             case .reviewAnswer:
                 let a = try JSONDecoder().decode(ReviewAnswer.self, from: data)
                 var answer = a

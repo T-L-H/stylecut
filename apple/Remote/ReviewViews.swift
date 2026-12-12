@@ -74,7 +74,7 @@ struct ReviewListView: View {
                                 .requestAuthorization(options: [.alert, .sound, .badge])) ?? false
                         }
                     }
-                } footer: { Text("Notifications arrive while StyleCut is open or was used recently and the phone is on the same network as the Mac.") }
+                } footer: { Text("You get a notification when StyleCut isn't open, sent from your Mac through Apple. While StyleCut is open, questions just show here.") }
             }
             if client.reviewItems.isEmpty {
                 ContentUnavailableView("No questions", systemImage: "checkmark.circle",

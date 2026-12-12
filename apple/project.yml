@@ -23,6 +23,8 @@ targets:
         # Your Apple Developer team (same as Realm Walker); automatic signing for installing on the iPhone.
         DEVELOPMENT_TEAM: 469VLNP4K9
         CODE_SIGN_STYLE: Automatic
+        # Apple push (questions while StyleCut is not open): aps-environment
+        CODE_SIGN_ENTITLEMENTS: Remote/Remote.entitlements
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES

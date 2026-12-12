@@ -14,6 +14,10 @@ final class TransferClient: ObservableObject {
     /// Questions from Premiere (via the Bridge), newest first; media cached under Caches/Review/.
     @Published var reviewItems: [ReviewItem] = []
     @Published var reviewMedia: [String: URL] = [:]      // "<itemId>/<name>" → local file
+    /// StyleCut is on screen (scene active); sent to the Bridge, which pushes questions only while it is not.
+    private(set) var onScreen = true
+    /// The Bridge sends Apple pushes (it has an APNs key): no local notification of our own then.
+    private var bridgePushes = false
     private var notifiedItems = Set(UserDefaults.standard.stringArray(forKey: "notifiedReviewItems") ?? [])
     private var answerWaiters: [String: CheckedContinuation<ReviewAnswerAck, Never>] = [:]
     /// Live mirror (Live.swift): the newest picture of Premiere while the Live screen is open.
@@ -118,9 +122,26 @@ final class TransferClient: ObservableObject {
         Task { await sync() }
     }
 
+    /// Tells the Bridge where to push and whether StyleCut is on screen (it pushes only while it is not).
+    func reportPresence() {
+        guard let conn = connection, connected else { return }
+        #if DEBUG
+        let sandbox = true
+        #else
+        let sandbox = false
+        #endif
+        conn.sendJSON(.pushRegister, PushRegistration(deviceToken: UserDefaults.standard.string(forKey: "apnsToken"),
+                                                      foreground: onScreen, sandbox: sandbox))
+    }
+
+    func setOnScreen(_ on: Bool) {
+        onScreen = on
+        reportPresence()
+    }
+
     /// The phone was locked or the app left the screen: ask iOS for its extra time so a take keeps sending and a
     /// question from Premiere can still raise a notification. iOS ends it after about 30 s; whatever is left is sent
-    /// when the app is opened again. (Notifications on a phone locked for longer need Apple push; not set up yet.)
+    /// when the app is opened again. Later questions come as Apple pushes from the Bridge (PushNotifier).
     func enteredBackground() {
         guard isPaired, backgroundTask == .invalid else { return }
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "StyleCut: sending and questions") { [weak self] in
@@ -167,6 +188,9 @@ final class TransferClient: ObservableObject {
         case .shoutAck:
             if let a = try? JSONDecoder().decode(ShoutAck.self, from: data) { shoutWaiters.removeValue(forKey: a.shoutId)?.resume(returning: a) }
             return
+        case .pushRegisterAck:
+            if let a = try? JSONDecoder().decode(PushRegistrationAck.self, from: data) { bridgePushes = a.pushReady }
+            return
         case .reviewAnswerAck:
             if let a = try? JSONDecoder().decode(ReviewAnswerAck.self, from: data) { answerWaiters.removeValue(forKey: a.itemId)?.resume(returning: a) }
             return
@@ -198,6 +222,7 @@ final class TransferClient: ObservableObject {
         guard let model, let conn = connection else { return false }
         conn.sendJSON(.hello, Hello(deviceId: model.deviceId, appVersion: "0.1", role: "remote"))
         if watchingLive { conn.sendJSON(.liveWatch, LiveWatch(on: true)) }   // a reconnect while watching
+        reportPresence()
         for p in model.productions {
             do {
                 conn.sendMessage(.manifest, try JSONEncoder().encode(p.manifest))
@@ -253,7 +278,10 @@ final class TransferClient: ObservableObject {
             for name in [it.image, it.video].compactMap({ $0 }) where reviewMedia["\(it.itemId)/\(name)"] == nil {
                 connection?.sendJSON(.reviewMediaRequest, ReviewMediaRequest(itemId: it.itemId, name: name))
             }
-            if !notifiedItems.contains(it.itemId) { notify(it) }
+            // on screen: the question shows in the app; off screen: the Bridge's Apple push, else a local one
+            if !notifiedItems.contains(it.itemId) {
+                if onScreen || bridgePushes { markNotified(it.itemId) } else { notify(it) }
+            }
         }
     }
 
@@ -321,9 +349,13 @@ final class TransferClient: ObservableObject {
     }
 
     /// A local notification for a new question (shown while the app runs or was recently in use; see docs).
-    private func notify(_ it: ReviewItem) {
-        notifiedItems.insert(it.itemId)
+    private func markNotified(_ id: String) {
+        notifiedItems.insert(id)
         UserDefaults.standard.set(Array(notifiedItems.suffix(500)), forKey: "notifiedReviewItems")
+    }
+
+    private func notify(_ it: ReviewItem) {
+        markNotified(it.itemId)
         let c = UNMutableNotificationContent()
         c.title = it.title
         c.body = it.detail ?? (it.sequenceName.map { "In \($0)" } ?? "StyleCut has a question")

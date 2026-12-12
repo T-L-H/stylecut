@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 @testable import StyleCutKit
 
 final class ProductionStoreTests: XCTestCase {
@@ -545,5 +546,45 @@ final class LiveTests: XCTestCase {
     func testShoutNeedsWords() {
         XCTAssertNotNil(Shout(note: "  ", at: "x").refusalReason)
         XCTAssertNil(Shout(note: "Wrong word on screen", at: "x").refusalReason)
+    }
+}
+
+final class APNsTests: XCTestCase {
+    func testKeyIdFromAppleFilename() {
+        XCTAssertEqual(APNs.keyId(fromFilename: "AuthKey_ABC123DEFG.p8"), "ABC123DEFG")
+        XCTAssertNil(APNs.keyId(fromFilename: "AuthKey_short.p8"))
+        XCTAssertNil(APNs.keyId(fromFilename: "notes.txt"))
+    }
+
+    func testJWTIsSignedES256AndVerifies() throws {
+        let key = P256.Signing.PrivateKey()
+        let jwt = try APNs.jwt(keyPEM: key.pemRepresentation, keyId: "ABC123DEFG", teamId: "TEAM123456", issuedAt: Date(timeIntervalSince1970: 1_800_000_000))
+        let parts = jwt.split(separator: ".").map(String.init)
+        XCTAssertEqual(parts.count, 3)
+        func dec(_ s: String) -> Data {
+            var t = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+            while t.count % 4 != 0 { t += "=" }
+            return Data(base64Encoded: t)!
+        }
+        let header = try JSONSerialization.jsonObject(with: dec(parts[0])) as! [String: Any]
+        XCTAssertEqual(header["alg"] as? String, "ES256"); XCTAssertEqual(header["kid"] as? String, "ABC123DEFG")
+        let claims = try JSONSerialization.jsonObject(with: dec(parts[1])) as! [String: Any]
+        XCTAssertEqual(claims["iss"] as? String, "TEAM123456"); XCTAssertEqual(claims["iat"] as? Int, 1_800_000_000)
+        let sig = try P256.Signing.ECDSASignature(rawRepresentation: dec(parts[2]))
+        XCTAssertTrue(key.publicKey.isValidSignature(sig, for: Data((parts[0] + "." + parts[1]).utf8)))
+    }
+
+    func testPushOnlyWhenTheAppIsNotOnScreen() {
+        XCTAssertFalse(APNs.shouldPush(newItemIds: ["a"], phoneOnScreen: true))
+        XCTAssertTrue(APNs.shouldPush(newItemIds: ["a"], phoneOnScreen: false))
+        XCTAssertFalse(APNs.shouldPush(newItemIds: [], phoneOnScreen: false))
+    }
+
+    func testPayloadCarriesNoQuestionText() throws {
+        let p = try JSONSerialization.jsonObject(with: APNs.payload(newQuestions: 2, itemId: "x1")) as! [String: Any]
+        XCTAssertEqual(p["reviewItemId"] as? String, "x1")
+        let alert = (p["aps"] as! [String: Any])["alert"] as! [String: String]
+        XCTAssertEqual(alert["body"], "Premiere has 2 questions for you.")
+        XCTAssertEqual(APNs.url(token: "ab", sandbox: true).host, "api.sandbox.push.apple.com")
     }
 }
