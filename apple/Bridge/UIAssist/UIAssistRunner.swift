@@ -547,6 +547,15 @@ final class UIAssistRunner: ObservableObject {
             return .init(requestId: req.requestId, status: .needsUser, detail: "no person found in the Program Monitor and no subject estimate",
                          frameImage: cleanFrame)
         }
+        // Live 2026-12-12: the StyleCut panel shares a tab group with Effect Controls. With StyleCut in front the new
+        // "Object Mask (01)" never showed, the Bridge clicked 8× (a second mask landed on the door) and reported no
+        // mask. Bring Effect Controls to the front first (its tab label); the Program tab is clicked again below.
+        if let ec = Self.findText(in: shot.image, matching: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("Effect Controls") }),
+           Input.isFrontmost(app) {
+            Input.click(at: shot.toScreen(CGRect(x: ec.minX + ec.width * 0.3, y: ec.minY, width: 0, height: ec.height)))
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            if let again = await captureScreen() { shot = again }
+        }
         // Effect Controls lists each mask as "Object Mask (01)", "(02)", …: count them now to see a new one appear.
         let masksBefore = Self.countText(in: shot.image, matching: Self.isMaskLabel)
         Input.pressShortcut(objectMaskShortcut)
