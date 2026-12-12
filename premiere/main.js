@@ -55,6 +55,8 @@ function toast(msg, isError = false) {
 
 async function task(label, fn) {
   if (S.busy) return toast(`Busy: ${S.busy}`);
+  // live (2026-12-12): Resume turned into Stop under the cursor and a second click stopped the recording at once
+  if (Date.now() - (S.lastTaskEnd || 0) < 1500) return;
   S.busy = label; S.progress = 0; S.progressLabel = ""; render();
   try { const r = await fn((p, step) => { S.progress = p; if (step !== undefined) S.progressLabel = step; renderProgress(); }); S.log.push({ at: new Date().toISOString(), task: label, ok: true }); return r; }
   catch (e) {
@@ -66,7 +68,7 @@ async function task(label, fn) {
     S.log.push({ at: new Date().toISOString(), task: label, ok: false, error: msg, thrown: e && e.message ? undefined : (() => { try { return JSON.stringify(e); } catch (x) { return String(e); } })(),
                  step: S.progressLabel || null, stack: String((e && e.stack) || new Error().stack || "").split("\n").slice(0, 8) });
   }
-  finally { S.busy = null; S.stopping = false; render(); writeDiagnostics(); }
+  finally { S.busy = null; S.stopping = false; S.lastTaskEnd = Date.now(); render(); writeDiagnostics(); }
 }
 
 // A JSON report Claude (or you) can read from the Mac: <root>/.backend/panel-diagnostics.json
@@ -689,6 +691,15 @@ const actions = {
     if (!songPl) throw new Error("This song's music file is not on the Mac.");
     const { track } = await require("./src/generator").addSong(S.dir, seq.guid.toString(), songPl);
     toast(`The song is on A${track + 1}, lined up with your takes; the other audio tracks are muted.`);
+  }),
+  // Carry on recording after "Stop recording" (stopped by mistake, or more to edit).
+  "ls-continue": () => task("Keep recording", async () => {
+    if (!S.reference || !S.reference.sessionId) throw new Error("There is no recording to continue.");
+    if (S.session && ["recording", "paused", "interrupted"].includes(S.session.session && S.session.session.sessionStatus)) return;
+    S.session = new LearningSession(S.dir, S.prod.production.productionId, { onChange: () => onSessionChange() });
+    await S.session.reopen(meta("LearningSessions", S.reference.sessionId));
+    S.analysis = null;
+    toast("Recording again: carry on editing.");
   }),
   // Throw away the current recording (e.g. Premiere needs a fix first): back to "Start recording my edit".
   "ls-discard": () => task("Discard recording", async () => {

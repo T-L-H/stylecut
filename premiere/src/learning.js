@@ -76,6 +76,23 @@ class LearningSession {
     return this.session;
   }
 
+  // Carry on a stopped (not discarded) recording: it continues in the same session, as after a panel reload.
+  async reopen(dir) {
+    this.dir = dir;
+    this.session = await storage.readJson(storage.join(dir, "session.json"));
+    if (this.session.discarded) throw new Error("That recording was discarded; start a new one.");
+    this.snapCount = (await storage.list(storage.join(dir, "snapshots"))).length;
+    if (this.session.sessionStatus === "stopped") {
+      this.session.sessionStatus = "interrupted";
+      this.session.pauseIntervals.push({ from: this.session.stoppedAt || nowIso(), to: null, reason: "panel closed" });
+      this.session.stoppedAt = null;
+      await this._saveSession();
+      await storage.saveSettings({ activeSession: { dir: this.dir, sessionId: this.session.sessionId } });
+    }
+    await this.resume();
+    return this.session;
+  }
+
   async pause() {
     if (!this.active) return;
     this._detach();

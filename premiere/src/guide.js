@@ -66,11 +66,13 @@ function steps(S) {
   else if (!S.reference.reusedConfirmed) Object.assign(teach, { state: "current",
     detail: "Select any clips that appear unchanged in every song (intro, logo, overlay), then mark them.",
     primary: { action: "reuse-mark", label: "Mark selected as reused" },
-    secondary: [{ action: "reuse-none", label: "Nothing is reused" }] });
+    secondary: [{ action: "reuse-none", label: "Nothing is reused" },
+                ...(S.reference.sessionId ? [{ action: "ls-continue", label: "Keep recording" }] : [])] });
   else Object.assign(teach, { state: "current",
     detail: `Master: "${S.reference.sequenceName}".` + (S.reference.sessionId ? " Your edit session was recorded." : ""),
     primary: { action: "analyze", label: "Learn my style" },
-    secondary: S.reference.sessionId ? [] : [{ action: "ls-start", label: "Record how I edit first" }] });
+    secondary: S.reference.sessionId ? [{ action: "ls-continue", label: "Keep recording" }]
+                                     : [{ action: "ls-start", label: "Record how I edit first" }] });
   out.push(teach);
 
   // 3 ─ replicate
