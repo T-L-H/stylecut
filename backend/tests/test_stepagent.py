@@ -135,10 +135,11 @@ def test_not_ready_passes_through(tmp_path):
     assert json.loads((ua / "outbox" / "p1.json").read_text())["agent"]["used"] is False and not a.client.calls
 
 
-def test_readiness_follows_ai_json(tmp_path):
+def test_readiness_follows_ai_json(tmp_path, monkeypatch):
+    monkeypatch.setenv("STYLECUT_HANDS_PLAN", "0")
     a = StepAgent(tmp_path)
     ok, why = a.readiness()
-    assert not ok and "Claude" in why
+    assert not ok and "no API credits" in why
 
 
 def test_goal_names_the_step_in_plain_words():
@@ -161,3 +162,103 @@ def test_a_tracked_mask_gets_as_long_as_the_panel_allows():
     assert bridge_timeout({**BASE, "clipSec": 40}) == 1120
     assert bridge_timeout({**BASE, "clipSec": 200}) == 1920
     assert bridge_timeout({**BASE, "action": "set_text", "text": "hi"}) == 150
+
+
+# ---- the creator's Claude plan (Claude Code + handsmcp.py), API credits when it runs out ----
+
+import subprocess  # noqa: E402
+
+from stylecut import handsmcp  # noqa: E402
+from stylecut.stepagent import PlanHands, PlanOut, clean_env, plan_login  # noqa: E402
+
+
+def test_only_a_claude_subscription_counts_as_the_plan():
+    assert plan_login({"loggedIn": True, "subscriptionType": "max"}, "")[0]
+    assert plan_login({"loggedIn": True}, "Login method: Claude Max account")[0]
+    ok, why = plan_login({"loggedIn": True, "authMethod": "oauth_token"},
+                         "Profile: credentials-file · user_oauth · profile default | Organization: X")
+    assert not ok and "API account" in why
+    assert not plan_login({"loggedIn": False}, "")[0]
+
+
+def test_claude_code_never_gets_this_sessions_sign_in(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://proxy")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "x")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    env = clean_env()
+    assert not any(k.startswith(("CLAUDE", "ANTHROPIC")) for k in env) and "PYTHONPATH" in env
+
+
+class FakeRun:
+    """Stands in for subprocess.run: answers `auth status`, and for `-p` plays Claude Code through handsmcp."""
+    def __init__(self, tmp, play, sub="max"):
+        self.tmp, self.play, self.sub, self.cmds = tmp, play, sub, []
+
+    def __call__(self, cmd, **kw):
+        self.cmds.append((cmd, kw))
+        if cmd[1:3] == ["auth", "status"]:
+            out = "Login method: Claude Max account" if "--text" in cmd else json.dumps({"loggedIn": True, "subscriptionType": self.sub})
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+        return self.play(cmd, kw)
+
+
+def plan_agent(tmp, play, api_replies=()):
+    a = agent(tmp, list(api_replies))
+    a.plan = PlanHands(tmp, "claude-opus-5-5", binary="/x/claude", runner=FakeRun(tmp, play))
+    return a
+
+
+def mcp_env(cmd):
+    return json.loads(cmd[cmd.index("--mcp-config") + 1])["mcpServers"]["stylecut"]
+
+
+def test_a_step_runs_on_the_plan_with_stylecuts_tools(tmp_path):
+    def play(cmd, kw):
+        e = mcp_env(cmd)["env"]
+        hands = handsmcp.Hands(Path(e["STYLECUT_ROOT"]), json.loads(Path(e["STYLECUT_STEP"]).read_text()),
+                               Path(e["STYLECUT_STEP_OUT"]), bridge=FakeBridge(tmp_path, bridge_answers))
+        init = handsmcp.handle(hands, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
+        assert init["result"]["capabilities"] == {"tools": {}}
+        names = [t["name"] for t in handsmcp.handle(hands, {"id": 2, "method": "tools/list"})["result"]["tools"]]
+        assert {"screenshot", "click", "script_move", "step_done"} <= set(names)
+        r = handsmcp.handle(hands, {"id": 3, "method": "tools/call", "params": {"name": "script_move", "arguments": {}}})
+        assert r["result"]["content"][1]["type"] == "image"
+        shot = handsmcp.handle(hands, {"id": 4, "method": "tools/call", "params": {"name": "screenshot", "arguments": {}}})
+        assert shot["result"]["content"][0]["mimeType"] == "image/png"
+        handsmcp.handle(hands, {"id": 5, "method": "tools/call", "params": {"name": "step_done",
+                                                                          "arguments": {"status": "done", "detail": "checked"}}})
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({"type": "result", "is_error": False, "num_turns": 4}), "")
+    a = plan_agent(tmp_path, play)
+    r = a.handle(dict(BASE))
+    assert r["status"] == "done" and r["maskSeen"] and r["agent"]["billing"] == "plan"
+    cmd, kw = a.plan.runner.cmds[-1]
+    assert cmd[1] == "-p" and cmd[cmd.index("--tools") + 1] == "" and "--strict-mcp-config" in cmd
+    assert cmd[cmd.index("--allowedTools") + 1] == "mcp__stylecut" and not any(k.startswith("ANTHROPIC") for k in kw["env"])
+    assert not a.client.calls   # no API credits spent
+
+
+def test_when_the_plan_runs_out_the_api_finishes_the_step_knowing_what_was_done(tmp_path):
+    plan_bridge = FakeBridge(tmp_path, bridge_answers)
+
+    def play(cmd, kw):
+        e = mcp_env(cmd)["env"]
+        hands = handsmcp.Hands(Path(e["STYLECUT_ROOT"]), json.loads(Path(e["STYLECUT_STEP"]).read_text()),
+                               Path(e["STYLECUT_STEP_OUT"]), bridge=plan_bridge)
+        hands.call("script_move", {})
+        return subprocess.CompletedProcess(cmd, 1, json.dumps({"is_error": True, "result": "Claude AI usage limit reached"}), "")
+    a = plan_agent(tmp_path, play, [
+        {"stop_reason": "tool_use", "content": [use("t1", "step_done", {"status": "done", "detail": "mask was there; on Opacity"})]}])
+    r = a.handle(dict(BASE))
+    assert r["status"] == "done" and r["agent"]["billing"] == "api" and r["maskSeen"]
+    first = a.client.calls[0]["messages"][0]["content"][0]["text"]
+    assert "usage limit" in first and "script_move" in first and "never make a second mask" in first
+    assert not a.plan.usable() and "usage limit" in a.plan.status()[1]   # paused for a while: next steps go to the API
+    routines = [q for q in plan_bridge.asked + a.bridge.asked if q["action"] == "object_mask"]
+    assert len(routines) == 1   # the routine ran once only
+
+
+def test_handsmcp_maps_its_tools_to_the_bridges_safe_actions():
+    assert handsmcp.to_op("click", {"coordinate": [1, 2], "count": 2}) == {"name": "double_click", "coordinate": [1, 2]}
+    assert handsmcp.to_op("click", {"coordinate": [1, 2], "button": "right"})["name"] == "right_click"
+    assert handsmcp.to_op("drag", {"start": [1, 2], "end": [3, 4]}) == {"name": "left_click_drag", "startCoordinate": [1, 2], "coordinate": [3, 4]}
+    assert handsmcp.to_op("wait", {"seconds": 2}) == {"name": "wait", "duration": 2.0}

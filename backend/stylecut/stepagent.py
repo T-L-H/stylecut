@@ -25,7 +25,11 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
+import re
 import shutil
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -207,27 +211,37 @@ class StepAgent:
         self.bridge = bridge or Bridge(self.ua, clock, sleep)
         self.clock, self.sleep = clock, sleep
         self.fallbacks = True
+        self.plan: PlanHands | None = None
         self._stop = threading.Event()
 
     # ---- readiness ------------------------------------------------------------------------------------------------
     def readiness(self) -> tuple[bool, str]:
-        if self.client is not None:
+        """Ready when Claude can click on the creator's plan (Claude Code) or with API credits; the plan comes first."""
+        if self.client is not None and self.plan is None:
             return True, "test client"
         cfg = reasoning.load_config(self.root)
-        if (cfg.get("provider") or "").lower() != "anthropic":
-            return False, "the AI provider is not Claude (ai.json)"
-        if not cfg.get("allowExternal"):
-            return False, "sending to Anthropic is off (ai.json allowExternal)"
         if cfg.get("hands") is False:
             return False, "Claude's hands are switched off (ai.json hands: false)"
-        try:
-            import anthropic
-            self.client = anthropic.Anthropic()   # credentials from `ant auth login` or ANTHROPIC_API_KEY
-        except Exception as e:   # noqa: BLE001  (no package or no credentials: the run goes on without the agent)
-            return False, f"no Claude client: {e}"
         self.model = self.model or cfg.get("handsModel") or HANDS_MODEL
         self.effort = cfg.get("handsEffort") or self.effort
-        return True, f"Claude ({self.model}) clicks every step"
+        api_why = "API credits ready"
+        if self.client is None:
+            if (cfg.get("provider") or "").lower() != "anthropic" or not cfg.get("allowExternal"):
+                api_why = "no API credits (ai.json: provider anthropic with allowExternal)"
+            else:
+                try:
+                    import anthropic
+                    self.client = anthropic.Anthropic()   # credentials from `ant auth login` or ANTHROPIC_API_KEY
+                except Exception as e:   # noqa: BLE001  (no package or no credentials)
+                    api_why = f"no API credits: {e}"
+        if self.plan is None and os.environ.get("STYLECUT_HANDS_PLAN", "1") != "0":
+            self.plan = PlanHands(self.root, self.model, clock=self.clock)
+        plan_ok, plan_why = self.plan.status() if self.plan else (False, "plan off (STYLECUT_HANDS_PLAN=0)")
+        if not plan_ok and self.client is None:
+            return False, f"{plan_why}; {api_why}"
+        first = "your Claude plan first, then API credits" if plan_ok and self.client else \
+                "your Claude plan only (no API credits to switch to)" if plan_ok else f"API credits ({plan_why})"
+        return True, f"Claude ({self.model}) clicks every step on {first}"
 
     def heartbeat(self, ready: bool, why: str):
         atomic_write_json(self.ua / "agent.json", {"ready": ready, "model": self.model or HANDS_MODEL, "why": why,
@@ -304,12 +318,31 @@ class StepAgent:
     def handle(self, req: dict) -> dict:
         if is_measurement(req):
             return self.passthrough(req)
+        earlier = None
+        if self.plan and self.plan.usable():
+            try:
+                return self.plan.run(req)
+            except PlanOut as e:
+                self.journal(requestId=req["requestId"], tool="plan", status="cut off", detail=e.why,
+                             actions=(e.state or {}).get("actions"))
+                earlier = {**(e.state or {}), "why": e.why}
+        if self.client is None:   # no API credits set up: the script does the step (unless it already ran)
+            if earlier and earlier.get("script"):
+                return {**earlier["script"], "agent": {"used": True, "billing": "plan", "why": earlier["why"]}}
+            return self.passthrough(req, (earlier or {}).get("why") or "Claude is not set up for clicking")
+        return self.api_step(req, earlier)
+
+    def api_step(self, req: dict, earlier: dict | None = None) -> dict:
         rid, t0 = req["requestId"], self.clock()
         cancelled = self.cancelled_since(t0)
-        messages: list = [{"role": "user", "content": [
-            {"type": "text", "text": f"Step: {goal(req)}\n\nThe request from the panel: "
-                                     + json.dumps({k: v for k, v in req.items() if k not in ("steps",) and v is not None})}]}]
-        last_script: dict | None = None
+        text = f"Step: {goal(req)}\n\nThe request from the panel: " + json.dumps(
+            {k: v for k, v in req.items() if k not in ("steps",) and v is not None})
+        if earlier:
+            done = "\n".join(f"- {a}" for a in (earlier.get("actions") or [])) or "- nothing yet"
+            text += (f"\n\nAn earlier attempt at this step was cut off ({earlier['why']}). It already did:\n{done}\n"
+                     "Look at the screen before acting and do not repeat what is done (never make a second mask).")
+        messages: list = [{"role": "user", "content": [{"type": "text", "text": text}]}]
+        last_script: dict | None = (earlier or {}).get("script")
         moves = clicks = 0
         for turn in range(MAX_TURNS):
             if cancelled():
@@ -373,7 +406,7 @@ class StepAgent:
             if finished:
                 status = finished.get("status") if finished.get("status") in ("done", "failed", "needs_user") else "failed"
                 out = {**(last_script or {}), "status": status, "detail": finished.get("detail") or status,
-                       "agent": {"used": True, "turns": turn + 1, "scriptMoves": moves, "clicks": clicks,
+                       "agent": {"used": True, "billing": "api", "turns": turn + 1, "scriptMoves": moves, "clicks": clicks,
                                  "scriptStatus": (last_script or {}).get("status")}}
                 if clicks:   # Claude changed the screen after the routine: its measurements may be out of date
                     out["agent"]["changedAfterScript"] = True
@@ -445,3 +478,128 @@ class StepAgent:
 
 def _iso(t: float) -> str:
     return datetime.fromtimestamp(t, timezone.utc).isoformat()
+
+
+# ---- the creator's Claude plan: their own, unmodified Claude Code runs the step with StyleCut's tools (handsmcp.py) ----
+
+LIMIT_RE = re.compile(r"usage limit|limit reached|rate.?limit|out of (?:extra )?usage|quota|credit balance|weekly limit|"
+                      r"session limit|hit your limit|429|overloaded", re.I)
+AUTH_RE = re.compile(r"not logged in|please run /login|/login|invalid api key|authenticat|oauth|unauthori[sz]ed|401", re.I)
+PLAN_SYSTEM = SYSTEM.replace("- the computer tools: screenshot, zoom, clicks, drags, scroll, type, key, wait.",
+                             "- the StyleCut tools screenshot, zoom, click, drag, move, scroll, type, key, wait.")
+
+
+class PlanOut(Exception):
+    """The plan could not finish the step (limit, sign-in, or it stopped early); the API takes over."""
+
+    def __init__(self, why: str, state: dict | None = None, block_sec: float = 0):
+        super().__init__(why)
+        self.why, self.state, self.block_sec = why, state, block_sec
+
+
+def find_claude_code() -> str | None:
+    """The Claude desktop app's own copy of Claude Code (newest version), else `claude` on the PATH."""
+    base = Path.home() / "Library" / "Application Support" / "Claude" / "claude-code"
+    def ver(p: Path):
+        return tuple(int(x) if x.isdigit() else 0 for x in p.name.split("."))
+    for v in sorted((d for d in base.glob("*") if d.is_dir()), key=ver, reverse=True) if base.exists() else []:
+        for b in v.glob("*/claude.app/Contents/MacOS/claude"):
+            if os.access(b, os.X_OK):
+                return str(b)
+    return shutil.which("claude")
+
+
+def clean_env() -> dict:
+    """No Claude or Anthropic settings from the process that started the backend (a Claude Code session's own sign-in
+    must never be passed on): Claude Code uses the creator's own login only."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(Path(__file__).resolve().parents[1]), env.get("PYTHONPATH")]))
+    return env
+
+
+def plan_login(status: dict, text: str) -> tuple[bool, str]:
+    """Only a Claude subscription login counts as the plan. Live 2026-12-12: Claude Code reported loggedIn through
+    the `ant` Console profile ("Profile: credentials-file · user_oauth"), which bills API credits, not the plan."""
+    if not status.get("loggedIn"):
+        return False, "Claude Code is not signed in (run: claude auth login --claudeai)"
+    sub = status.get("subscriptionType")
+    if sub or re.search(r"Claude (Pro|Max|Ultra|Team|Enterprise)|subscription", text, re.I):
+        return True, f"signed in to your Claude plan{f' ({sub})' if sub else ''}"
+    return False, ("Claude Code is signed in to the API account, not your Claude plan "
+                   "(run: claude auth login --claudeai)")
+
+
+class PlanHands:
+    def __init__(self, root: Path, model: str | None = None, binary: str | None = None, clock=time.time, runner=None):
+        self.root, self.model, self.clock = Path(root), model or HANDS_MODEL, clock
+        self.binary = binary or find_claude_code()
+        self.runner = runner or subprocess.run
+        self.blocked_until, self.blocked_why = 0.0, ""
+        self._login: tuple[float, bool, str] | None = None
+        self.dir = self.root / ".backend" / "hands"
+
+    def logged_in(self) -> tuple[bool, str]:
+        if not self.binary:
+            return False, "Claude Code not found (it comes with the Claude desktop app)"
+        if self._login and self.clock() - self._login[0] < 120:
+            return self._login[1], self._login[2]
+        try:
+            p = self.runner([self.binary, "auth", "status"], capture_output=True, text=True, timeout=30, env=clean_env())
+            st = json.loads(p.stdout or "{}")
+            t = self.runner([self.binary, "auth", "status", "--text"], capture_output=True, text=True, timeout=30,
+                            env=clean_env()).stdout or ""
+            ok, why = plan_login(st, t)
+        except Exception as e:   # noqa: BLE001
+            ok, why = False, f"could not ask Claude Code if it is signed in: {e}"
+        self._login = (self.clock(), ok, why)
+        return ok, why
+
+    def status(self) -> tuple[bool, str]:
+        ok, why = self.logged_in()
+        if ok and self.clock() < self.blocked_until:
+            return False, f"plan paused until {_iso(self.blocked_until)[11:16]} UTC ({self.blocked_why})"
+        return ok, why
+
+    def usable(self) -> bool:
+        return self.status()[0]
+
+    def run(self, req: dict) -> dict:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        rid = req["requestId"]
+        step, out = self.dir / f"{rid}.json", self.dir / f"{rid}-out.json"
+        atomic_write_json(step, req)
+        env = clean_env()
+        mcp = {"mcpServers": {"stylecut": {"command": sys.executable, "args": ["-m", "stylecut.handsmcp"],
+                                           "env": {"STYLECUT_ROOT": str(self.root), "STYLECUT_STEP": str(step),
+                                                   "STYLECUT_STEP_OUT": str(out), "PYTHONPATH": env["PYTHONPATH"]}}}}
+        prompt = (f"Step: {goal(req)}\n\nThe request from the panel: "
+                  + json.dumps({k: v for k, v in req.items() if k != "steps" and v is not None})
+                  + "\n\nUse only the stylecut tools. End with step_done.")
+        cmd = [self.binary, "-p", prompt, "--output-format", "json", "--model", self.model, "--tools", "",
+               "--strict-mcp-config", "--mcp-config", json.dumps(mcp), "--allowedTools", "mcp__stylecut",
+               "--system-prompt", PLAN_SYSTEM, "--setting-sources", "local", "--no-session-persistence"]
+        started = self.clock()
+        try:
+            p = self.runner(cmd, capture_output=True, text=True, timeout=bridge_timeout(req) + 900, env=env, cwd=str(self.dir))
+            text, code, err = p.stdout or "", p.returncode, p.stderr or ""
+        except subprocess.TimeoutExpired:
+            text, code, err = "", -1, "Claude Code took too long"
+        state = _read(out) or {}
+        try:
+            res = json.loads(text.strip().splitlines()[-1]) if text.strip() else {}
+        except (json.JSONDecodeError, IndexError):
+            res = {"result": text[-500:]}
+        said = f"{res.get('result') or ''} {err}"[-600:]
+        done = state.get("done")
+        if done and done.get("status") in ("done", "failed", "needs_user"):
+            return {**(state.get("script") or {}), "status": done["status"], "detail": done.get("detail") or done["status"],
+                    "agent": {"used": True, "billing": "plan", "turns": res.get("num_turns"),
+                              "sec": round(self.clock() - started, 1), "actions": len(state.get("actions") or []),
+                              "scriptStatus": (state.get("script") or {}).get("status")}}
+        if LIMIT_RE.search(said):
+            self.blocked_until, self.blocked_why = self.clock() + 30 * 60, "your plan's usage limit"
+            raise PlanOut("your Claude plan hit its usage limit", state)
+        if AUTH_RE.search(said):
+            self._login = (self.clock(), False, "Claude Code is not signed in to your Claude plan")
+            raise PlanOut("Claude Code is not signed in to your Claude plan", state)
+        raise PlanOut(f"Claude Code stopped without finishing (exit {code}: {said.strip()[:200]})", state)
