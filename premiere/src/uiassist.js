@@ -780,7 +780,14 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
   // onto Opacity if that is still to do (run 16: masks 1 and 2 were made, Premiere crashed tracking mask 3, and after
   // the resume only mask 3 was moved, so two of the three performers were not cut out).
   const all = result.uiAssist || [];
-  const items = all.filter((u) => !maskAlreadyMade(u) && (resume ? u.status === "pending" : u.status !== "verified"));
+  // In the order the creator did it in the recording (taughtAt: when they first worked on that clip; live
+  // 2026-12-12 "they should probably do it in order of the screen recording"); steps with no recorded time keep
+  // their place after those.
+  const all0 = result.uiAssist || [];
+  const items = all0.map((u, i) => [u, i])
+    .filter(([u]) => !maskAlreadyMade(u) && (resume ? u.status === "pending" : u.status !== "verified"))
+    .sort(([a, i], [b, j]) => (a.taughtAt || "\uffff").localeCompare(b.taughtAt || "\uffff") || i - j)
+    .map(([u]) => u);
   const carried = all.filter((u) => maskAlreadyMade(u) && u.assignTo && !u.assigned);
   let textMisses = 0;
   const prevRuns = runState && runState.resumes ? runState.resumes : 0;

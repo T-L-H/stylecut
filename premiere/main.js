@@ -959,6 +959,20 @@ async function resumeUIAssistIfNeeded() {
   await uiAssistTask(p, { resume: true, referenceSequenceId: cp.referenceSequenceId });
 }
 
+// When the creator first worked on each step's clip in the recording (learning history, by the master clip's ref),
+// so UI Assist can replay the steps in the creator's own order.
+function stampTaughtAt(result) {
+  const hist = (S.analysis && S.analysis.history) || [];
+  const first = {};
+  for (const e of hist) if (e.clipId && e.timestamp && (!first[e.clipId] || e.timestamp < first[e.clipId])) first[e.clipId] = e.timestamp;
+  const refOf = {};
+  for (const s of (S.blueprint && S.blueprint.slots) || []) if (s.slotId && s.clipRef) refOf[s.slotId] = s.clipRef;
+  for (const u of (result && result.uiAssist) || []) {
+    const t = first[refOf[u.slotId] || u.slotId];
+    if (t) u.taughtAt = t;
+  }
+}
+
 function uiAssistTask(p, { resume = false, referenceSequenceId = S.reference && S.reference.sequenceId } = {}) {
   return task("UI Assist", async (prog) => {
     // Words Premiere's API cannot read: the Bridge reads them on screen, the backend picks this song's words.
@@ -971,6 +985,7 @@ function uiAssistTask(p, { resume = false, referenceSequenceId = S.reference && 
     // The watcher: Claude looks at the Bridge's picture of each step the rules could not verify (when ai.json allows it).
     const watch = async (steps) => (await backend()).run("watch_steps", { root, steps });
     const runJob = async (name, params) => (await backend()).run(name, params);
+    stampTaughtAt(p.result);
     await runUIAssist(root, p.result, p.plan, referenceSequenceId, { onProgress: prog, chooseWords, watch, resume, runJob,
                                                                      resumeInfo: { productionDir: S.dir, songId: p.songId, planId: (p.plan && p.plan.planId) || p.planId } });
     refreshUnfinished();
