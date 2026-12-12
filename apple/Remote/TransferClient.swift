@@ -16,6 +16,12 @@ final class TransferClient: ObservableObject {
     @Published var reviewMedia: [String: URL] = [:]      // "<itemId>/<name>" → local file
     private var notifiedItems = Set(UserDefaults.standard.stringArray(forKey: "notifiedReviewItems") ?? [])
     private var answerWaiters: [String: CheckedContinuation<ReviewAnswerAck, Never>] = [:]
+    /// Live mirror (Live.swift): the newest picture of Premiere while the Live screen is open.
+    @Published var liveInfo: LiveFrameInfo?
+    @Published var liveImage: UIImage?
+    @Published var liveReceivedAt: Date?
+    private(set) var watchingLive = false
+    private var shoutWaiters: [String: CheckedContinuation<ShoutAck, Never>] = [:]
 
     private var browser: NWBrowser?
     private var connection: NWConnection?
@@ -145,6 +151,16 @@ final class TransferClient: ObservableObject {
         case .reviewMedia:
             if let (h, bytes) = ReviewMediaFrame.decode(data) { storeMedia(h, bytes) }
             return
+        case .liveFrame:
+            if let (info, jpeg) = LiveFrame.decode(data) {
+                liveInfo = info
+                if info.premiere, let img = UIImage(data: jpeg) { liveImage = img }
+                liveReceivedAt = Date()
+            }
+            return
+        case .shoutAck:
+            if let a = try? JSONDecoder().decode(ShoutAck.self, from: data) { shoutWaiters.removeValue(forKey: a.shoutId)?.resume(returning: a) }
+            return
         case .reviewAnswerAck:
             if let a = try? JSONDecoder().decode(ReviewAnswerAck.self, from: data) { answerWaiters.removeValue(forKey: a.itemId)?.resume(returning: a) }
             return
@@ -175,6 +191,7 @@ final class TransferClient: ObservableObject {
     private func syncPass() async -> Bool {
         guard let model, let conn = connection else { return false }
         conn.sendJSON(.hello, Hello(deviceId: model.deviceId, appVersion: "0.1", role: "remote"))
+        if watchingLive { conn.sendJSON(.liveWatch, LiveWatch(on: true)) }   // a reconnect while watching
         for p in model.productions {
             do {
                 conn.sendMessage(.manifest, try JSONEncoder().encode(p.manifest))
@@ -257,6 +274,23 @@ final class TransferClient: ObservableObject {
         if requestedMedia.contains(key) { return }
         requestedMedia.insert(key)
         connection?.sendJSON(.reviewMediaRequest, ReviewMediaRequest(itemId: item.itemId, name: name))
+    }
+
+    /// Start or stop the live picture of Premiere (only sent while a phone watches).
+    func watchLive(_ on: Bool) {
+        watchingLive = on
+        if !on { liveInfo = nil; liveImage = nil; liveReceivedAt = nil }
+        if connected { connection?.sendJSON(.liveWatch, LiveWatch(on: on)) }
+    }
+
+    /// "Something's wrong": goes to the supervisor on the Mac with the picture the editor was looking at.
+    func shout(_ note: String) async -> ShoutAck {
+        let s = Shout(note: note, at: ISO8601DateFormatter().string(from: Date()), frameAt: liveInfo?.at)
+        guard let conn = connection, connected else { return ShoutAck(shoutId: s.shoutId, ok: false, reason: "not connected to the Mac") }
+        return await withCheckedContinuation { c in
+            shoutWaiters[s.shoutId] = c
+            conn.sendJSON(.shout, s)
+        }
     }
 
     /// Sends the answer and waits for the Bridge to record it.

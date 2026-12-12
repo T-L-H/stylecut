@@ -1436,3 +1436,11 @@ the word underneath) are left alone and no longer count as misses.
 - Checked live on movinoug in the simulator through the Bridge: both questions arrived with the song playable, a tap
   at 16.6 s landed on a beat, an answer reached the Mac. In a plan built with picks and taps: only the picked words,
   the impact and the swooshes at the tapped beats.
+
+## Watch Premiere live on the phone (2026-12-11)
+
+- **Live mirror:** the phone's "Watch Premiere live" turns the app sideways and fills the screen with Premiere. The Bridge captures only Premiere's main window (never Beta), sends about 2 frames a second, and only while a phone is watching. The top bar shows LIVE and the run's status (for example "Run done", or "Step N of M · action").
+- **Questions over the mirror:** a drawer on the right lists the open questions. Tapping one opens it on the right while Premiere keeps playing behind it. The part of Premiere a question is about is lit up and the rest is dimmed: a placement question lights up the timeline, and the mask and word questions light up the monitor.
+- **Placements:** you can drag places along the song strip and they snap to the beat when you let go. In the words list you can retype a word I heard wrong, and the fix goes into the song's lyrics. "Add a word I missed" puts a new word into the nearest line.
+- **"Something's wrong":** the shout reaches the Mac together with the picture you saw. The supervisor notes it and learns a lesson from it. Checked live in the simulator: "Wrong word on screen" was noted at step 56, with no run active. During a run, a shout containing "stop" stops the run. Any other shout gets an AI look at the picture, which then fixes, skips or asks.
+- **Old questions clear themselves:** after run 22 there were 94 open questions on the phone. Mask questions from earlier runs are now withdrawn when a new run starts, and the supervisor withdraws its own questions once their run is over. 35 went right away, leaving 59.

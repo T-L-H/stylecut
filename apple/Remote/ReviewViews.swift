@@ -11,6 +11,7 @@ enum ReviewRoute: Hashable { case list, item(String) }
 /// The top of the Productions screen: the Mac link and the open questions.
 struct ReviewEntrySection: View {
     @ObservedObject var client: TransferClient
+    @State private var live = false
     var body: some View {
         Section {
             NavigationLink(value: ReviewRoute.list) {
@@ -23,10 +24,14 @@ struct ReviewEntrySection: View {
                     }
                 }
             }
+            if client.connected {
+                Button { live = true } label: { Label("Watch Premiere live", systemImage: "rectangle.on.rectangle.angled") }
+            }
         } footer: {
             Text(client.isPaired ? (client.connected ? "Connected to \(client.macName ?? "your Mac")" : client.status)
                                  : "Pair with your Mac (open a production › Mac › Pair) to get questions here.")
         }
+        .fullScreenCover(isPresented: $live) { LiveView(client: client) }
     }
 }
 
@@ -290,7 +295,7 @@ extension View {
     }
 }
 
-enum OrientationLock { static var fullScreenVideo = false }
+enum OrientationLock { static var fullScreenVideo = false; static var live = false }
 
 /// Apple's standard player inline, with its full-screen button; full screen may rotate to landscape.
 struct FullScreenCapablePlayer: UIViewControllerRepresentable {

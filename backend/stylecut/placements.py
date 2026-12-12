@@ -18,6 +18,7 @@ choose WHERE the creator's own effects and word layers go; nothing new is added 
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from .util import atomic_write_json, now_iso, read_json
@@ -66,15 +67,78 @@ def save_impact(prod_dir: Path | str, song_id: str, key: str, taps: list[float],
     return doc["impacts"][key]
 
 
+def _canon(t: str) -> str:
+    return re.sub(r"[^\w']+", "", str(t or "")).lower()
+
+
+def fix_lyrics(prod_dir: Path | str, song_id: str, words: list[dict], tol: float = 0.05) -> dict:
+    """The creator's corrections go into the song's lyrics (Metadata/Lyrics/<songId>.json), so every later edit and
+    question uses the right words: a word they retyped gets their text, a word they added (not one StyleCut heard)
+    joins the line it is sung in. Returns {fixed, added}."""
+    lp = Path(prod_dir) / "Metadata" / "Lyrics" / f"{song_id}.json"
+    if not lp.exists():
+        return {"fixed": 0, "added": 0}
+    doc = read_json(lp)
+    lines = doc.get("lines") or []
+    fixed = added = 0
+    touched = set()
+    for w in words:
+        text = str(w.get("text") or "").strip()
+        if not text:
+            continue
+        t = float(w["start"])
+        hit = None
+        for li, line in enumerate(lines):
+            for k, x in enumerate(line.get("words") or []):
+                if abs(x["start"] - t) <= tol:
+                    hit = (li, k)
+                    break
+            if hit:
+                break
+        if hit:
+            x = lines[hit[0]]["words"][hit[1]]
+            if _canon(x["text"]) != _canon(text):
+                x["heard"] = x.get("heard") or x["text"]
+                x["text"] = text.lower() if text.isupper() and not x["text"].isupper() else text
+                x["source"] = "user"
+                touched.add(hit[0])
+                fixed += 1
+        elif w.get("added"):
+            # the line it is sung in: the one whose span holds it, else the nearest
+            def dist(line):
+                ws = line.get("words") or []
+                if not ws:
+                    return 1e9
+                a, b = ws[0]["start"], ws[-1].get("end", ws[-1]["start"] + 0.3)
+                return 0.0 if a - 0.3 <= t <= b + 0.3 else min(abs(t - a), abs(t - b))
+            if not lines:
+                continue
+            li = min(range(len(lines)), key=lambda i: dist(lines[i]))
+            ws = lines[li].setdefault("words", [])
+            ws.append({"text": text.lower() if text.isupper() else text, "start": round(t, 4), "end": round(t + 0.3, 4),
+                       "source": "user"})
+            ws.sort(key=lambda x: x["start"])
+            touched.add(li)
+            added += 1
+    for li in touched:
+        lines[li]["text"] = " ".join(x["text"] for x in lines[li]["words"])
+        lines[li]["source"] = "user"
+    if touched:
+        atomic_write_json(lp, doc)
+    return {"fixed": fixed, "added": added}
+
+
 def save_words(prod_dir: Path | str, song_id: str, words: list[dict]) -> dict:
-    """words: [{start, text, on}] — the song's words as the creator left them; the ticked ones are shown."""
+    """words: [{start, text, on, added?}] — the song's words as the creator left them; the ticked ones are shown.
+    Retyped and added words also fix the song's lyrics (fix_lyrics)."""
+    lyr = fix_lyrics(prod_dir, song_id, words)
     picked = [{"start": round(float(w["start"]), 4), "text": str(w.get("text") or "").strip()}
               for w in words if w.get("on") and str(w.get("text") or "").strip()]
     picked.sort(key=lambda w: w["start"])
     doc = load(prod_dir, song_id)
     doc["words"] = {"picked": picked, "answeredAt": now_iso()}
     atomic_write_json(path(prod_dir, song_id), doc)
-    return doc["words"]
+    return {**doc["words"], "lyrics": lyr}
 
 
 def picked_words(doc: dict | None) -> list[dict] | None:

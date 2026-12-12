@@ -20,6 +20,7 @@ struct PlacementView: View {
     @State private var observer: Any?
     @State private var sending = false
     @State private var error: String?
+    @State private var dragging: Int?        // the place being dragged (-1: the drag started on empty strip)
 
     private var tl: SongTimeline { item.timeline ?? SongTimeline(audio: nil, fromSec: 0, toSec: 1, beats: [], mode: "points", marks: []) }
     private var isWords: Bool { tl.mode == "words" }
@@ -105,49 +106,77 @@ struct PlacementView: View {
 
     @ViewBuilder private var strip: some View {
         let dur = max(0.1, tl.toSec - tl.fromSec)
-        let width = CGFloat(dur) * pxPerSec
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: true) {
-                ZStack(alignment: .topLeading) {
-                    // one invisible anchor per second, to follow the playhead
-                    HStack(spacing: 0) {
-                        ForEach(0..<Int(dur.rounded(.up)), id: \.self) { s in Color.clear.frame(width: pxPerSec, height: 1).id(s) }
-                    }
-                    Canvas { ctx, size in
-                        for b in tl.beats {
-                            let x = CGFloat(b - tl.fromSec) * pxPerSec
-                            ctx.fill(Path(CGRect(x: x - 0.5, y: size.height * 0.55, width: 1, height: size.height * 0.45)), with: .color(Theme.muted.opacity(0.7)))
+        if isWords {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: true) {
+                    ZStack(alignment: .topLeading) {
+                        // one invisible anchor per second, to follow the playhead
+                        HStack(spacing: 0) {
+                            ForEach(0..<Int(dur.rounded(.up)), id: \.self) { s in Color.clear.frame(width: pxPerSec, height: 1).id(s) }
                         }
-                        if isWords {
-                            for w in words where w.on {
-                                let x = CGFloat(w.start - tl.fromSec) * pxPerSec
-                                ctx.fill(Path(CGRect(x: x - 1, y: 4, width: 2, height: size.height * 0.5)), with: .color(Theme.accent))
-                            }
-                        } else {
-                            for p in points {
-                                let x = CGFloat(p - tl.fromSec) * pxPerSec
-                                ctx.fill(Path(ellipseIn: CGRect(x: x - 9, y: 8, width: 18, height: 18)), with: .color(Theme.warn))
-                                ctx.fill(Path(CGRect(x: x - 1, y: 26, width: 2, height: size.height - 26)), with: .color(Theme.warn))
-                            }
-                        }
-                        let ph = CGFloat(now - tl.fromSec) * pxPerSec
-                        ctx.fill(Path(CGRect(x: ph - 1, y: 0, width: 2, height: size.height)), with: .color(.white))
+                        canvas(pxPerSec)
+                            .frame(width: CGFloat(dur) * pxPerSec, height: 90)
+                            .gesture(SpatialTapGesture().onEnded { v in seek(tl.fromSec + Double(v.location.x / pxPerSec)) })
                     }
-                    .frame(width: width, height: 90)
-                    .background(Theme.surface)
-                    .contentShape(Rectangle())
-                    .gesture(SpatialTapGesture().onEnded { v in
-                        let t = tl.fromSec + Double(v.location.x / pxPerSec)
-                        if isWords { seek(t) } else { tapPoint(t) }
+                }
+                .frame(height: 96)
+                .onChange(of: Int(now - tl.fromSec)) { _, s in if playing { withAnimation { proxy.scrollTo(s, anchor: .center) } } }
+            }
+            Text("Blue lines: the words you picked. Tap the strip to jump there.").font(.caption).foregroundStyle(.secondary)
+        } else {
+            // the whole stretch fits the width, so a place can be dragged along it (no scrolling to fight with)
+            GeometryReader { g in
+                let px = g.size.width / CGFloat(dur)
+                canvas(px)
+                    .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                        let t = tl.fromSec + Double(v.location.x / px)
+                        if dragging == nil {
+                            let t0 = tl.fromSec + Double(v.startLocation.x / px)
+                            dragging = points.indices.min(by: { abs(points[$0] - t0) < abs(points[$1] - t0) })
+                                .flatMap { abs(points[$0] - t0) <= Double(16 / px) ? $0 : nil } ?? -1
+                        }
+                        if let i = dragging, i >= 0, abs(v.translation.width) > 4 {
+                            points[i] = min(tl.toSec, max(tl.fromSec, t))
+                        }
+                    }.onEnded { v in
+                        let moved = abs(v.translation.width) > 4
+                        if let i = dragging, i >= 0, moved {
+                            points[i] = tl.snapped(points[i]); points.sort()
+                        } else if !moved {
+                            tapPoint(tl.fromSec + Double(v.location.x / px))
+                        }
+                        dragging = nil
                     })
+            }
+            .frame(height: 90)
+            Text("Tap the strip to add a place, drag a place to move it (it lands on the nearest beat, the grey ticks), tap a place to remove it.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func canvas(_ px: CGFloat) -> some View {
+        Canvas { ctx, size in
+            for b in tl.beats {
+                let x = CGFloat(b - tl.fromSec) * px
+                ctx.fill(Path(CGRect(x: x - 0.5, y: size.height * 0.55, width: 1, height: size.height * 0.45)), with: .color(Theme.muted.opacity(0.7)))
+            }
+            if isWords {
+                for w in words where w.on {
+                    let x = CGFloat(w.start - tl.fromSec) * px
+                    ctx.fill(Path(CGRect(x: x - 1, y: 4, width: 2, height: size.height * 0.5)), with: .color(Theme.accent))
+                }
+            } else {
+                for p in points {
+                    let x = CGFloat(p - tl.fromSec) * px
+                    ctx.fill(Path(ellipseIn: CGRect(x: x - 9, y: 8, width: 18, height: 18)), with: .color(Theme.warn))
+                    ctx.fill(Path(CGRect(x: x - 1, y: 26, width: 2, height: size.height - 26)), with: .color(Theme.warn))
                 }
             }
-            .frame(height: 96)
-            .onChange(of: Int(now - tl.fromSec)) { _, s in if playing { withAnimation { proxy.scrollTo(s, anchor: .center) } } }
+            let ph = CGFloat(now - tl.fromSec) * px
+            ctx.fill(Path(CGRect(x: ph - 1, y: 0, width: 2, height: size.height)), with: .color(.white))
         }
-        Text(isWords ? "Blue lines: the words you picked. Tap the strip to jump there." :
-                "Tap the strip to add a place (it moves onto the nearest beat, the grey ticks); tap a place again to remove it.")
-            .font(.caption).foregroundStyle(.secondary)
+        .background(Theme.surface)
+        .contentShape(Rectangle())
     }
 
     private func tapPoint(_ t: Double) {
@@ -178,13 +207,17 @@ struct PlacementView: View {
     // MARK: words
 
     @ViewBuilder private var wordList: some View {
-        let ends = Dictionary(uniqueKeysWithValues: tl.marks.enumerated().map { ($0.offset, $0.element.end) })
+        let ends = Dictionary(tl.marks.map { ($0.t, $0.end) }, uniquingKeysWith: { a, _ in a })
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("\(words.filter(\.on).count) of \(words.count) words on screen").font(.headline)
                 Spacer()
                 Button("None") { for i in words.indices { words[i].on = false } }
             }
+            Text("Retype any word I heard wrong — it's fixed in the song's lyrics too.").font(.caption).foregroundStyle(.secondary)
+            Button { addWord() } label: {
+                Label(String(format: "Add a word I missed at %.1f s", tl.snapped(now)), systemImage: "plus.circle")
+            }.buttonStyle(.bordered)
             ForEach(words.indices, id: \.self) { i in
                 HStack(spacing: 10) {
                     Button { words[i].on.toggle() } label: {
@@ -194,11 +227,20 @@ struct PlacementView: View {
                     Text(String(format: "%.1f", words[i].start)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 36)
                     TextField("word", text: $words[i].text).textFieldStyle(.roundedBorder)
                         .textInputAutocapitalization(.characters).autocorrectionDisabled()
-                    Button { playWord(words[i], end: ends[i] ?? nil) } label: { Image(systemName: "speaker.wave.2") }
+                    Button { playWord(words[i], end: ends[words[i].start] ?? nil) } label: { Image(systemName: "speaker.wave.2") }
                         .buttonStyle(.borderless).disabled(audioURL == nil)
                 }
             }
         }
+    }
+
+    /// A word StyleCut did not hear, at the playhead (on the beat when one is that close; play and pause where it's
+    /// sung, then add it). It starts ticked, with an empty box to type it in.
+    private func addWord() {
+        let t = (tl.snapped(now) - now).magnitude <= 0.12 ? tl.snapped(now) : now
+        let w = PickedWord(start: (t * 100).rounded() / 100, text: "", on: true, added: true)
+        words.append(w)
+        words.sort { $0.start < $1.start }
     }
 
     // MARK: answer
@@ -206,7 +248,8 @@ struct PlacementView: View {
     @ViewBuilder private var answerButtons: some View {
         VStack(spacing: 10) {
             if isWords {
-                button("Use these \(words.filter(\.on).count) words", prominent: true, enabled: words.contains(where: \.on)) { send("save") }
+                button("Use these \(words.filter(\.on).count) words", prominent: true,
+                       enabled: words.contains(where: \.on) && !words.contains(where: { $0.added == true && $0.on && $0.text.trimmingCharacters(in: .whitespaces).isEmpty })) { send("save") }
             } else {
                 let changed = points != tl.marks.map(\.t)
                 button(changed ? "Use my \(points.count) place\(points.count == 1 ? "" : "s")" : "Keep yours (\(points.count))", prominent: true) { send("save") }

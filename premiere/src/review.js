@@ -11,12 +11,14 @@ function paths(root) {
 }
 
 // kind: "confirm" | "tap_subject" | "choose" | "watch_edit" | "review_decisions" | "place_on_song". Returns the itemId.
-// place_on_song: `timeline` {audio, fromSec, toSec, beats, mode "points"|"words", marks, snapOffsetSec}.
-async function ask(root, { itemId = null, kind, title, detail = null, sequenceName = null, image = null, video = null, options = null, context = null, entries = null, timeline = null }) {
+// focus: the part of Premiere the question is about ("timeline" | "monitor" | "panel" | "effects"); the phone's live
+// mirror lights it up. place_on_song: `timeline` {audio, fromSec, toSec, beats, mode "points"|"words", marks, snapOffsetSec}.
+async function ask(root, { itemId = null, kind, title, detail = null, sequenceName = null, image = null, video = null, options = null, context = null, entries = null, timeline = null, focus = null }) {
   itemId = itemId || uuid();
   await storage.writeJson(storage.join(paths(root).items, `${itemId}.json`), {
     itemId, kind, title, detail, sequenceName, image, video, options, context, ...(entries ? { entries } : {}),
     ...(timeline ? { timeline } : {}),
+    ...(focus ? { focus } : {}),
     state: "open", createdAt: new Date().toISOString(),
   });
   return itemId;
@@ -46,4 +48,16 @@ async function answered(root) {
   return out;
 }
 
-module.exports = { ask, close, answered, readItem, paths };
+// Withdraw every open item `pred(item)` picks (questions about an edit that is gone stop showing on the phone).
+async function withdrawWhere(root, pred, outcome = "no longer applies") {
+  let n = 0;
+  for (const f of await storage.list(paths(root).items)) {
+    if (!String(f).endsWith(".json")) continue;
+    const it = await readItem(root, String(f).slice(0, -5));
+    if (!it || (it.state && it.state !== "open")) continue;
+    if (pred(it)) { await close(root, it.itemId, "withdrawn", outcome); n++; }
+  }
+  return n;
+}
+
+module.exports = { ask, close, answered, readItem, paths, withdrawWhere };

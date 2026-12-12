@@ -1389,7 +1389,7 @@ def placement_questions(params, progress=None, cancel=None):
                 "questionId": "words", "mode": "words", "key": "words", "offsetSec": 0.0,
                 "title": "Which words go on screen?",
                 "detail": (f"I picked {sum(m['on'] for m in marks)} of the {len(marks)} words sung in {song['name']}. Tick the ones you want, "
-                           "untick the rest, and fix any word I heard wrong."),
+                           "untick the rest, fix any word I heard wrong (it is fixed in the song's lyrics too), and add any word I missed."),
                 "marks": marks})
     return {"songName": song["name"], "audio": audio, "fromSec": round(start, 4), "toSec": round(end, 4),
             "beats": beats, "questions": questions}

@@ -33,7 +33,7 @@ async function askAnchorQuestions(root, { productionDir, blueprintPath, songId, 
     const detail = [`${question.why}`, lean, `${r.songName}, from ${Math.round(r.startSec)}s: ${r.differ} moment(s) differ.`,
       "Watch What you did, then pick the reading that matches it. You can add a note.", r.note, ...(r.warnings || [])]
       .filter(Boolean).join(" ");
-    await review.ask(root, { itemId, kind: "compare", title: question.text, detail, entries: r.entries,
+    await review.ask(root, { itemId, kind: "compare", focus: "timeline", title: question.text, detail, entries: r.entries,
                              context: { for: "anchor_rule", productionDir, kind: question.kind, songId } });
     sent++;
   }
@@ -87,7 +87,7 @@ async function askWordQuestions(root, { productionDir, blueprintPath, planPath, 
     const itemId = `${q.questionId}-${q.songId}`.replace(/[^A-Za-z0-9_-]/g, "_");
     const old = await review.readItem(root, itemId);
     if (old && old.state === "open") continue;
-    await review.ask(root, { itemId, kind: "choose", title: q.text, detail: q.why, options: q.options.map((o) => o.label),
+    await review.ask(root, { itemId, kind: "choose", focus: "monitor", title: q.text, detail: q.why, options: q.options.map((o) => o.label),
                              context: { for: "word_choice", productionDir, songId: q.songId, slotId: q.slotId, options: q.options } });
     sent++;
   }

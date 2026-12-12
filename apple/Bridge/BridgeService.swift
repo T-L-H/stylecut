@@ -23,6 +23,8 @@ final class BridgeService: ObservableObject {
     @Published var openReview: [ReviewItem] = []
     private var reviewTimer: Timer?
     private var reviewSignature = ""
+    /// Premiere's window for phones that watch (LiveMirror.swift).
+    lazy var live = LiveMirror(service: self)
 
     init(root: URL, pairing: PairingPayload) {
         self.review = ReviewStore(root: root)
@@ -78,7 +80,7 @@ final class BridgeService: ObservableObject {
         s.start()
     }
 
-    func ended(_ s: PeerSession) { sessions[ObjectIdentifier(s)] = nil; peers = sessions.values.compactMap(\.deviceId) }
+    func ended(_ s: PeerSession) { live.ended(s); sessions[ObjectIdentifier(s)] = nil; peers = sessions.values.compactMap(\.deviceId) }
     func note(_ s: String) { log.insert("\(Date().formatted(date: .omitted, time: .standard))  \(s)", at: 0); if log.count > 300 { log.removeLast() } }
 }
 
@@ -163,6 +165,14 @@ final class PeerSession {
                 }
                 let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
                 connection.sendMessage(.reviewMedia, ReviewMediaFrame.encode(r, bytes))
+            case .liveWatch:
+                let w = try JSONDecoder().decode(LiveWatch.self, from: data)
+                guard deviceId != nil else { return }
+                service.live.set(self, on: w.on)
+            case .shout:
+                var sh = try JSONDecoder().decode(Shout.self, from: data)
+                sh.deviceId = deviceId
+                connection.sendJSON(.shoutAck, service.live.record(sh))
             case .reviewAnswer:
                 let a = try JSONDecoder().decode(ReviewAnswer.self, from: data)
                 var answer = a

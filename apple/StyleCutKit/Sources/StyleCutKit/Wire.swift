@@ -5,6 +5,8 @@ public enum WireType: UInt32, Sendable {
     case hello = 1, manifest, manifestAck, offer, offerReply, chunk, chunkAck, complete, verified, error, ping
     // review loop (Review.swift): Bridge → phone list and media; phone → Bridge media request and answer
     case reviewList = 12, reviewMediaRequest, reviewMedia, reviewAnswer, reviewAnswerAck
+    // live mirror (Live.swift): phone → Bridge watch on/off and "something's wrong"; Bridge → phone frames and ack
+    case liveWatch = 17, liveFrame, shout, shoutAck
 }
 
 public let wireProtocolVersion = 1

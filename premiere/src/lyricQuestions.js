@@ -21,7 +21,7 @@ async function askLyricQuestions(root, { productionDir, songId, runJob, fromSec 
     if (old && old.state === "open") continue;
     const unsure = (q.unsureWords || []).length ? ` I'm least sure of: ${q.unsureWords.map((w) => `“${w}”`).join(", ")}.` : "";
     await review.ask(root, {
-      itemId, kind: "fix_text", title: "Is this what you sing?", video: q.video || undefined, options: [q.text],
+      itemId, kind: "fix_text", focus: "monitor", title: "Is this what you sing?", video: q.video || undefined, options: [q.text],
       detail: `${r.songName}, at ${q.startSec.toFixed(1)}s. Listen, then fix the words if I heard them wrong.${unsure}`,
       context: { for: "lyric_fix", productionDir, songId, index: q.index, heard: q.text },
     });

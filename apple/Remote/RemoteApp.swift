@@ -31,16 +31,16 @@ final class NotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotific
         UNUserNotificationCenter.current().delegate = self
         return true
     }
-    /// The app stays portrait; only a video playing full screen may turn sideways.
+    /// The app stays portrait; a video playing full screen may turn sideways, and the live mirror of Premiere is landscape.
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
-        OrientationLock.fullScreenVideo ? .allButUpsideDown : .portrait
+        OrientationLock.live ? .landscape : OrientationLock.fullScreenVideo ? .allButUpsideDown : .portrait
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         []   // StyleCut is open: the question already shows in the app (card / Questions badge), so no banner or sound
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         if let id = response.notification.request.content.userInfo["reviewItemId"] as? String {
-            await MainActor.run { model?.openReviewItemId = id }
+            await MainActor.run { model?.openLiveItemId = id }
         }
     }
 }
@@ -111,6 +111,9 @@ struct RootView: View {
             }
             .sheet(item: Binding(get: { model.openReviewItemId.map(ReviewSheetID.init) }, set: { model.openReviewItemId = $0?.id })) { r in
                 if let c = model.client { NavigationStack { ReviewItemView(client: c, itemId: r.id) } }
+            }
+            .fullScreenCover(item: Binding(get: { model.openLiveItemId.map(ReviewSheetID.init) }, set: { model.openLiveItemId = $0?.id })) { r in
+                if let c = model.client { LiveView(client: c, initialItem: r.id) }
             }
             .navigationDestination(for: String.self) { id in
                 ProductionView().onAppear { model.current = model.productions.first { $0.manifest.production.productionId == id } }

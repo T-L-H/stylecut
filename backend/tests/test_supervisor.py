@@ -344,3 +344,57 @@ def test_after_a_crash_a_panel_loaded_into_premiere_beta_is_loaded_again(tmp_pat
     t[0] += 90
     s.recover(observe(tmp_path, t[0], UP), True)
     assert s.recovery["phase"] == "resume"
+
+
+def _shout(tmp, note, sid="sh1", image=True):
+    d = tmp / ".backend" / "supervisor" / "shouts"
+    d.mkdir(parents=True, exist_ok=True)
+    doc = {"shoutId": sid, "note": note, "at": iso(NOW)}
+    if image:
+        (d / f"{sid}.jpg").write_bytes(b"\xff\xd8\xff shout")
+        doc["image"] = str(d / f"{sid}.jpg")
+    (d / f"{sid}.json").write_text(json.dumps(doc))
+    return d
+
+
+def test_the_editor_shouting_stop_stops_the_run(tmp_path):
+    ua = setup(tmp_path, run={**RUNNING, "runId": "run-1"}, hb=ALIVE)
+    d = _shout(tmp_path, "Stop the run")
+    s = sup(tmp_path)
+    s.tick()
+    assert json.loads((ua / "control.json").read_text())["stop"] is True
+    assert not (d / "sh1.json").exists() and (d / "handled" / "sh1.json").exists()
+    assert "Stop the run" in s.lessons()[0]["lesson"]
+
+
+def test_a_shout_gets_an_ai_look_at_the_picture_the_editor_saw(tmp_path):
+    ua = setup(tmp_path, run={**RUNNING, "runId": "run-1", "waitingFor": "r7", "waitingSince": iso(NOW - 5), "waitMs": 120000},
+               hb={**ALIVE, "acting": {"requestId": "r7", "since": iso(NOW - 5)}})
+    d = _shout(tmp_path, "Mask is off the person")
+    ai = FakeAI({"situation": "the mask outline sits on the couch", "diagnosis": "the mask point missed the performer",
+                 "action": "skip_step", "question": "", "options": [], "lesson": "", "confidence": 0.8})
+    sup(tmp_path, provider=ai).tick()
+    first = ai.calls[0]
+    assert first["images"] == [str(d / "handled" / "sh1.jpg")] and "Mask is off the person" in first["user"]
+    assert json.loads((ua / "control.json").read_text())["skip"] == "r7"
+
+
+def test_a_shout_without_ai_asks_the_phone_what_to_do(tmp_path):
+    setup(tmp_path, run={**RUNNING, "runId": "run-1"}, hb=ALIVE)
+    _shout(tmp_path, "Wrong word on screen", image=False)
+    sup(tmp_path).tick()
+    item = json.loads(next((tmp_path / ".backend" / "review" / "items").glob("sup-*.json")).read_text())
+    assert item["title"] == "You said: Wrong word on screen" and "Stop the run" in item["options"]
+
+
+def test_questions_about_an_earlier_run_are_withdrawn(tmp_path):
+    setup(tmp_path, run={**RUNNING, "runId": "run-2"}, hb=ALIVE)
+    items = tmp_path / ".backend" / "review" / "items"
+    items.mkdir(parents=True)
+    (items / "sup-old.json").write_text(json.dumps({"itemId": "sup-old", "kind": "choose", "title": "t", "state": "open",
+                                                    "createdAt": iso(NOW - 60), "context": {"for": "supervisor", "run": {"runId": "run-1"}}}))
+    (items / "sup-now.json").write_text(json.dumps({"itemId": "sup-now", "kind": "choose", "title": "t", "state": "open",
+                                                    "createdAt": iso(NOW - 60), "context": {"for": "supervisor", "run": {"runId": "run-2"}}}))
+    sup(tmp_path).tick()
+    assert json.loads((items / "sup-old.json").read_text())["state"] == "withdrawn"
+    assert json.loads((items / "sup-now.json").read_text())["state"] == "open"

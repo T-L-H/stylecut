@@ -39,6 +39,9 @@ public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
     public var entries: [ReviewEntry]?
     /// place_on_song: the part of the song the edit uses, its beats and what StyleCut proposes.
     public var timeline: SongTimeline?
+    /// Which part of Premiere the question is about ("timeline", "monitor", "panel", "effects"): the live mirror on the
+    /// phone lights it up while the question is shown.
+    public var focus: String?
 
     public init(itemId: String, kind: Kind, title: String, detail: String? = nil, createdAt: String,
                 sequenceName: String? = nil, productionName: String? = nil, image: String? = nil, video: String? = nil,
@@ -106,7 +109,11 @@ public struct PickedWord: Codable, Equatable, Sendable {
     public var start: Double
     public var text: String
     public var on: Bool
-    public init(start: Double, text: String, on: Bool) { self.start = start; self.text = text; self.on = on }
+    /// a word the creator added (StyleCut did not hear it): it joins the song's lyrics too
+    public var added: Bool?
+    public init(start: Double, text: String, on: Bool, added: Bool? = nil) {
+        self.start = start; self.text = text; self.on = on; self.added = added
+    }
 }
 
 /// One decision StyleCut observed in the master edit, with a clip of that moment (and the same moment in a generated

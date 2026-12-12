@@ -16,6 +16,7 @@ Files (all under <root>/.backend/):
                             {"stop": true, "stopReason", "stopBy", "stopAt"} ends the run after the current click (the
                             panel's Stop button and a "Stop the run" answer on the phone write the same)
   supervisor/state.json     what the supervisor thinks now (for the panel and the phone)
+  supervisor/shouts/        "Something's wrong" from the phone's live mirror ({note, at, image}): looked at at once
 """
 from __future__ import annotations
 
@@ -406,6 +407,76 @@ class Supervisor(threading.Thread):
             self.learn(f"When asked \"{item.get('title')}\" the editor answered \"{choice}\".", "phone", item.get("detail") or "")
             atomic_write_json(idir / f.name, {**item, "state": "handled", "outcome": outcome, "closedAt": _iso(self.clock())})
 
+    def tidy_questions(self, obs: dict):
+        """The supervisor's own questions about a run that is over (a newer run started, or 12 h passed) stop showing
+        on the phone (live, after run 22: 35 of them were still open)."""
+        idir = self.root / ".backend" / "review" / "items"
+        cur = obs["run"].get("runId")
+        now = self.clock()
+        for f in idir.glob("sup-*.json") if idir.exists() else []:
+            it = _read(f)
+            if not it or it.get("state", "open") != "open":
+                continue
+            rid = ((it.get("context") or {}).get("run") or {}).get("runId")
+            age = now - (_parse(it.get("createdAt")) or now)
+            if (rid and cur and rid != cur) or age > 12 * 3600:
+                atomic_write_json(f, {**it, "state": "withdrawn", "outcome": "the run it was about is over",
+                                      "closedAt": _iso(now)})
+
+    def read_shouts(self, obs: dict, sigs: list[dict]):
+        """The editor watching the live mirror on the phone said something is wrong (the editor, 2026-12-11: "if
+        something goes wrong, the user can kinda notice and shout it out"). "Stop" stops at once; otherwise the AI looks
+        at the picture the editor saw, with their words as the top warning, and acts; when it can't or sees nothing to
+        do, the phone asks what to do. Each shout becomes a lesson."""
+        sdir = self.dir / "shouts"
+        if not sdir.exists():
+            return
+        done = sdir / "handled"
+        for f in sorted(sdir.glob("*.json")):
+            sh = _read(f)
+            if sh is None:
+                continue
+            done.mkdir(exist_ok=True)
+            f.replace(done / f.name)
+            pic = Path(sh["image"]) if sh.get("image") else f.with_suffix(".jpg")
+            if pic.exists() and pic.parent == sdir:
+                pic.replace(done / pic.name)
+                sh["image"] = str(done / pic.name)
+            note = str(sh.get("note") or "").strip()
+            if not note:
+                continue
+            run = obs["run"]
+            active = run["state"] == "running" and run.get("runId") not in self.stopped
+            self.note("shout", note, shoutId=sh.get("shoutId"), step=run.get("step"), action=run.get("action"))
+            self.learn(f"The editor flagged on the live mirror: \"{note}\" (step {run.get('step')}, {run.get('action')}).",
+                       "editor", note)
+            if not active:
+                continue
+            if "stop" in note.lower():
+                self.stop_run(f"the editor said on the phone: {note}", "the editor, live on the phone")
+                continue
+            seen = {**obs, "screen": sh.get("image") if sh.get("image") and Path(sh["image"]).exists() else obs.get("screen")}
+            warn = [{"kind": "editor_says", "detail": f"The editor watching on the phone says: \"{note}\". Trust them: something is wrong. "
+                                                      "Find it in the picture and pick the action that fixes it.", "severity": "error"}]
+            self.last_ai = self.clock()
+            look = ai_look(seen, warn + sigs, self.journal_tail(), self.lessons(), self.provider())
+            if look.get("aiUsed"):
+                self.note("look", f"(editor: {note}) {look['situation']} | {look['diagnosis']} -> {look['action']}",
+                          confidence=look["confidence"])
+                if look["action"] == "stop_run" and look["confidence"] >= 0.5:
+                    # the editor saw it and the AI agrees: no need to wait for a stall
+                    self.stop_run(look["diagnosis"] or note, "the supervisor, after the editor flagged it")
+                    continue
+                if look["action"] in ("restart_bridge", "requeue_step", "skip_step"):
+                    self.act_on_look(look, obs)
+                    continue
+                q = look["question"] or f"You said: {note}"
+                self.ask(f"shout:{sh.get('shoutId')}", q, f"{look['situation']} {look['diagnosis']}".strip(),
+                         (look["options"] or ["Keep going", "Skip this step"])[:3] + ["Stop the run"], seen)
+            else:
+                self.ask(f"shout:{sh.get('shoutId')}", f"You said: {note}", "What should StyleCut do?",
+                         ["Keep going", "Skip this step", "Restart the Bridge", "Stop the run"], seen)
+
     # --- crash recovery: reopen Premiere and let the panel carry on (docs/SUPERVISOR.md, phase 2)
     def _open_project(self, path: str):
         subprocess.run(["open", "-a", "Adobe Premiere Pro 2027", path], capture_output=True)
@@ -532,6 +603,8 @@ class Supervisor(threading.Thread):
         self.read_answers()   # first: an answer can stop the run this very tick
         obs = observe(self.root, now, self.procs())
         sigs = signals(obs)
+        self.tidy_questions(obs)
+        self.read_shouts(obs, sigs)   # the editor's "something's wrong" from the phone comes before routine looks
         run = obs["run"]
         acted = []
         # a run stopped here stays stopped (no crash recovery) even before the panel writes "cancelled"

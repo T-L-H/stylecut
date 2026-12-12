@@ -48,3 +48,18 @@ def test_tapped_impacts_replace_the_bar_rule():
     # an empty answer means no impact at all
     none = wordplan.plan(r, wordplan.sung_words(new, 20, 31), TGT, 20.0, 31.0, emphasis_times=[])
     assert not [e for e in none["events"] if e["kind"] == "emphasis" and e.get("anchoredTo") == "bar start"]
+
+
+def test_retyped_and_added_words_fix_the_songs_lyrics(tmp_path):
+    from stylecut.util import atomic_write_json, read_json
+    lp = tmp_path / "Metadata" / "Lyrics" / "s1.json"
+    atomic_write_json(lp, {"lines": [{"text": "get me any courage", "words": [
+        {"text": "get", "start": 1.0, "end": 1.2}, {"text": "me", "start": 1.2, "end": 1.4},
+        {"text": "any", "start": 1.4, "end": 1.6}, {"text": "courage", "start": 1.6, "end": 2.0}]}]})
+    r = placements.save_words(tmp_path, "s1", [{"start": 1.4, "text": "IN", "on": False}, {"start": 1.6, "text": "CARDS", "on": True},
+                                               {"start": 1.0, "text": "GET", "on": False},
+                                               {"start": 2.1, "text": "NOW", "on": True, "added": True}])
+    assert r["lyrics"] == {"fixed": 2, "added": 1}
+    line = read_json(lp)["lines"][0]
+    assert line["text"] == "get me in cards now" and line["words"][2]["heard"] == "any"
+    assert [w["text"] for w in r["picked"]] == ["CARDS", "NOW"]

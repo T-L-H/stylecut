@@ -25,6 +25,7 @@ test("impacts and words go to the phone on the song's timeline; taps and picks a
   const imp = await review.readItem(root, "place-song-abc-emphasis");
   assert.strictEqual(imp.kind, "place_on_song");
   assert.deepStrictEqual([imp.timeline.mode, imp.timeline.audio, imp.timeline.marks.length, imp.timeline.snapOffsetSec], ["points", "place-a.mp4", 2, -0.007]);
+  assert.strictEqual(imp.focus, "timeline");
   // open questions are not sent twice
   assert.strictEqual(await askPlacementQuestions(root, { productionDir: "/p", songId: "song-abcdefgh", planPath: "/plan.json", runJob }), 0);
   const out = await handlePlacementAnswer(root, imp, { choice: "save", times: [19.0, 22.1] }, runJob);

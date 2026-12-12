@@ -784,6 +784,15 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
   let textMisses = 0;
   const prevRuns = runState && runState.resumes ? runState.resumes : 0;
   runState = null;
+  // A new run on another sequence: the mask questions of earlier runs are about edits that are gone (live, after run
+  // 22: 54 of them were still open on the phone).
+  if (!resume) {
+    const mine = new Set([result.sequenceId, ...(result.nestSequenceIds || [])]);
+    await safe(() => review.withdrawWhere(root, (it) => {
+      const c = it.context || {};
+      return (c.for === "mask_check" || c.for === "object_mask") && c.sequenceId && !mine.has(c.sequenceId);
+    }, "a newer run replaced this edit"), 0);
+  }
   await journal(root, { runId: uuid(), state: "running", startedAt: new Date().toISOString(), sequenceId: result.sequenceId,
                         steps: items.length, step: 0, resumed: !!resume, resumes: resume ? prevRuns + 1 : 0 });
   await checkpoint(root, proj, result, referenceSequenceId, resumeInfo);
@@ -1112,11 +1121,11 @@ async function askAboutMask(root, u, res, where) {
                     atSec: u.atSec, endSec: u.endSec, frameSec: where.frameSec, tracking: u.tracking || null,
                     assignTo: u.assignTo || null, referenceSequenceIds: where.referenceSequenceIds };
   if (!res.maskSeen) {
-    u.reviewItemId = await review.ask(root, { kind: "tap_subject", title: "Tap the performer for the Object Mask",
+    u.reviewItemId = await review.ask(root, { kind: "tap_subject", focus: "monitor", title: "Tap the performer for the Object Mask",
       detail: `${u.name}: StyleCut could not find the performer on this frame.`, sequenceName: where.sequenceName,
       image: res.frameImage, context: { ...context, for: "object_mask" } });
   } else {
-    u.reviewItemId = await review.ask(root, { kind: "confirm", title: "Is the mask on the performer?",
+    u.reviewItemId = await review.ask(root, { kind: "confirm", focus: "monitor", title: "Is the mask on the performer?",
       detail: `${u.name}: ${res.tracked ? "masked and tracked" : "masked (not tracked)"} — the red area is the mask.`,
       sequenceName: where.sequenceName, image: res.frameImage, context: { ...context, for: "mask_check" } });
   }

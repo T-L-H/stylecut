@@ -501,3 +501,22 @@ final class MonitorFindTests: XCTestCase {
         XCTAssertNil(MonitorFind.picture(rgba: px, width: 100, height: 100, left: 0, top: 0, right: 99, bottom: 99, aspect: nil))
     }
 }
+
+final class LiveTests: XCTestCase {
+    func testLiveFrameRoundTrip() throws {
+        let info = LiveFrameInfo(at: "2026-12-11T06:00:00Z", width: 1100, height: 650, premiere: true, status: "Step 3 of 56",
+                                 running: true, areas: LiveFrame.areas(monitor: UIRect(x: 0.42, y: 0.08, width: 0.12, height: 0.36)))
+        let (back, jpeg) = try XCTUnwrap(LiveFrame.decode(LiveFrame.encode(info, Data([1, 2, 3]))))
+        XCTAssertEqual(back, info)
+        XCTAssertEqual(jpeg, Data([1, 2, 3]))
+        XCTAssertEqual(back.areas["monitor"]?.x, 0.42)
+        XCTAssertNotNil(back.areas["timeline"])
+        // a calibration outside the window is not used
+        XCTAssertEqual(LiveFrame.areas(monitor: UIRect(x: 0.9, y: 0.1, width: 0.5, height: 0.5))["monitor"]?.x, 0.30)
+    }
+
+    func testShoutNeedsWords() {
+        XCTAssertNotNil(Shout(note: "  ", at: "x").refusalReason)
+        XCTAssertNil(Shout(note: "Wrong word on screen", at: "x").refusalReason)
+    }
+}
