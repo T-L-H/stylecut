@@ -25,6 +25,7 @@ targets:
         CODE_SIGN_STYLE: Automatic
         # Apple push (questions while StyleCut is not open): aps-environment
         CODE_SIGN_ENTITLEMENTS: Remote/Remote.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
