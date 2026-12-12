@@ -806,9 +806,20 @@ async function generateAll(prog) {
     const ready = S.plans.filter((p) => p.plan && !p.plan.empty);
     let i = 0;
     for (const p of ready) {
+      const before = p.result && p.result.sequenceId;
+      const beforeNests = (p.result && p.result.nestSequenceIds) || [];
       const res = await generate(S.dir, p.plan, S.blueprint, { open: true,
         onProgress: (x, step) => prog((i + x) / ready.length, step ? `${songName(p.songId)}: ${step}` : undefined) });
       p.result = res;
+      p.approval = null;
+      // questions about this song's previous build (approve it, masks on it, "like this?") no longer apply (live Full
+      // Test, 2026-12-12: 71 old questions stayed open on the phone)
+      if (before && res && res.sequenceId && before !== res.sequenceId) {
+        const root = S.settings.root || deriveRoot(S.dir);
+        const gone = new Set([before, ...beforeNests]);
+        if (root) await require("./src/review").withdrawWhere(root, (it) => gone.has((it.context || {}).sequenceId),
+          "a newer version of this song replaced this edit").catch(() => 0);
+      }
       const b = await backend();
       await b.run("record_generation", { productionDir: S.dir, planId: p.plan.planId, result: { ...res, generatedId: uuid() } });
       i += 1;
@@ -1011,13 +1022,16 @@ function askAnchorsInBackground(songId, planPaths, tries = 0) {
   const aq = require("./src/anchorQuestions");
   const runJob = async (name, params) => (await backend()).run(name, params);
   const blueprintPath = S.reference.blueprintPath;
+  const masterHasWords = ((S.blueprint && S.blueprint.slots) || []).some((x) => x.role === "text");
   task("Phone questions", async (prog) => {
     prog(0.1, "Making previews of each reading in Premiere");
     let n = await aq.askAnchorQuestions(root, { productionDir: S.dir, blueprintPath, songId, runJob,
                                                 premiere: premierePreviewMaker(root, runJob) });
     for (const planPath of planPaths || []) {
       const plan = await storage.readJson(planPath).catch(() => null);
-      if (plan && plan.targetSongId) {
+      // lyrics only matter when the creator put words on screen (live Full Test, 2026-12-12: 12 "Is this what you
+      // sing?" questions for a master with no text)
+      if (plan && plan.targetSongId && masterHasWords) {
         const span = (plan.placements || []).map((x) => x.targetEndSec || x.endSec || 0);
         const lq = await require("./src/lyricQuestions").askLyricQuestions(root, { productionDir: S.dir, songId: plan.targetSongId, runJob,
           fromSec: 0, toSec: span.length ? Math.max(...span) : null });

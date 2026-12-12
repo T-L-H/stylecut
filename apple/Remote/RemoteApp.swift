@@ -150,6 +150,9 @@ struct ProductionView: View {
         return !p.manifest.songs.isEmpty || model.plansBroll(p.manifest.production.productionId)
     }
     var body: some View {
+        // the approval banner sits above the tabs, so it never covers a tab's own content (it did as a safe-area inset)
+        VStack(spacing: 0) {
+        if let c = model.client { ApprovalBanner(client: c) }
         TabView(selection: $tab) {
             Group {
                 if ready { RecordView() } else { SetupFirstView() }
@@ -157,6 +160,7 @@ struct ProductionView: View {
             MatrixView().tabItem { Label("Progress", systemImage: "square.grid.3x3") }.tag("progress")
             TakesView().tabItem { Label("Takes", systemImage: "film") }.tag("takes")
             TransfersView().tabItem { Label("Mac", systemImage: "desktopcomputer") }.tag("mac")
+        }
         }
         .navigationTitle(model.current?.manifest.production.name ?? "")
         .navigationBarTitleDisplayMode(.inline)

@@ -18,8 +18,8 @@ struct ReviewEntrySection: View {
                 HStack {
                     Label("Questions from Premiere", systemImage: "questionmark.bubble")
                     Spacer()
-                    if !client.reviewItems.isEmpty {
-                        Text("\(client.reviewItems.count)").font(.caption.bold()).padding(.horizontal, 8).padding(.vertical, 2)
+                    if ReviewGroups(client.reviewItems).current > 0 {
+                        Text("\(ReviewGroups(client.reviewItems).current)").font(.caption.bold()).padding(.horizontal, 8).padding(.vertical, 2)
                             .background(Capsule().fill(.orange))
                     }
                 }
@@ -35,9 +35,35 @@ struct ReviewEntrySection: View {
     }
 }
 
+/// The phone's questions sorted for the list: approvals of finished edits first, then questions from the last day,
+/// then the rest (folded away).
+struct ReviewGroups {
+    var approvals: [ReviewItem] = [], recent: [ReviewItem] = [], older: [ReviewItem] = []
+    /// What the Questions badge counts: older questions are folded away, so they don't count.
+    var current: Int { approvals.count + recent.count }
+    init(_ items: [ReviewItem], now: Date = Date()) {
+        let iso = ISO8601DateFormatter(), frac = ISO8601DateFormatter()
+        frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let cutoff = now.addingTimeInterval(-86_400)
+        for it in items where it.itemId.hasPrefix("walkthrough-") == false && it.itemId.hasPrefix("e2e-") == false {
+            let at = frac.date(from: it.createdAt) ?? iso.date(from: it.createdAt) ?? now
+            if it.kind == .watchEdit && at >= cutoff { approvals.append(it) }
+            else if at >= cutoff { recent.append(it) }
+            else { older.append(it) }
+        }
+    }
+}
+
 struct ReviewListView: View {
     @ObservedObject var client: TransferClient
     @State private var notificationsAllowed: Bool?
+    @State private var showOlder = false
+
+    func rows(_ items: [ReviewItem]) -> some View {
+        ForEach(items) { it in
+            NavigationLink(value: ReviewRoute.item(it.itemId)) { ReviewRow(client: client, item: it) }
+        }
+    }
     var body: some View {
         List {
             if notificationsAllowed == false || notificationsAllowed == nil {
@@ -54,8 +80,18 @@ struct ReviewListView: View {
                 ContentUnavailableView("No questions", systemImage: "checkmark.circle",
                                        description: Text(client.connected ? "Premiere has nothing to ask right now." : client.status))
             }
-            ForEach(client.reviewItems) { it in
-                NavigationLink(value: ReviewRoute.item(it.itemId)) { ReviewRow(client: client, item: it) }
+            let g = ReviewGroups(client.reviewItems)
+            if !g.approvals.isEmpty {
+                Section("Ready to approve") { rows(g.approvals) }
+            }
+            if !g.recent.isEmpty {
+                Section(g.approvals.isEmpty ? "" : "Questions") { rows(g.recent) }
+            }
+            if !g.older.isEmpty {
+                // live Full Test (2026-12-12): 71 questions from earlier runs buried the one approval that mattered
+                Section {
+                    DisclosureGroup("Older questions (\(g.older.count))", isExpanded: $showOlder) { rows(g.older) }
+                } footer: { Text("Asked more than a day ago. Premiere may not need them any more.") }
             }
         }
         .navigationTitle("Questions")
@@ -470,6 +506,38 @@ struct WalkthroughGuide: View {
             let ack = await client.answer(a)
             sending = false
             if ack.ok { note = ""; rejecting = false; client.reviewItems.removeAll { $0.itemId == s.itemId } } else { error = ack.reason ?? "The Mac did not take the answer." }
+        }
+    }
+}
+
+
+/// Inside a production: a finished edit waiting for approval shows at the top of every tab (live Full Test,
+/// 2026-12-12: the approval was only under Productions › Questions from Premiere, so it was easy to miss).
+struct ApprovalBanner: View {
+    @ObservedObject var client: TransferClient
+    @EnvironmentObject var model: RemoteModel
+    var body: some View {
+        // only this production's edits (questions asked before they carried a production name show everywhere)
+        let here = model.current?.manifest.production.name
+        let waiting = ReviewGroups(client.reviewItems).approvals.filter { $0.productionName == nil || $0.productionName == here }
+        if let first = waiting.first {
+            Button { model.openReviewItemId = first.itemId } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "play.rectangle.fill").foregroundStyle(Theme.accent)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(waiting.count == 1 ? "An edit is ready to approve" : "\(waiting.count) edits are ready to approve")
+                            .font(.subheadline.weight(.semibold))
+                        Text(first.sequenceName ?? first.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                    Text("Watch").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent)
+                }
+                .padding(12)
+                .background(Theme.surface2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal).padding(.vertical, 6)
+            .accessibilityHint("Opens the edit so you can approve it or say what should change")
         }
     }
 }
