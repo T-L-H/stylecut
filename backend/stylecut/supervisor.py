@@ -121,7 +121,7 @@ def observe(root: Path, now: float, procs: dict) -> dict:
                    "screenAgeSec": round(now - screen.stat().st_mtime, 1) if screen.exists() else None},
         "inbox": inbox,
         "run": {"state": run.get("state"), "step": run.get("step"), "steps": run.get("steps"), "action": run.get("action"),
-                "slotId": run.get("slotId"), "atSec": run.get("atSec"), "runId": run.get("runId"),
+                "slotId": run.get("slotId"), "atSec": run.get("atSec"), "runId": run.get("runId"), "paused": bool(run.get("paused")),
                 "updatedAgeSec": round(now - run_upd, 1) if run_upd else None,
                 "waitingFor": waiting, "waitingSec": round(now - waiting_since, 1) if waiting and waiting_since else None,
                 "waitMs": run.get("waitMs"), "recent": (run.get("done") or [])[-5:],
@@ -172,7 +172,8 @@ def signals(obs: dict) -> list[dict]:
     recent = run["recent"]
     if len(recent) >= 3 and all(s in ("failed", "unverified", "needs_user") for s in recent[-3:]):
         add("failures_in_a_row", f"the last 3 steps ended {', '.join(recent[-3:])}")
-    if (run["updatedAgeSec"] or 0) > 900 and not br["acting"]:
+    # paused on purpose (the editor is watching the timeline on the phone) is not a stall
+    if (run["updatedAgeSec"] or 0) > 900 and not br["acting"] and not run.get("paused"):
         add("run_stalled", f"the panel has not moved for {run['updatedAgeSec']:.0f} s")
     if br["frontApp"] and "Premiere" not in br["frontApp"] and br["acting"]:
         add("premiere_not_front", f"{br['frontApp']} is in front while the Bridge acts", "info")
@@ -450,32 +451,53 @@ class Supervisor(threading.Thread):
             self.note("shout", note, shoutId=sh.get("shoutId"), step=run.get("step"), action=run.get("action"))
             self.learn(f"The editor flagged on the live mirror: \"{note}\" (step {run.get('step')}, {run.get('action')}).",
                        "editor", note)
-            if not active:
-                continue
-            if "stop" in note.lower():
+            if active and "stop" in note.lower():
                 self.stop_run(f"the editor said on the phone: {note}", "the editor, live on the phone")
+                self.reply(note, "Stopping the run after the current click.")
                 continue
-            seen = {**obs, "screen": sh.get("image") if sh.get("image") and Path(sh["image"]).exists() else obs.get("screen")}
-            warn = [{"kind": "editor_says", "detail": f"The editor watching on the phone says: \"{note}\". Trust them: something is wrong. "
-                                                      "Find it in the picture and pick the action that fixes it.", "severity": "error"}]
-            self.last_ai = self.clock()
-            look = ai_look(seen, warn + sigs, self.journal_tail(), self.lessons(), self.provider())
-            if look.get("aiUsed"):
-                self.note("look", f"(editor: {note}) {look['situation']} | {look['diagnosis']} -> {look['action']}",
-                          confidence=look["confidence"])
-                if look["action"] == "stop_run" and look["confidence"] >= 0.5:
-                    # the editor saw it and the AI agrees: no need to wait for a stall
-                    self.stop_run(look["diagnosis"] or note, "the supervisor, after the editor flagged it")
-                    continue
-                if look["action"] in ("restart_bridge", "requeue_step", "skip_step"):
-                    self.act_on_look(look, obs)
-                    continue
-                q = look["question"] or f"You said: {note}"
-                self.ask(f"shout:{sh.get('shoutId')}", q, f"{look['situation']} {look['diagnosis']}".strip(),
-                         (look["options"] or ["Keep going", "Skip this step"])[:3] + ["Stop the run"], seen)
-            else:
+            self.fix_from_shout(sh, note, obs, active)
+
+    def reply(self, note: str, text: str, **extra):
+        """What StyleCut says back to the editor; the live mirror on the phone shows it (supervisor/replies)."""
+        d = self.dir / "replies"
+        d.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(d / "latest.json", {"at": _iso(self.clock()), "note": note, "reply": text, **extra})
+
+    def fix_from_shout(self, sh: dict, note: str, obs: dict, active: bool):
+        """The editor typed what is wrong: the AI turns it into fixes StyleCut can make (fixes.py). Skip, restart and
+        stop happen here; word and step fixes go to the panel (uiassist/fixes/<id>.json), which redoes those steps
+        (during the run, or in a short pass after it). When the AI can't, the phone asks what to do."""
+        from . import fixes
+        self.last_ai = self.clock()
+        fx = fixes.plan_fix(self.root, note, sh.get("image"), self.provider())
+        run = obs["run"]
+        seen = {**obs, "screen": sh.get("image") if sh.get("image") and Path(sh["image"]).exists() else obs.get("screen")}
+        if not fx["available"]:
+            self.reply(note, f"I can't fix it myself right now ({fx['reply'][:120]}).")
+            if active:
                 self.ask(f"shout:{sh.get('shoutId')}", f"You said: {note}", "What should StyleCut do?",
                          ["Keep going", "Skip this step", "Restart the Bridge", "Stop the run"], seen)
+            return
+        self.note("fix", f"(editor: {note}) {fx['reply']} -> {[a['type'] for a in fx['actions']]}")
+        for a in fx["actions"]:
+            if a["type"] == "stop_run" and active:
+                self.stop_run(f"the editor said on the phone: {note}", "the editor, live on the phone")
+            elif a["type"] == "skip_step" and active and run.get("waitingFor"):
+                self.skip(run["waitingFor"], f"the editor said on the phone: {note}")
+            elif a["type"] == "restart_bridge":
+                self.restart_bridge(f"the editor said on the phone: {note}")
+        panel = [a for a in fx["actions"] if a["type"] in fixes.STEP_TYPES or a["type"] == "move_places"]
+        if panel:
+            d = self.ua / "fixes"
+            d.mkdir(parents=True, exist_ok=True)
+            fid = str(sh.get("shoutId") or uuid.uuid4())
+            atomic_write_json(d / f"{fid}.json", {"fixId": fid, "note": note, "reply": fx["reply"], "actions": panel,
+                                                  "info": fx.get("info") or {}, "at": _iso(self.clock())})
+        self.reply(note, fx["reply"] or ("On it." if fx["understood"] else "I could not tell what to change."),
+                   understood=fx["understood"], actions=[a["type"] for a in fx["actions"]])
+        if not fx["understood"] and active:
+            self.ask(f"shout:{sh.get('shoutId')}", f"You said: {note}", fx["reply"] or "What should StyleCut do?",
+                     ["Keep going", "Skip this step", "Restart the Bridge", "Stop the run"], seen)
 
     # --- crash recovery: reopen Premiere and let the panel carry on (docs/SUPERVISOR.md, phase 2)
     def _open_project(self, path: str):

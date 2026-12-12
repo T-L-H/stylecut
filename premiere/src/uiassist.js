@@ -477,7 +477,8 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
     if (u.keepEditorSize && tp && u.fitStart) {
       await restoreFit(proj, tp, u.fitStart);
       box = await measure();
-      u.sizeNote = "the watcher saw the fitted word wrong twice, so it is left at the editor's own size: check it";
+      u.sizeNote = u.sizeByEditor ? "put back at the editor's own size, as asked on the phone"
+                                  : "the watcher saw the fitted word wrong twice, so it is left at the editor's own size: check it";
     } else if (fit && tp && Math.abs(fit - 1) > 0.02) {
       const animated = await safe(() => tp.scale.isTimeVarying(), false);
       let now = await paramNumber(tp.scale);
@@ -768,7 +769,7 @@ async function pendingResume(root) {
   return cp;
 }
 
-async function runPass(root, result, plan, referenceSequenceId, { onProgress, signal, askPhone = true, chooseWords = null, watchStep = null, resume = false, resumeInfo = null } = {}) {
+async function runPass(root, result, plan, referenceSequenceId, { onProgress, signal, askPhone = true, chooseWords = null, watchStep = null, resume = false, resumeInfo = null, runJob = null } = {}) {
   const proj = await P.project();
   // Never the reference or any of its nested sequences (nests: each entry names the copied sequence it lives in).
   const refs = new Set([referenceSequenceId, ...(result.referenceSequenceIds || [])]);
@@ -794,7 +795,9 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
     }, "a newer run replaced this edit"), 0);
   }
   await journal(root, { runId: uuid(), state: "running", startedAt: new Date().toISOString(), sequenceId: result.sequenceId,
-                        steps: items.length, step: 0, resumed: !!resume, resumes: resume ? prevRuns + 1 : 0 });
+                        steps: items.length, step: 0, resumed: !!resume, resumes: resume ? prevRuns + 1 : 0, paused: false });
+  // the timelines this run works on, for "Watch timeline" on the phone
+  await journal(root, { sequences: await safe(() => require("./watchTimeline").sequencesOf(proj, result), []) });
   await checkpoint(root, proj, result, referenceSequenceId, resumeInfo);
   try {
   // masks made earlier (before a crash, or in an earlier run) but not on Opacity yet, and no mask left to make: move
@@ -810,8 +813,11 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
       items.length = 0;
     }
   }
-  for (let i = 0; i < items.length; i++) {
+  for (let i = 0; ; i++) {
     if (signal && signal.aborted) break;
+    // between two steps (and once after the last): the editor's fixes and "Watch timeline" from the phone
+    if (root) await safe(() => require("./watchTimeline").betweenSteps(root, { proj, result, items, index: i, signal, runJob, journal }), null);
+    if (i >= items.length || (signal && signal.aborted)) break;
     const u = items[i];
     await journal(root, { step: i + 1, action: u.action, slotId: u.slotId, atSec: u.atSec, stepSince: new Date().toISOString(),
                           waitingFor: null, done: items.slice(0, i).map((x) => x.status) });
@@ -1196,6 +1202,10 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
       if (!runJob) continue;
       try { lines.push((await require("./placementQuestions").handlePlacementAnswer(root, item, answer, runJob)).line); }
       catch (e) { await review.close(root, item.itemId, "handled", `failed: ${e.message}`); lines.push(`Placement: ${e.message}`); }
+      continue;
+    }
+    if (ctx.for === "watch") {
+      lines.push((await require("./watchTimeline").handleWatchAnswer(root, item, answer, runJob)).line);
       continue;
     }
     if (ctx.for === "clip_reuse") {

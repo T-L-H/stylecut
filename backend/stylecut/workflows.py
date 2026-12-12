@@ -1713,3 +1713,13 @@ def word_plan(params, progress=None, cancel=None):
 
 
 REGISTRY["word_plan"] = word_plan
+
+
+def fix_from_note(params, progress=None, cancel=None):
+    """params: root, note [, image]. The editor typed what is wrong (after watching the timeline): the fixes StyleCut
+    can make for it (fixes.py). Returns {available, understood, reply, actions, info}; nothing changes here."""
+    from . import fixes
+    return fixes.plan_fix(Path(params["root"]), str(params.get("note") or "").strip(), params.get("image"))
+
+
+REGISTRY["fix_from_note"] = fix_from_note

@@ -375,6 +375,21 @@ final class UIAssistTests: XCTestCase {
         XCTAssertEqual(it.mediaNames, ["m.mp4", "h.mp4", "b.mp4"])
     }
 
+    func testWatchProgress() throws {
+        let json = #"{"itemId":"watch-r1","kind":"watch_progress","title":"movinoug so far","createdAt":"2026-12-12T00:00:00Z","state":"open","video":"watch-r1.mp4"}"#
+        let it = try JSONDecoder().decode(ReviewItem.self, from: Data(json.utf8))
+        XCTAssertEqual(it.choices, ["resume", "fix"])
+        let at = "2026-12-12T00:00:01Z"
+        XCTAssertNil(ReviewAnswer(itemId: "watch-r1", choice: "resume", answeredAt: at).refusalReason(for: it))
+        XCTAssertEqual(ReviewAnswer(itemId: "watch-r1", choice: "fix", answeredAt: at).refusalReason(for: it), "say what's wrong")
+        XCTAssertEqual(WatchTimelineRequest(requestId: "r1", at: at).itemId, it.itemId)
+        let info = LiveFrameInfo(at: at, width: 1, height: 1, premiere: true, status: "Paused", running: true, areas: [:],
+                                 sequences: [LiveSequence(sequenceId: "s", name: "movinoug - StyleCut")], paused: true,
+                                 reply: LiveReply(at: at, note: "n", reply: "Retyping COUCH."))
+        let (back, jpg) = try XCTUnwrap(LiveFrame.decode(LiveFrame.encode(info, Data([1, 2]))))
+        XCTAssertEqual(back, info); XCTAssertEqual(jpg, Data([1, 2]))
+    }
+
     func testLikeThis() throws {
         let json = #"{"itemId":"like-1","kind":"like_this","title":"Like this?","createdAt":"2026-12-12T00:00:00Z","state":"open","entries":[{"id":"master","kind":"Your edit","title":"t","video":"like-master.mp4"},{"id":"yours","kind":"Like this?","title":"t","video":"like-2.mp4"}]}"#
         let it = try JSONDecoder().decode(ReviewItem.self, from: Data(json.utf8))

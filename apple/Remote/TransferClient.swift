@@ -22,6 +22,7 @@ final class TransferClient: ObservableObject {
     @Published var liveReceivedAt: Date?
     private(set) var watchingLive = false
     private var shoutWaiters: [String: CheckedContinuation<ShoutAck, Never>] = [:]
+    private var watchWaiters: [String: CheckedContinuation<WatchTimelineAck, Never>] = [:]
 
     private var browser: NWBrowser?
     private var connection: NWConnection?
@@ -158,6 +159,9 @@ final class TransferClient: ObservableObject {
                 liveReceivedAt = Date()
             }
             return
+        case .watchTimelineAck:
+            if let a = try? JSONDecoder().decode(WatchTimelineAck.self, from: data) { watchWaiters.removeValue(forKey: a.requestId)?.resume(returning: a) }
+            return
         case .shoutAck:
             if let a = try? JSONDecoder().decode(ShoutAck.self, from: data) { shoutWaiters.removeValue(forKey: a.shoutId)?.resume(returning: a) }
             return
@@ -291,6 +295,18 @@ final class TransferClient: ObservableObject {
             shoutWaiters[s.shoutId] = c
             conn.sendJSON(.shout, s)
         }
+    }
+
+    /// "Watch timeline": the run pauses at the next step and Premiere exports the timeline; the video comes back as the
+    /// question `request.itemId`.
+    func watchTimeline(_ sequenceId: String?) async -> (WatchTimelineRequest, WatchTimelineAck) {
+        let r = WatchTimelineRequest(sequenceId: sequenceId, at: ISO8601DateFormatter().string(from: Date()))
+        guard let conn = connection, connected else { return (r, WatchTimelineAck(requestId: r.requestId, ok: false, reason: "not connected to the Mac")) }
+        let ack = await withCheckedContinuation { c in
+            watchWaiters[r.requestId] = c
+            conn.sendJSON(.watchTimeline, r)
+        }
+        return (r, ack)
     }
 
     /// Sends the answer and waits for the Bridge to record it.

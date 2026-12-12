@@ -837,7 +837,8 @@ function uiAssistTask(p, { resume = false, referenceSequenceId = S.reference && 
     const root = S.settings.root || deriveRoot(S.dir);
     // The watcher: Claude looks at the Bridge's picture of each step the rules could not verify (when ai.json allows it).
     const watch = async (steps) => (await backend()).run("watch_steps", { root, steps });
-    await runUIAssist(root, p.result, p.plan, referenceSequenceId, { onProgress: prog, chooseWords, watch, resume,
+    const runJob = async (name, params) => (await backend()).run(name, params);
+    await runUIAssist(root, p.result, p.plan, referenceSequenceId, { onProgress: prog, chooseWords, watch, resume, runJob,
                                                                      resumeInfo: { productionDir: S.dir, songId: p.songId, planId: (p.plan && p.plan.planId) || p.planId } });
     refreshUnfinished();
     const stopped = p.result.uiAssist.find((u) => /^stopped/.test(u.detail || ""));
@@ -1178,6 +1179,7 @@ function watchPhoneAnswers() {
   setInterval(async () => {
     const root = S.settings && (S.settings.root || (S.dir && deriveRoot(S.dir)));
     if (!root || S.busy) return;
+    if (await idleWatchAndFixes(root)) return;
     let pending;
     try { pending = await require("./src/review").answered(root); } catch (e) { return; }
     if (!pending.length) return;
@@ -1203,6 +1205,42 @@ function watchPhoneAnswers() {
       if (lines.length) toast(lines.join(" · "));
     });
   }, 5000);
+}
+
+// No run on: "Watch timeline" from the phone exports the last run's timeline (no pause needed), and the editor's typed
+// fixes are made in a short pass of only those steps. Returns true when it started something.
+async function idleWatchAndFixes(root) {
+  const wt = require("./src/watchTimeline");
+  if (!(await wt.hasWork(root))) return false;
+  const runJob = async (name, params) => (await backend()).run(name, params);
+  const last = await wt.lastRun(root);
+  const req = await wt.takeRequest(root);
+  if (req) {
+    task("Watch timeline", async () => {
+      const result = (last && last.result) || ((S.plans.slice().reverse().find((x) => x.result) || {}).result);
+      await wt.serveWatch(root, req, { proj: await require("./src/ppro").project(), result, runJob, inRun: false });
+    });
+    return true;
+  }
+  const fixes = await wt.takeFixes(root);
+  if (!fixes.length) return false;
+  const changed = [], said = [];
+  for (const fx of fixes) {
+    const r = last && last.result ? wt.applyFix(last.result, fx) : { changed: [], places: fx.actions.some((a) => a.type === "move_places"), lines: [] };
+    changed.push(...r.changed);
+    const pl = r.places ? await wt.applyPlaces(root, fx, runJob).catch((e) => e.message) : null;
+    said.push([fx.reply, r.changed.length ? `Redoing: ${r.lines.join(", ")}.` : "", pl || ""].filter(Boolean).join(" "));
+  }
+  await wt.reply(root, fixes.map((f) => f.note).join(" / "), said.join(" "));
+  if (!changed.length || !last) return false;
+  if (last.productionDir && last.productionDir !== S.dir) { try { await loadProduction(last.productionDir); } catch (e) { return false; } }
+  let p = S.plans.find((x) => x.songId === last.songId);
+  if (!p) { p = { songId: last.songId, planId: last.planId, plan: null }; S.plans.push(p); }
+  if (!p.planId) p.planId = last.planId;
+  p.result = last.result;
+  toast(`Fixing from your phone: ${changed.length} step(s).`);
+  uiAssistTask(p, { resume: true, referenceSequenceId: last.referenceSequenceId });
+  return true;
 }
 
 // The Bridge writes Production.json when media arrives; UXP has no native watchers, so poll its mtime.

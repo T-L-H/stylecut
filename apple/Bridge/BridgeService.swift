@@ -173,6 +173,11 @@ final class PeerSession {
                 var sh = try JSONDecoder().decode(Shout.self, from: data)
                 sh.deviceId = deviceId
                 connection.sendJSON(.shoutAck, service.live.record(sh))
+            case .watchTimeline:
+                guard deviceId != nil else { return }
+                var r = try JSONDecoder().decode(WatchTimelineRequest.self, from: data)
+                r.deviceId = deviceId
+                connection.sendJSON(.watchTimelineAck, service.live.watch(r))
             case .reviewAnswer:
                 let a = try JSONDecoder().decode(ReviewAnswer.self, from: data)
                 var answer = a

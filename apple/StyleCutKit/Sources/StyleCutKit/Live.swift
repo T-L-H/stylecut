@@ -23,10 +23,51 @@ public struct LiveFrameInfo: Codable, Equatable, Sendable {
     public var status: String?              // "Step 12 of 56 · word RATHER"
     public var running: Bool
     public var areas: [String: UIRect]      // "timeline", "monitor", "panel", "effects"
-    public init(at: String, width: Int, height: Int, premiere: Bool, status: String?, running: Bool, areas: [String: UIRect]) {
+    /// The timelines the run works on (its sequence and the nested ones), for "Watch timeline".
+    public var sequences: [LiveSequence]?
+    /// The run is paused (the editor is watching the timeline).
+    public var paused: Bool?
+    /// What StyleCut last said back to the editor ("Something's wrong", a fix), shown for a while on the phone.
+    public var reply: LiveReply?
+    public init(at: String, width: Int, height: Int, premiere: Bool, status: String?, running: Bool, areas: [String: UIRect],
+                sequences: [LiveSequence]? = nil, paused: Bool? = nil, reply: LiveReply? = nil) {
         self.at = at; self.width = width; self.height = height; self.premiere = premiere; self.status = status
-        self.running = running; self.areas = areas
+        self.running = running; self.areas = areas; self.sequences = sequences; self.paused = paused; self.reply = reply
     }
+}
+
+public struct LiveSequence: Codable, Equatable, Sendable, Identifiable {
+    public var sequenceId: String
+    public var name: String
+    public var id: String { sequenceId }
+    public init(sequenceId: String, name: String) { self.sequenceId = sequenceId; self.name = name }
+}
+
+public struct LiveReply: Codable, Equatable, Sendable {
+    public var at: String
+    public var note: String?
+    public var reply: String
+    public init(at: String, note: String?, reply: String) { self.at = at; self.note = note; self.reply = reply }
+}
+
+/// Phone → Bridge: "Watch timeline" — the panel pauses the run at the next step, exports `sequenceId` (nil: the run's
+/// own timeline) and asks a "watch_progress" question with the video (itemId "watch-<requestId>").
+public struct WatchTimelineRequest: Codable, Equatable, Sendable {
+    public var requestId: String
+    public var sequenceId: String?
+    public var at: String
+    public var deviceId: String?
+    public init(requestId: String = UUID().uuidString, sequenceId: String? = nil, at: String, deviceId: String? = nil) {
+        self.requestId = requestId; self.sequenceId = sequenceId; self.at = at; self.deviceId = deviceId
+    }
+    public var itemId: String { "watch-\(requestId)" }
+}
+
+public struct WatchTimelineAck: Codable, Equatable, Sendable {
+    public var requestId: String
+    public var ok: Bool
+    public var reason: String?
+    public init(requestId: String, ok: Bool, reason: String? = nil) { self.requestId = requestId; self.ok = ok; self.reason = reason }
 }
 
 public enum LiveFrame {

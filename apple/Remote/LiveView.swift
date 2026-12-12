@@ -13,6 +13,9 @@ struct LiveView: View {
     @State private var openItem: String?
     @State private var drawer = true
     @State private var shouting = false
+    @State private var picking = false
+    @State private var waitingFor: String?      // "watch-<id>": open it when the video arrives
+    @State private var watchError: String?
     @State private var pulse = false
     @State private var now = Date()
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -29,7 +32,14 @@ struct LiveView: View {
                 Color.black.ignoresSafeArea()
                 mirror(in: geo.size)
                 topBar.padding(.leading, 12).padding(.top, 8)
-                VStack { Spacer(); shoutButton }.padding(.leading, 12).padding(.bottom, 10)
+                VStack(alignment: .leading, spacing: 8) {
+                    Spacer()
+                    if let r = client.liveInfo?.reply { replyBanner(r) }
+                    if let w = watchError { Text(w).font(.caption).padding(8).background(Capsule().fill(.black.opacity(0.7))) }
+                    HStack(spacing: 8) { shoutButton; watchButton }
+                }
+                .frame(maxWidth: min(520, geo.size.width * 0.6), alignment: .leading)
+                .padding(.leading, 12).padding(.bottom, 10)
                 HStack(spacing: 0) {
                     Spacer()
                     if let id = openItem {
@@ -63,6 +73,13 @@ struct LiveView: View {
         // a new question while watching: show it in the drawer (its part of Premiere lights up)
         .onChange(of: client.reviewItems.first?.itemId) { _, id in if id != nil && openItem == nil { drawer = true } }
         .sheet(isPresented: $shouting) { ShoutSheet(client: client) }
+        // the timeline's video is ready: open it
+        .onChange(of: client.reviewItems.map(\.itemId)) { _, ids in
+            if let w = waitingFor, ids.contains(w) { openItem = w; waitingFor = nil }
+        }
+        .confirmationDialog("Which timeline?", isPresented: $picking, titleVisibility: .visible) {
+            ForEach(client.liveInfo?.sequences ?? []) { s in Button(s.name) { watch(s.sequenceId) } }
+        } message: { Text("The run pauses while Premiere makes a video of it.") }
     }
 
     private func rotate(_ o: UIInterfaceOrientationMask) {
@@ -132,7 +149,7 @@ struct LiveView: View {
                 .background(Circle().fill(.black.opacity(0.6)))
             HStack(spacing: 6) {
                 Circle().fill(fresh ? Theme.rec : Theme.muted).frame(width: 8, height: 8)
-                Text(fresh ? "LIVE" : "PAUSED").font(.caption.bold())
+                Text(client.liveInfo?.paused == true ? "RUN PAUSED" : fresh ? "LIVE" : "PAUSED").font(.caption.bold())
                 if let s = client.liveInfo?.status { Text("· \(s)").font(.caption) }
             }
             .padding(.horizontal, 10).padding(.vertical, 6).background(Capsule().fill(.black.opacity(0.6)))
@@ -153,6 +170,44 @@ struct LiveView: View {
         }
         .background(Capsule().fill(Theme.rec)).foregroundStyle(.white)
         .disabled(!client.connected)
+    }
+
+    @ViewBuilder private var watchButton: some View {
+        Button {
+            let seqs = client.liveInfo?.sequences ?? []
+            if seqs.count > 1 { picking = true } else { watch(seqs.first?.sequenceId) }
+        } label: {
+            Group {
+                if waitingFor != nil {
+                    HStack(spacing: 6) { ProgressView().tint(.white); Text("Making the video…") }
+                } else {
+                    Label("Watch timeline", systemImage: "play.tv.fill")
+                }
+            }
+            .font(.callout.bold()).padding(.horizontal, 14).padding(.vertical, 10)
+        }
+        .background(Capsule().fill(Theme.accent)).foregroundStyle(.white)
+        .disabled(!client.connected || waitingFor != nil)
+    }
+
+    private func watch(_ sequenceId: String?) {
+        watchError = nil
+        Task {
+            let (r, ack) = await client.watchTimeline(sequenceId)
+            if ack.ok { waitingFor = r.itemId } else { watchError = ack.reason ?? "The Mac did not get it." }
+        }
+    }
+
+    /// What StyleCut said back (to "Something's wrong" or a fix).
+    @ViewBuilder private func replyBanner(_ r: LiveReply) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "sparkles").foregroundStyle(Theme.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                if let n = r.note, !n.isEmpty { Text("You: \(n)").font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                Text(r.reply).font(.caption).lineLimit(3)
+            }
+        }
+        .padding(10).background(RoundedRectangle(cornerRadius: 10).fill(.black.opacity(0.75)))
     }
 
     // MARK: questions
@@ -220,10 +275,10 @@ struct ShoutSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Tell StyleCut what you saw. The supervisor on your Mac looks at the same picture and fixes, skips or stops.")
+                    Text("Type what you saw. The AI on your Mac reads it, looks at the same picture and fixes it: retypes a word, puts it back at your size, redoes a step or moves where things go. It never adds anything you didn't use.")
                         .font(.callout).foregroundStyle(.secondary)
                     FlowChips(items: quick, selected: note) { note = $0 }
-                    TextField("Or say it in your words", text: $note, axis: .vertical)
+                    TextField("Type what's wrong, e.g. \"COUCH should say COUCHES\"", text: $note, axis: .vertical)
                         .textFieldStyle(.roundedBorder).lineLimit(1...3)
                     if let e = error { Text(e).foregroundStyle(.red).font(.callout) }
                 }.padding()

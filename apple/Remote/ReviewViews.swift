@@ -86,7 +86,7 @@ struct ReviewRow: View {
         }
     }
     var icon: String {
-        switch item.kind { case .confirm: "checkmark.seal"; case .tapSubject: "hand.tap"; case .choose: "list.bullet"; case .watchEdit: "play.rectangle"; case .reviewDecisions: "sparkles.rectangle.stack"; case .compare: "rectangle.split.2x1"; case .footageReview: "eye"; case .fixText: "text.bubble"; case .placeOnSong: "waveform.badge.plus"; case .likeThis: "hand.thumbsup" }
+        switch item.kind { case .confirm: "checkmark.seal"; case .tapSubject: "hand.tap"; case .choose: "list.bullet"; case .watchEdit: "play.rectangle"; case .reviewDecisions: "sparkles.rectangle.stack"; case .compare: "rectangle.split.2x1"; case .footageReview: "eye"; case .fixText: "text.bubble"; case .placeOnSong: "waveform.badge.plus"; case .likeThis: "hand.thumbsup"; case .watchProgress: "play.tv" }
     }
 }
 
@@ -125,6 +125,10 @@ struct ReviewItemView: View {
                         TextField("The words of this line", text: $note, axis: .vertical)
                             .textFieldStyle(.roundedBorder).lineLimit(1...4).dismissableKeyboard(text: $note)
                             .onAppear { if note.isEmpty { note = it.options?.first ?? "" } }
+                    }
+                    if it.kind == .watchProgress {
+                        TextField("Something's wrong? Type it and StyleCut fixes it", text: $note, axis: .vertical)
+                            .textFieldStyle(.roundedBorder).lineLimit(1...4).dismissableKeyboard(text: $note)
                     }
                     if it.kind == .likeThis {
                         TextField("What should change? Where things go or which words; nothing new is added", text: $note, axis: .vertical)
@@ -207,6 +211,12 @@ struct ReviewItemView: View {
                     answerButton("Save my fix", "fix", prominent: true, enabled: !typed.isEmpty)
                 }
                 answerButton("Skip for now", "skip", subtle: true)
+            case .watchProgress:
+                if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    answerButton("Fix this", "fix", prominent: true)
+                } else {
+                    answerButton("Looks good, keep going", "resume", prominent: true)
+                }
             case .likeThis:
                 let typed = !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 if typed {

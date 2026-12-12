@@ -38,7 +38,9 @@ final class LiveMirror {
         defer { capturing = false }
         let (status, running) = runStatus()
         let at = ISO8601DateFormatter().string(from: Date())
-        var info = LiveFrameInfo(at: at, width: 0, height: 0, premiere: false, status: status, running: running, areas: [:])
+        let (seqs, paused, reply) = extras()
+        var info = LiveFrameInfo(at: at, width: 0, height: 0, premiere: false, status: status, running: running, areas: [:],
+                                 sequences: seqs, paused: paused, reply: reply)
         var jpeg = Data()
         if let (img, frame) = await Self.capturePremiere(), let data = Self.jpeg(img) {
             info.width = img.width; info.height = img.height; info.premiere = true
@@ -58,6 +60,9 @@ final class LiveMirror {
         let running = state == "running"
         let step = j["step"] as? Int, steps = j["steps"] as? Int
         let action = (j["action"] as? String)?.replacingOccurrences(of: "_", with: " ")
+        if running, (j["paused"] as? Bool) == true {
+            return ("Paused · " + ((j["pauseNote"] as? String) ?? "watching the timeline"), true)
+        }
         if running, let step, let steps {
             return ("Step \(min(step + 1, steps)) of \(steps)" + (action.map { " · \($0)" } ?? ""), true)
         }
@@ -96,6 +101,45 @@ final class LiveMirror {
     }
 
     /// The editor's "something's wrong": a file for the supervisor, with the last picture sent.
+    /// "Watch timeline": the panel picks it up between two steps (premiere/src/watchTimeline.js).
+    func watch(_ r: WatchTimelineRequest) -> WatchTimelineAck {
+        let dir = service.store.root.appendingPathComponent(".backend/watch/requests", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(r)
+            let tmp = dir.appendingPathComponent(".\(r.requestId).tmp")
+            try data.write(to: tmp)
+            try FileManager.default.moveItem(at: tmp, to: dir.appendingPathComponent("\(r.requestId).json"))
+            service.note("Live mirror: the editor wants to watch the timeline")
+            return WatchTimelineAck(requestId: r.requestId, ok: true)
+        } catch {
+            return WatchTimelineAck(requestId: r.requestId, ok: false, reason: error.localizedDescription)
+        }
+    }
+
+    /// The run's timelines and pause from run.json; StyleCut's last reply when it is under 2 minutes old.
+    private func extras() -> ([LiveSequence]?, Bool, LiveReply?) {
+        let root = service.store.root
+        var seqs: [LiveSequence]? = nil, paused = false
+        if let d = try? Data(contentsOf: root.appendingPathComponent(".backend/uiassist/run.json")),
+           let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+            paused = (j["paused"] as? Bool) == true && (j["state"] as? String) == "running"
+            seqs = (j["sequences"] as? [[String: Any]])?.compactMap { e in
+                guard let id = e["sequenceId"] as? String, let n = e["name"] as? String else { return nil }
+                return LiveSequence(sequenceId: id, name: n)
+            }
+        }
+        var reply: LiveReply? = nil
+        if let d = try? Data(contentsOf: root.appendingPathComponent(".backend/supervisor/replies/latest.json")),
+           let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+           let at = j["at"] as? String, let text = j["reply"] as? String, !text.isEmpty {
+            let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let when = f.date(from: at) ?? ISO8601DateFormatter().date(from: at)
+            if let w = when, Date().timeIntervalSince(w) < 120 { reply = LiveReply(at: at, note: j["note"] as? String, reply: text) }
+        }
+        return (seqs, paused, reply)
+    }
+
     func record(_ shout: Shout) -> ShoutAck {
         if let why = shout.refusalReason { return ShoutAck(shoutId: shout.shoutId, ok: false, reason: why) }
         let dir = service.store.root.appendingPathComponent(".backend/supervisor/shouts", isDirectory: true)

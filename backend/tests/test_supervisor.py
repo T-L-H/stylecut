@@ -367,16 +367,32 @@ def test_the_editor_shouting_stop_stops_the_run(tmp_path):
     assert "Stop the run" in s.lessons()[0]["lesson"]
 
 
-def test_a_shout_gets_an_ai_look_at_the_picture_the_editor_saw(tmp_path):
+def test_a_shout_gets_the_ai_to_fix_it_from_the_picture_the_editor_saw(tmp_path):
     ua = setup(tmp_path, run={**RUNNING, "runId": "run-1", "waitingFor": "r7", "waitingSince": iso(NOW - 5), "waitMs": 120000},
                hb={**ALIVE, "acting": {"requestId": "r7", "since": iso(NOW - 5)}})
-    d = _shout(tmp_path, "Mask is off the person")
-    ai = FakeAI({"situation": "the mask outline sits on the couch", "diagnosis": "the mask point missed the performer",
-                 "action": "skip_step", "question": "", "options": [], "lesson": "", "confidence": 0.8})
+    d = _shout(tmp_path, "It's stuck on the mask")
+    ai = FakeAI({"understood": True, "reply": "Skipping the stuck step.", "actions": [{"type": "skip_step", "stepId": "", "text": ""}]})
     sup(tmp_path, provider=ai).tick()
     first = ai.calls[0]
-    assert first["images"] == [str(d / "handled" / "sh1.jpg")] and "Mask is off the person" in first["user"]
+    assert first["images"] == [str(d / "handled" / "sh1.jpg")] and "It's stuck on the mask" in first["user"]
     assert json.loads((ua / "control.json").read_text())["skip"] == "r7"
+    assert json.loads((tmp_path / ".backend" / "supervisor" / "replies" / "latest.json").read_text())["reply"] == "Skipping the stuck step."
+
+
+def test_a_typed_wrong_word_becomes_a_fix_for_the_panel_even_after_the_run(tmp_path):
+    ua = setup(tmp_path, run={"state": "done", "runId": "run-1"}, hb=ALIVE)
+    (ua / "last-run.json").write_text(json.dumps({"at": iso(NOW - 100), "productionDir": "/p", "songId": "s1", "result": {
+        "sequenceId": "seq", "uiAssist": [{"slotId": "w1", "action": "set_text", "atSec": 1.2, "text": "COUCH", "status": "verified"},
+                                          {"slotId": "m1", "action": "object_mask", "atSec": 0, "status": "verified", "maskImage": "/m.jpg"}]}}))
+    _shout(tmp_path, "COUCH should say COUCHES, and redo the mask", image=False)
+    ai = FakeAI({"understood": True, "reply": "Retyping COUCH as COUCHES.", "actions": [
+        {"type": "retype_word", "stepId": "S1", "text": "COUCHES"}, {"type": "redo_step", "stepId": "S2", "text": ""},
+        {"type": "add_glow", "stepId": "S1", "text": ""}]})
+    sup(tmp_path, provider=ai).tick()
+    fx = json.loads(next((ua / "fixes").glob("*.json")).read_text())
+    # the mask already made is not redone (a second mask), and a technique not in the list is dropped
+    assert fx["actions"] == [{"type": "retype_word", "stepId": "S1", "slotId": "w1", "action": "set_text", "atSec": 1.2, "text": "COUCHES"}]
+    assert fx["info"]["songId"] == "s1"
 
 
 def test_a_shout_without_ai_asks_the_phone_what_to_do(tmp_path):

@@ -1461,3 +1461,26 @@ the word underneath) are left alone and no longer count as misses.
   The test answers were removed afterwards, so the benchmark has no saved places.
 - **Fixed along the way:** the AI's answer formats were refused by the API (400) because their objects weren't closed. Every schema is now closed before it is sent; this also affects the word-choice and supervisor calls. Re-asking a question under the same id (for example after "Decide later") no longer picks up its old answer.
 - **"Use this clip again?":** for each video clip your master uses that isn't from the shoot (a Snapchat clip, b-roll), each new song asks: use the same clip, use this song's footage there (in sync with the song), or leave it out. The phone plays the clip. Answers become footage-mapping overrides for the next Make. Stills, sounds and performance clips aren't asked about. The benchmark master has no such clip, so the phone screen was checked with a TEST question, which was withdrawn afterwards.
+
+## "Watch timeline" and typed "Something's wrong" fixes (2026-12-12)
+
+Asked for: a phone button that pauses the work and plays the timeline being worked on (any of the run's timelines),
+and a "Something's wrong" where the editor types what's wrong and the AI fixes it.
+
+- **Watch timeline** (live view): the phone sends `watchTimeline`; the Bridge writes `.backend/watch/requests/<id>.json`.
+  During a run the panel pauses at the next step boundary (never mid-click; run.json `paused`, the phone shows
+  "RUN PAUSED", the supervisor does not call it a stall), exports the picked timeline with Premiere's own encoder and
+  asks a `watch_progress` question with the video. "Looks good, keep going" resumes; a typed note becomes fixes. With
+  no run on it works the same without the pause (the last run's timeline). With more than one timeline (the run's
+  sequence and its nests, listed in run.json `sequences` and sent with each live frame) the phone asks which one.
+- **Typed fixes** (backend `fixes.py`): the AI reads the note, the picture the editor saw and the run's steps and may
+  only pick: retype a word, put a word back at the editor's size, redo a step, move impacts/words (placement_fix),
+  skip, restart the Bridge, stop. Never a new effect, and never a mask already made (a second mask). The supervisor
+  does skip/restart/stop; word and step fixes go to the panel (`uiassist/fixes/<id>.json`), which redoes those steps
+  before the run ends, or after a run in a short pass of only those steps. What StyleCut says back shows on the phone.
+- Live (Anthropic, run 22's steps): "HOMELESS should say HOMIES" → retype step 11; "RATHER is too big and cut off" →
+  both RATHERs back at the editor's size; "add a glow" → refused (new effect); "the second mask is on the couch" →
+  refused (mask already made), with what to do in Premiere.
+- Simulator: Watch timeline reached the Mac and the video question opened on its own; a typed shout went phone →
+  supervisor → AI → fix file, and the reply showed on the live view. The Premiere panel must be reloaded to serve
+  watch requests and make the fixes (the running panel has the old code).

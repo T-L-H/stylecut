@@ -18,6 +18,8 @@ public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
                                           // (`options[0]` is the text StyleCut heard, shown pre-filled)
         case placeOnSong = "place_on_song"   // "where do you want it?" on the song's `timeline`: tap the places for an
                                              // impact (answer `times`) or tick and fix the words (answer `words`)
+        case watchProgress = "watch_progress"   // the timeline so far (`video`, exported by Premiere): "resume" or
+                                                // "fix" with what's wrong in `note`
         case likeThis = "like_this"          // "like this?": a rough sketch with the creator's choices (`entries`: their
                                              // master "master" and StyleCut's "yours"); approve, or fix with a `note`
     }
@@ -71,6 +73,7 @@ public struct ReviewItem: Codable, Equatable, Sendable, Identifiable {
         case .fixText: return ["approve", "fix", "skip"]
         case .placeOnSong: return ["save", "skip"]
         case .likeThis: return ["approve", "fix", "skip"]
+        case .watchProgress: return ["resume", "fix"]
         }
     }
 }
@@ -168,7 +171,7 @@ public struct ReviewAnswer: Codable, Equatable, Sendable {
         }
         if let n = note, n.count > 1000 { return "note too long" }
         if choice == "fix", (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return item.kind == .likeThis ? "say what to fix" : "type the right words"
+            return item.kind == .likeThis ? "say what to fix" : item.kind == .watchProgress ? "say what's wrong" : "type the right words"
         }
         if choice == "save", item.kind == .placeOnSong {
             guard let tl = item.timeline else { return "this question has no timeline" }
