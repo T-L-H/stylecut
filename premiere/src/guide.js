@@ -62,7 +62,7 @@ function steps(S) {
   else if (!S.reference.sessionId && !S.reference.recordSkipped) Object.assign(teach, { state: "current",
     detail: `Master: "${S.reference.sequenceName}". Start recording, then edit it the way you normally would.`,
     primary: { action: "ls-start", label: "Start recording my edit" },
-    secondary: [{ action: "ls-skip", label: "I already edited it" }] });
+    secondary: [{ action: "ls-skip", label: "I already edited it" }, { action: "new-master", label: "Pick a different master" }] });
   else if (!S.reference.reusedConfirmed) Object.assign(teach, { state: "current",
     detail: "Select any clips that appear unchanged in every song (intro, logo, overlay), then mark them.",
     primary: { action: "reuse-mark", label: "Mark selected as reused" },
