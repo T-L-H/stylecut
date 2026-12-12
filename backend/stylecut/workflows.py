@@ -462,6 +462,10 @@ def plan_generation(params, progress=None, cancel=None):
     prod = Production.load(prod_dir)
     blue = read_json(params["blueprintPath"])
     ref_music = load_music(prod_dir, blue["referenceSongId"])
+    if params.get("movements", True):
+        # the performer's movements in the master's takes and in each new song's takes (movement.py; cached)
+        _measure_movements(prod_dir, prod, [blue["referenceSongId"], *params["targetSongIds"]],
+                           progress=(lambda x: progress(0.4 * x)) if progress else None, cancel=cancel)
     record_path = write_decision_record(prod_dir, prod, blue, ref_music)
     from .decisions import rejections
     rejected = rejections(read_json(record_path))
@@ -582,7 +586,9 @@ def _song_plan(prod_dir: Path, prod: Production, blue: dict, song_id: str, ref_m
                         mode=mode or params.get("mode"), decision_modes=None if mode else params.get("decisionModes"),
                         rejected=rejected, anchors=_anchors_for(prod_dir, params),
                         word_choices=_word_choices(prod_dir, song_id),
-                        user_placements=_placements(prod_dir, song_id))
+                        user_placements=_placements(prod_dir, song_id),
+                        moves=song_movements(prod_dir, prod, song_id, tgt_music),
+                        ref_moves=song_movements(prod_dir, prod, blue["referenceSongId"], ref_music))
     # Words from scratch (the editor, 2026-12-09): this song's own number of words, placed by the creator's rules.
     # The master itself (same song) keeps its own words.
     if song_id != blue["referenceSongId"] and params.get("words", "from_scratch") == "from_scratch":
@@ -590,6 +596,22 @@ def _song_plan(prod_dir: Path, prod: Production, blue: dict, song_id: str, ref_m
             p = plan.words_from_scratch(p, blue, _word_events(prod_dir, prod, blue, song_id))
         except Exception as e:   # never lose the whole plan over the words
             p["warnings"].append(f"Words could not be built from scratch ({e}); the master's words were retimed.")
+    # The creator's techniques where their own rules fit in this song (transfer.py), beyond the master's clip-by-clip
+    # copy: e.g. a zoom punch "on the first beat of each chorus" in a song with more choruses.
+    if song_id != blue["referenceSongId"] and params.get("techniques", True):
+        try:
+            learned = _learned_for(prod_dir)
+            if learned:
+                from . import transfer
+                start_at = plan.song_start_point(prod.song(song_id))
+                seq0 = blue.get("songStartSec", 0.0) - (float(start_at) if start_at is not None else 0.0)
+                names = {a["angleId"]: a["name"] for a in prod.doc.get("angles", [])}
+                take_angles = {t["takeId"]: t.get("angleId") for t in prod.doc.get("takes", [])}
+                p["techniques"] = transfer.apply(p, learned, music=tgt_music, lyrics=load_lyrics(prod_dir, song_id),
+                                                 moves=song_movements(prod_dir, prod, song_id, tgt_music),
+                                                 angle_names=names, take_angles=take_angles, seq0=seq0)
+        except Exception as e:
+            p["warnings"].append(f"Your learned techniques could not be added ({e}); the master's copy is unchanged.")
     return p, m
 
 
@@ -619,13 +641,20 @@ def _anchors_for(prod_dir: Path, params: dict) -> dict | None:
 
 
 def _reanchor(rec: dict, rules: dict) -> dict:
+    """rules: {kind: "hit"|"beat"} and/or {f"{kind}Moves": "free_only"|"always"}; anything not given keeps the
+    record's own rule."""
     from . import anchors
     rec = {**rec, "decisions": [dict(d) for d in rec["decisions"]]}
+    own = rec.get("anchorRules") or {}
     for d in rec["decisions"]:
-        r = rules.get(d["kind"])
-        if r in anchors.RULES and d.get("anchor"):
-            d["anchor"] = {e: {**anchors.choose(a["measured"], r, a.get("type") == "lyric"), "measured": a["measured"]}
-                           for e, a in d["anchor"].items() if a.get("measured")}
+        k = d["kind"]
+        if not d.get("anchor") or (k not in rules and f"{k}Moves" not in rules):
+            continue
+        r = rules.get(k) if rules.get(k) in anchors.RULES else ((own.get(k) or {}).get("rule") or "beat")
+        mr = rules.get(f"{k}Moves") if rules.get(f"{k}Moves") in anchors.MOVE_RULES else \
+            (((own.get(k) or {}).get("moves") or {}).get("rule") or "free_only")
+        d["anchor"] = {e: {**anchors.choose(a["measured"], r, a.get("type") == "lyric", mr), "measured": a["measured"]}
+                       for e, a in d["anchor"].items() if a.get("measured")}
     return rec
 
 
@@ -669,6 +698,46 @@ def mode_previews(params, progress=None, cancel=None):
             "where": where, "same": same, "note": draft.NOTE, "warnings": warnings}
 
 
+def _measure_movements(prod_dir: Path, prod: Production, song_ids, progress=None, cancel=None) -> int:
+    """Measures the movements of these songs' takes that aren't measured yet (Apple Vision on this Mac)."""
+    from . import movement
+    if not movement.vision_tool():
+        return 0
+    ids = [t["takeId"] for t in prod.takes if t.get("songId") in set(song_ids) and t.get("status") != "rejected"
+           and not movement.load_take(prod_dir, t["takeId"])]
+    if ids:
+        movement.analyze_takes(prod_dir, prod, ids, progress=progress, cancel=cancel)
+    return len(ids)
+
+
+def song_movements(prod_dir: Path, prod: Production, song_id: str, music: dict | None = None) -> dict:
+    """{takeId: movements in song seconds} for the song's measured takes (nothing is measured here)."""
+    from . import movement
+    lyrics = load_lyrics(prod_dir, song_id)
+    out = {}
+    for t in prod.takes:
+        if t.get("songId") == song_id:
+            ms = movement.in_song(movement.load_take(prod_dir, t["takeId"]), t, music, lyrics)
+            if ms:
+                out[t["takeId"]] = ms
+    return out
+
+
+def _master_moves_at(blue: dict, ref_moves: dict):
+    """moves_at(slot, songSec) for anchors.annotate: the movements in the footage on screen at that moment of the
+    master (a clip's own take; for text, the top video clip under it)."""
+    video = [x for x in blue["slots"] if x["trackKind"] == "video" and x.get("sourceTakeId") and x["role"] != "text"]
+
+    def at(slot, t):
+        if slot["role"] != "text" and slot.get("sourceTakeId"):
+            return ref_moves.get(slot["sourceTakeId"])
+        under = [x for x in video if (x["start"].get("songSec") or 0) - 1e-3 <= t < (x["end"].get("songSec") or 0)]
+        if not under:
+            return None
+        return ref_moves.get(max(under, key=lambda x: x["trackIndex"])["sourceTakeId"])
+    return at
+
+
 def write_decision_record(prod_dir: Path, prod: Production, blue: dict, ref_music: dict | None) -> Path:
     """Metadata/DecisionRecord.json: the master's decisions as observed facts. Approvals the user already made on an
     earlier record of the same blueprint are kept (matched by kind + slot + observation)."""
@@ -678,7 +747,9 @@ def write_decision_record(prod_dir: Path, prod: Production, blue: dict, ref_musi
     rec = decisions.record_from_blueprint(blue, ref_music, names)
     path = prod_dir / "Metadata" / "DecisionRecord.json"
     old = read_json(path) if path.exists() else {}
-    anchors.annotate(rec, blue, ref_music, old.get("anchorRules") if old.get("blueprintId") == rec["blueprintId"] else None)
+    ref_moves = song_movements(prod_dir, prod, blue["referenceSongId"], ref_music)
+    anchors.annotate(rec, blue, ref_music, old.get("anchorRules") if old.get("blueprintId") == rec["blueprintId"] else None,
+                     moves_at=_master_moves_at(blue, ref_moves) if ref_moves else None)
     if old:
         if old.get("blueprintId") == rec["blueprintId"]:
             prev = {(d["kind"], d.get("slotId"), d["observed"]): d for d in old.get("decisions", [])}
@@ -687,7 +758,74 @@ def write_decision_record(prod_dir: Path, prod: Production, blue: dict, ref_musi
                 if o:
                     d["decisionId"], d["approved"], d["inferredObjective"] = o["decisionId"], o.get("approved"), o.get("inferredObjective")
     atomic_write_json(path, rec)
+    try:
+        write_learned_techniques(prod_dir, prod, blue, ref_music, ref_moves)
+    except Exception as e:      # learning never blocks making the songs
+        import sys
+        print(f"learned techniques: {e!r}", file=sys.stderr)
     return path
+
+
+LEARNED = "LearnedTechniques.json"
+
+
+def write_learned_techniques(prod_dir: Path, prod: Production, blue: dict, ref_music: dict | None,
+                             ref_moves: dict | None = None) -> dict:
+    """Metadata/LearnedTechniques.json (transfer.py): each technique of the master with where the creator uses it.
+    The creator's answers on an earlier learn of the same production are kept; each joins the creator's library."""
+    from . import transfer
+    path = prod_dir / "Metadata" / LEARNED
+    old = read_json(path) if path.exists() else None
+    names = {a["angleId"]: a["name"] for a in prod.doc.get("angles", [])}
+    moves = [m for ms in (ref_moves or {}).values() for m in ms]
+    doc = transfer.learn(blue, ref_music, load_lyrics(prod_dir, blue["referenceSongId"]), moves, names, previous=old)
+    atomic_write_json(path, doc)
+    transfer.save_to_library(_stylecut_root(prod_dir), prod.doc.get("name") or prod_dir.name, doc)
+    return doc
+
+
+def _learned_for(prod_dir: Path) -> list[dict]:
+    """This production's learned techniques, plus techniques the creator approved in other productions."""
+    from . import transfer
+    path = prod_dir / "Metadata" / LEARNED
+    own = (read_json(path) if path.exists() else {}).get("techniques") or []
+    keys = {t["key"] for t in own}
+    return own + [t for t in transfer.from_library(_stylecut_root(prod_dir)) if t["key"] not in keys]
+
+
+def learn_techniques(params, progress=None, cancel=None):
+    """params: productionDir, blueprintPath. Learns (again) the master's techniques: what, where, how often."""
+    from . import transfer
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    blue = read_json(params["blueprintPath"])
+    music = load_music(prod_dir, blue["referenceSongId"])
+    doc = write_learned_techniques(prod_dir, prod, blue, music, song_movements(prod_dir, prod, blue["referenceSongId"], music))
+    return {"techniques": [{"key": t["key"], "kind": t["kind"], "name": t["name"], "where": t["rule"].get("says"),
+                            "evidence": t["rule"].get("evidence"), "status": t["status"], "uses": len(t["uses"])}
+                           for t in doc["techniques"]], "questions": transfer.questions(doc)}
+
+
+def set_technique_answer(params, progress=None, cancel=None):
+    """params: productionDir, key, answer (approved | master_only | rejected), note?. The creator's word on a
+    technique: approved -> used wherever its rule fits in new songs (and offered to other productions)."""
+    from . import transfer
+    prod_dir = Path(params["productionDir"])
+    if params["answer"] not in ("approved", "master_only", "rejected"):
+        raise ValueError(f"unknown answer {params['answer']}")
+    path = prod_dir / "Metadata" / LEARNED
+    doc = read_json(path)
+    tq = next((t for t in doc["techniques"] if t["key"] == params["key"]), None)
+    if not tq:
+        raise ValueError("that technique is not in this master any more")
+    tq["status"] = params["answer"]
+    tq["answeredAt"] = now_iso()
+    if params.get("note"):
+        tq["note"] = params["note"]
+    atomic_write_json(path, doc)
+    prod = Production.load(prod_dir)
+    transfer.save_to_library(_stylecut_root(prod_dir), prod.doc.get("name") or prod_dir.name, doc)
+    return {"key": tq["key"], "status": tq["status"], "name": tq["name"]}
 
 
 def _stylecut_root(prod_dir: Path) -> Path:
@@ -967,10 +1105,15 @@ def replication_questions(params, progress=None, cancel=None):
     qs = anchors.open_questions(rec)
     ai = {"status": "nothing to ask"}
     if qs:
-        ai = reasoning.read_anchors(rec, [q["kind"] for q in qs], _provider(prod_dir), _tips(prod_dir))
+        ai = reasoning.read_anchors(rec, [q["kind"] for q in qs if q.get("topic") == "anchor"], _provider(prod_dir), _tips(prod_dir))
         for q in qs:
-            if q["kind"] in ai.get("readings", {}):
+            if q.get("topic") == "anchor" and q["kind"] in ai.get("readings", {}):
                 q["aiLean"] = ai["readings"][q["kind"]]
+    lp = prod_dir / "Metadata" / LEARNED
+    if lp.exists():
+        from . import transfer
+        for q in transfer.questions(read_json(lp)):
+            qs.append({**q, "topic": "technique", "kind": "technique"})
     return {"questions": qs, "rules": (rec or {}).get("anchorRules") or {}, "ai": {k: v for k, v in ai.items() if k != "readings"}}
 
 
@@ -1049,6 +1192,22 @@ def anchor_previews(params, progress=None, cancel=None):
             "evidence": ((rec.get("anchorRules") or {}).get(kind) or {}).get("evidence")}
 
 
+def analyze_movement(params, progress=None, cancel=None):
+    """params: productionDir, songIds? (default all), force? Measures the performer's movements in each take (Apple
+    Vision on this Mac) and returns, per take, what was found and when, in song seconds."""
+    from . import movement
+    prod_dir = Path(params["productionDir"])
+    prod = Production.load(prod_dir)
+    song_ids = params.get("songIds") or [s["songId"] for s in prod.songs]
+    ids = [t["takeId"] for t in prod.takes if t.get("songId") in set(song_ids) and t.get("status") != "rejected"]
+    movement.analyze_takes(prod_dir, prod, ids, progress=progress, cancel=cancel, force=bool(params.get("force")))
+    out = {}
+    for sid in song_ids:
+        for tid, ms in song_movements(prod_dir, prod, sid, load_music(prod_dir, sid)).items():
+            out[tid] = {"songId": sid, "count": len(ms), "movements": ms}
+    return {"tool": "apple_vision" if movement.vision_tool() else "opencv_motion", "takes": out}
+
+
 def set_anchor_rule(params, progress=None, cancel=None):
     """params: productionDir, kind, rule ("hit" | "beat"), note? The creator's answer: every decision of that kind is
     re-anchored under it, and the answer is kept when the record is rebuilt. A note (a tip) is kept for the AI layer."""
@@ -1057,11 +1216,16 @@ def set_anchor_rule(params, progress=None, cancel=None):
     path = prod_dir / "Metadata" / "DecisionRecord.json"
     rec = read_json(path)
     kind, rule = params["kind"], params["rule"]
-    if rule not in anchors.RULES or kind not in anchors.KINDS:
+    if kind not in anchors.KINDS or rule not in anchors.RULES + anchors.MOVE_RULES:
         raise ValueError(f"unknown anchor rule {kind}/{rule}")
     rules = rec.get("anchorRules") or {}
-    rules[kind] = {**(rules.get(kind) or {}), "rule": rule, "source": "you", "answeredAt": now_iso()}
-    rec = _reanchor(rec, {kind: rule})
+    if rule in anchors.MOVE_RULES:     # "When a beat and one of your moves happen together…"
+        cur = rules.get(kind) or {}
+        rules[kind] = {**cur, "moves": {**(cur.get("moves") or {}), "rule": rule, "source": "you", "answeredAt": now_iso()}}
+        rec = _reanchor(rec, {f"{kind}Moves": rule})
+    else:
+        rules[kind] = {**(rules.get(kind) or {}), "rule": rule, "source": "you", "answeredAt": now_iso()}
+        rec = _reanchor(rec, {kind: rule})
     rec["anchorRules"] = rules
     for d in rec["decisions"]:
         for a in (d.get("anchor") or {}).values():
@@ -1079,7 +1243,9 @@ def _add_tip(prod_dir: Path, tip: dict) -> None:
         f.write(json.dumps({**tip, "at": now_iso()}) + "\n")
 
 
-REGISTRY.update({"master_word": master_word, 
+REGISTRY.update({"analyze_movement": analyze_movement, "learn_techniques": learn_techniques,
+                 "set_technique_answer": set_technique_answer,
+                 "master_word": master_word, 
     "replication_questions": replication_questions,
     "anchor_previews": anchor_previews,
     "set_anchor_rule": set_anchor_rule,

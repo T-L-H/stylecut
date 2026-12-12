@@ -23,6 +23,8 @@ from .timing import beat_to_time, find_occurrence, snap, time_to_beat
 from .util import new_id
 from .decisions import resolve_modes
 from . import anchors as anc_mod
+
+TICKS_PER_SECOND = 254016000000
 from . import impacts
 
 _ORDER = {"high": 0, "medium": 1, "low": 2, "manual_review": 3}
@@ -77,12 +79,15 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
                fps: float | None = None, fill_unmatched_sections: bool = False, name_suffix: str = "",
                tgt_lyrics: dict | None = None, mode: str | None = None, decision_modes: dict | None = None,
                rejected: dict | None = None, anchors: dict | None = None, word_choices: dict | None = None,
-               user_placements: dict | None = None) -> dict:
+               user_placements: dict | None = None, moves: dict | None = None, ref_moves: dict | None = None) -> dict:
     """rejected: decisions.rejections(record) — what the user marked "not my style" is left out or flagged.
     anchors: anchors.slot_anchors(record) — in Adaptive, each cut / text edge lands at the creator's exact offset from
     the same kind of drum hit or beat in this song (anchors.py). Strict and fixed slots keep their times.
     word_choices: {slotId: {"wordStart", "wordCount"}} — which words of this song's line a "some words" text shows,
-    as the creator answered on the phone (otherwise the same position in the line as in the master)."""
+    as the creator answered on the phone (otherwise the same position in the line as in the master).
+    moves / ref_moves: {takeId: the performer's movements in song seconds} for this song's takes / the master's
+    (movement.in_song). An edit anchored to a movement looks for it in the take it shows (text: in any take of
+    this song); keyframes timed to a movement inside a clip follow it too (anchors.move_warp)."""
     target = production.song(target_song_id)
     rej_slots = (rejected or {}).get("slots") or {}
     modes = resolve_modes(mode, decision_modes)
@@ -145,14 +150,18 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
         te, m2, c2 = _map_end(start_anchor, end_anchor) if not forced else forced[1]
         w = list(extra_warn or [])
         anc = (anchors or {}).get(slot["slotId"]) if not forced else None
+        if slot["role"] == "text":
+            here_moves = [m for ms in (moves or {}).values() for m in ms]
+        else:
+            here_moves = (moves or {}).get(e.get("takeId")) or []
         if anc and tgt_music:
-            ts2, how, note = anc_mod.place(ts, anc.get("start"), tgt_music)
+            ts2, how, note = anc_mod.place(ts, anc.get("start"), tgt_music, moves=here_moves)
             if how:
                 ts, m1 = ts2, how
             if note:
                 w.append(note)
             if slot["role"] == "text" and anc.get("end"):
-                te2, how2, note2 = anc_mod.place(te, anc.get("end"), tgt_music)
+                te2, how2, note2 = anc_mod.place(te, anc.get("end"), tgt_music, moves=here_moves)
                 # live (short2): a 0.23 s word whose start follows a kick and end a beat collapsed to one frame in
                 # movinoug (no kick there, so both edges found the same beat). An end that leaves less than half the
                 # master's length is not used: the word keeps the master's length from its start.
@@ -233,7 +242,7 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
                     "note": rep["note"]}
         asset = production.asset_or_none(e.get("assetId"))
         ref_len = end_anchor["absSec"] - start_anchor["absSec"]
-        return {
+        out = {
             "slotId": slot["slotId"], "name": slot.get("name"), "role": slot["role"],
             "sequenceId": slot.get("sequenceId") or blueprint.get("referenceSequenceId"),
             "nestedSequenceId": slot.get("nestedSequenceId"),
@@ -263,6 +272,20 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             "mappingMethod": m1 if m1 == m2 else f"{m1}/{m2}",
             "confidence": conf, "warnings": w,
         }
+        # keyframes the creator timed to a movement inside this clip (a zoom on a clap) follow that movement
+        if not forced and ref_moves and here_moves and slot["role"] != "text" and slot.get("speed") in (None, 1, 1.0):
+            kf = [float(k["ticks"]) / TICKS_PER_SECOND - (slot.get("sourceInSec") or 0.0)
+                  for c in slot.get("components") or [] for pp in (c.get("params") or [c])
+                  for k in (pp.get("keyframes") or []) if k.get("ticks") is not None]
+            if kf and start_anchor["songSec"] >= 0:
+                tw2, notes = anc_mod.move_warp(ref_moves.get(slot.get("sourceTakeId")), here_moves, kf,
+                                               start_anchor["songSec"], end_anchor["songSec"], seq_s - seq0, seq_e - seq0,
+                                               base=out.get("timeWarp"))
+                if tw2 and tw2 != out.get("timeWarp"):
+                    out["timeWarp"] = tw2
+                    out["movementKeyframes"] = True
+                out["warnings"] += notes
+        return out
 
     tgt_len = (tgt_music or {}).get("durationSec")
     for slot in blueprint["slots"]:

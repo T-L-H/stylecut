@@ -17,6 +17,30 @@ async function askAnchorQuestions(root, { productionDir, blueprintPath, songId, 
   const q = await runJob("replication_questions", { productionDir });
   let sent = 0;
   for (const question of q.questions || []) {
+    if (question.topic === "technique") {
+      // "Use Black & White on the Close setup in new songs?" (backend transfer.py): the creator decides where
+      // a technique they used goes in new songs; nothing is reused beyond the master's copy until they say so
+      const tid = question.questionId;
+      const prev = await review.readItem(root, tid);
+      if (prev && prev.state === "open") continue;
+      await review.ask(root, { itemId: tid, kind: "choose", focus: "monitor", title: question.text, detail: question.why,
+                               options: question.options.map((o) => o.label),
+                               context: { for: "technique", productionDir, key: question.key, options: question.options } });
+      sent++;
+      continue;
+    }
+    if (question.topic === "anchor_moves") {
+      // "When a beat and one of your moves happen together…" (backend movement.py / anchors.py): a plain choice
+      const mid = question.questionId;
+      const prev = await review.readItem(root, mid);
+      if (prev && prev.state === "open") continue;
+      await review.ask(root, { itemId: mid, kind: "choose", focus: "monitor", title: question.text,
+                               detail: `${question.why} Until you answer, they stay on the music.`,
+                               options: question.options.map((o) => o.label),
+                               context: { for: "anchor_rule", productionDir, kind: question.kind, songId, options: question.options } });
+      sent++;
+      continue;
+    }
     const itemId = `anchor-${question.kind}`;
     const old = await review.readItem(root, itemId);
     if (old && old.state === "open") continue;
@@ -66,8 +90,19 @@ async function premierePreviews(root, ctx, runJob, premiere) {
 
 async function handleAnchorAnswer(root, item, answer, runJob) {
   const ctx = item.context || {};
-  const rule = answer.choice.startsWith("option:") ? answer.choice.slice(7) : null;
+  const picked = answer.choice.startsWith("option:") ? answer.choice.slice(7) : null;
   const what = ctx.kind === "text" ? "Text" : "Cuts";
+  if (ctx.options) {   // the moves question: options carry their rule id
+    const opt = ctx.options.find((o) => o.label === picked || o.id === picked);
+    if (!opt) {
+      await review.close(root, item.itemId, "handled", "skipped");
+      return { line: `${what}: moves question left for later` };
+    }
+    await runJob("set_anchor_rule", { productionDir: ctx.productionDir, kind: ctx.kind, rule: opt.id, note: answer.note || null });
+    await review.close(root, item.itemId, "handled", `follows ${opt.label.toLowerCase()}`);
+    return { line: `${what}: follow ${opt.label.toLowerCase()} where a beat and a move happen together, as you said on the phone. Make again to use it.`, rule: opt.id };
+  }
+  const rule = picked;
   if (!LABEL[rule]) {
     await review.close(root, item.itemId, "handled", "skipped");
     return { line: `${what}: timing question left for later` };
@@ -75,6 +110,19 @@ async function handleAnchorAnswer(root, item, answer, runJob) {
   await runJob("set_anchor_rule", { productionDir: ctx.productionDir, kind: ctx.kind, rule, note: answer.note || null });
   await review.close(root, item.itemId, "handled", `timed ${LABEL[rule]}`);
   return { line: `${what}: timed ${LABEL[rule]}, as you said on the phone. Make again to use it.`, rule };
+}
+
+async function handleTechniqueAnswer(root, item, answer, runJob) {
+  const ctx = item.context || {};
+  const picked = answer.choice.startsWith("option:") ? answer.choice.slice(7) : null;
+  const opt = (ctx.options || []).find((o) => o.label === picked || o.id === picked);
+  if (!opt) {
+    await review.close(root, item.itemId, "handled", "skipped");
+    return { line: "Technique question left for later" };
+  }
+  const r = await runJob("set_technique_answer", { productionDir: ctx.productionDir, key: ctx.key, answer: opt.id, note: answer.note || null });
+  await review.close(root, item.itemId, "handled", opt.label);
+  return { line: `${r.name}: ${opt.label.toLowerCase()}, as you said on the phone. Make again to use it.` };
 }
 
 // "Which word gets the treatment?" for texts that show only some words of the sung line. Options: the master's
@@ -109,4 +157,4 @@ async function handleWordAnswer(root, item, answer, runJob) {
   return { line: `Words: ${label.split(" (")[0]}, as you picked on the phone. Make again to use it.` };
 }
 
-module.exports = { askAnchorQuestions, handleAnchorAnswer, askWordQuestions, handleWordAnswer };
+module.exports = { askAnchorQuestions, handleAnchorAnswer, handleTechniqueAnswer, askWordQuestions, handleWordAnswer };

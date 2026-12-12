@@ -540,12 +540,13 @@ def test_cuts_follow_the_drums_at_the_creators_exact_offset(world, tmp_path):
 
     before = cuts()
     q = workflows.replication_questions({"productionDir": str(prod_dir)})
-    assert [x["questionId"] for x in q["questions"]] == ["anchor-cut"]
+    assert [x["questionId"] for x in q["questions"] if x.get("topic") == "anchor"] == ["anchor-cut"]
     beats = tgt_music["beatTimes"]
     assert all(min(abs(c - b) for b in beats) < 1e-3 for c in before if c > 0)   # on this song's beats, as before
     workflows.set_anchor_rule({"productionDir": str(prod_dir), "kind": "cut", "rule": "hit", "note": "I cut on the snare"})
     after = cuts()
-    assert workflows.replication_questions({"productionDir": str(prod_dir)})["questions"] == []
+    assert [x for x in workflows.replication_questions({"productionDir": str(prod_dir)})["questions"]
+            if x.get("topic") == "anchor"] == []
     moved = [c for c in after if c > 0]
     assert moved and all(min(abs(c - (b + late + two)) for b in beats) < 1 / 30 for c in moved)
     rec = json.loads((prod_dir / "Metadata" / "DecisionRecord.json").read_text())
