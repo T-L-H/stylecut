@@ -550,12 +550,7 @@ final class UIAssistRunner: ObservableObject {
         // Live 2026-12-12: the StyleCut panel shares a tab group with Effect Controls. With StyleCut in front the new
         // "Object Mask (01)" never showed, the Bridge clicked 8× (a second mask landed on the door) and reported no
         // mask. Bring Effect Controls to the front first (its tab label); the Program tab is clicked again below.
-        if let ec = Self.findText(in: shot.image, matching: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("Effect Controls") }),
-           Input.isFrontmost(app) {
-            Input.click(at: shot.toScreen(CGRect(x: ec.minX + ec.width * 0.3, y: ec.minY, width: 0, height: ec.height)))
-            try? await Task.sleep(nanoseconds: 700_000_000)
-            if let again = await captureScreen() { shot = again }
-        }
+        if let again = await showEffectControls(app: app, shot: shot) { shot = again }
         // Effect Controls lists each mask as "Object Mask (01)", "(02)", …: count them now to see a new one appear.
         let masksBefore = Self.countText(in: shot.image, matching: Self.isMaskLabel)
         Input.pressShortcut(objectMaskShortcut)
@@ -667,7 +662,22 @@ final class UIAssistRunner: ObservableObject {
     /// 2026-12-10: the mask then sits under "fx Opacity" and the clip is cut out to it, as in the editor's short2).
     /// Rows are found by their text; the Opacity effect row is the "Opacity" label in line with the "Motion" effect
     /// row (the mask's and the effect's own Opacity parameters are indented further). Checked after the drop.
+    /// Clicks the "Effect Controls" tab so its rows are on screen (the StyleCut panel shares its tab group);
+    /// returns a fresh capture after the click, nil when the tab was not found.
+    private func showEffectControls(app: NSRunningApplication, shot: Shot? = nil) async -> Shot? {
+        var current = shot
+        if current == nil { current = await captureScreen() }
+        guard let s = current, Input.isFrontmost(app),
+              let ec = Self.findText(in: s.image, matching: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("Effect Controls") })
+        else { return nil }
+        Input.click(at: s.toScreen(CGRect(x: ec.minX + ec.width * 0.3, y: ec.minY, width: 0, height: ec.height)))
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        return await captureScreen()
+    }
+
     private func assignNewestMaskToOpacity(app: NSRunningApplication) async -> (ok: Bool, detail: String) {
+        // Live 2026-12-12 (carry on after a stop): StyleCut was the front tab, so neither the mask nor Opacity was found.
+        _ = await showEffectControls(app: app)
         func rows(_ shot: Shot) -> (mask: CGRect, opacity: CGRect)? {
             let lines = Self.allText(in: shot)
             // Live 27.0 OCR of the effect rows: "> fx Motion", "v fx Opacity" (disclosure arrow, fx badge, name); the
@@ -723,6 +733,7 @@ final class UIAssistRunner: ObservableObject {
     /// or Esc. Tracked = Premiere wrote a new tracking-data file (far larger than the seed mask) to "<project> Masks/".
     private func trackNewestMask(_ req: UIAssistRequest, direction: String, app: NSRunningApplication, view: UIRect) async
         -> (tracked: Bool, detail: String, sec: Double?, bytes: Int?, share: Double?, byPerson: Bool?) {
+        _ = await showEffectControls(app: app)
         guard let index = MaskTracking.buttonIndex(direction) else { return (false, "unknown tracking direction", nil, nil, nil, nil) }
         guard let projectPath = req.projectPath else { return (false, "no project path to check the tracking data; track it with the Tracker row", nil, nil, nil, nil) }
         let folder = MaskTracking.masksFolder(projectPath: projectPath)
