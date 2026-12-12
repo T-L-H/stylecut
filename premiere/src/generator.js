@@ -1245,6 +1245,29 @@ async function placeNests(live, nestPls, clones, opts, report) {
   return checkPlacements(live, jobs, frame, report);
 }
 
+// What applyDeferredEffects needs to find the clip again and rebuild its effects (plain JSON, kept in the report).
+function deferredPl(pl, j) {
+  return { slotId: pl.slotId, name: pl.name, trackKind: pl.trackKind, trackIndex: pl.trackIndex, startSec: pl.startSec,
+           endSec: j.expectEnd != null ? j.expectEnd : pl.endSec, components: pl.components, reframe: null };
+}
+
+// After UI Assist made a clip's Object Mask: its effects, held back by buildSequence.
+async function applyDeferredEffects(seqId, pls) {
+  const report = new Report({ placements: pls });
+  const live = new Live(seqId, report, { delays: RETRY_SEC });
+  const jobs = pls.map((pl) => {
+    const probe = pl.startSec + (pl.endSec - pl.startSec) / 2;
+    return { key: `deferred.${pl.slotId}`, pl, dur: pl.endSec - pl.startSec,
+             itemOf: async (seq) => {
+               const it = await itemCovering(await trackOf(seq, pl.trackKind, pl.trackIndex), probe);
+               if (!it) throw new Error("the clip is no longer on its track");
+               return it;
+             } };
+  });
+  await rebuildEffects(live, jobs, report, () => null);
+  return report.toJSON();
+}
+
 // Build one copied sequence from its placements: keep its text layers, clear it, place media and nests, rebuild
 // effects, then text. Returns the placed jobs (for the report and subclip filing).
 async function buildSequence(live, plan, mine, ctx) {
@@ -1275,7 +1298,16 @@ async function buildSequence(live, plan, mine, ctx) {
   const nestPls = mine.filter((p) => p.role === "nest");
   const nested = nestPls.length ? (await phase("Nested sequences", () => placeNests(live, nestPls, clones, { cameraAudioTrack }, report))) || [] : [];
   const all = [...placed, ...nested];
-  if (all.length) await phase("Effects", () => rebuildEffects(live, all, report, progress));
+  // A clip that gets an Object Mask gets its effects only after the mask is made (UI Assist): the mask tool picks
+  // the performer cleanly on the plain picture, not after Extract/Lumetri (the editor, 2026-12-12: "do the masks
+  // first before the effects since it's harder to select and get a clean mask after the effects are added").
+  // Only the look waits (Lumetri, Extract, Color Mixer...); Motion/Opacity and the reframe stay, so the Bridge clicks
+  // the performer where the final framing puts them.
+  const LOOK_KEEP = new Set(["AE.ADBE Motion", "AE.ADBE Opacity", "AE.ADBE Time Remapping"]);
+  const lookOf = (pl) => (pl.components || []).filter((c) => !LOOK_KEEP.has(c.matchName));
+  const masked = (j) => (j.pl.uiAssist || []).some((a) => a.action === "object_mask") && lookOf(j.pl).length > 0;
+  const now = all.map((j) => masked(j) ? { ...j, pl: { ...j.pl, components: (j.pl.components || []).filter((c) => LOOK_KEEP.has(c.matchName)) } } : j);
+  if (now.length) await phase("Effects", () => rebuildEffects(live, now, report, progress));
   for (const j of all) {
     const pl = j.pl;
     if (j.speed) {
@@ -1291,6 +1323,7 @@ async function buildSequence(live, plan, mine, ctx) {
                              sequenceId: live.seqId, status: "pending",
                              ...(a.action === "object_mask" && a.tracking ? { tracking: a.tracking } : {}),
                              ...(a.action === "object_mask" && a.assignTo ? { assignTo: a.assignTo } : {}),
+                             ...(a.action === "object_mask" && masked(j) ? { deferEffects: deferredPl(pl, j) } : {}),
                              ...(a.action === "replay" ? { recipeId: a.recipeId, label: a.label, steps: a.steps, expect: a.expect,
                                                            trackKind: pl.trackKind } : {}) });
     }
@@ -1451,5 +1484,5 @@ async function addSong(productionDir, seqId, songPl) {
   return { track };
 }
 
-module.exports = { generate, startMaster, addSong, placeRange, keyframeTime, warpOffset, toValue, Report, Live, itemCovering, trace, batchEdit,
+module.exports = { generate, startMaster, addSong, applyDeferredEffects, placeRange, keyframeTime, warpOffset, toValue, Report, Live, itemCovering, trace, batchEdit,
   _internal: { cloneReference, keepTextLayers, emptySequence, setAspect, placeMedia, placeNests, rebuildEffects, placeTextLayers } };

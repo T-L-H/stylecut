@@ -769,7 +769,7 @@ async function pendingResume(root) {
   return cp;
 }
 
-async function runPass(root, result, plan, referenceSequenceId, { onProgress, signal, askPhone = true, chooseWords = null, watchStep = null, resume = false, resumeInfo = null, runJob = null } = {}) {
+async function runPass(root, result, plan, referenceSequenceId, { onProgress, signal, askPhone = true, chooseWords = null, watchStep = null, resume = false, resumeInfo = null, runJob = null, applyDeferred = null } = {}) {
   const proj = await P.project();
   // Never the reference or any of its nested sequences (nests: each entry names the copied sequence it lives in).
   const refs = new Set([referenceSequenceId, ...(result.referenceSequenceIds || [])]);
@@ -1030,6 +1030,12 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
     }
     if (u.action === "object_mask" && (u.status !== "verified" || u.review) && askPhone) {
       await askAboutMask(root, u, res, { sequenceId: seqId, sequenceName: seq.name, frameSec, referenceSequenceIds: [...refs] });
+    }
+    // the clip's effects, held back so the mask was made on the plain picture (generator: deferEffects); added
+    // whether or not the mask worked, so the edit looks right either way
+    if (u.action === "object_mask" && u.deferEffects && !u.effectsApplied && applyDeferred) {
+      try { await applyDeferred(u.sequenceId, [u.deferEffects]); u.effectsApplied = true; }
+      catch (e) { u.detail = `${u.detail || ""} · its effects could not be added (${e.message}); add them by hand`.trim(); }
     }
     await checkpoint(root, proj, result, referenceSequenceId, resumeInfo);
     if (onProgress) onProgress((i + 1) / items.length);

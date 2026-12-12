@@ -161,8 +161,13 @@ test("import -> learning session -> analysis -> plan -> generate", async () => {
   assert.strictEqual(ch.projectItem.master, takeAsset("Song_Two/Close")); // a subclip of the target song's own take
   assert.ok(ch.projectItem.parent.name === "Song Two - StyleCut", "subclips filed in a bin of their own");
   assert.ok(Math.abs(ch.inP - (9.6 + 2.0)) < 1 / 30, `lip-sync in point ${ch.inP}`);
+  // the chorus clip gets an Object Mask: its effects wait until UI Assist made the mask (clean picture to select)
+  assert.ok(!ch.chain.comps.some((c) => c.matchName === "PR.ADBE Glow"), "effects held back until the mask is made");
+  const maskStep = res.uiAssist.find((u) => u.action === "object_mask");
+  assert.ok(maskStep && maskStep.deferEffects, "mask step carries the held-back effects");
+  await require("../src/generator").applyDeferredEffects(maskStep.sequenceId, [maskStep.deferEffects]);
   const g = ch.chain.comps.find((c) => c.matchName === "PR.ADBE Glow");
-  assert.ok(g, "glow rebuilt");
+  assert.ok(g, "glow rebuilt after the mask");
   assert.strictEqual(g.params[0].kfs.length, 2, "keyframes rebuilt");
   assert.ok(!ch.chain.comps.some((c) => c.matchName === "PR.ADBE Gaussian Blur"), "abandoned blur not reproduced");
   // Object Mask: traced to the chorus clip in the reference, flagged on the generated chorus clip only

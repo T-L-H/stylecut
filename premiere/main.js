@@ -986,7 +986,8 @@ function uiAssistTask(p, { resume = false, referenceSequenceId = S.reference && 
     const watch = async (steps) => (await backend()).run("watch_steps", { root, steps });
     const runJob = async (name, params) => (await backend()).run(name, params);
     stampTaughtAt(p.result);
-    await runUIAssist(root, p.result, p.plan, referenceSequenceId, { onProgress: prog, chooseWords, watch, resume, runJob,
+    await runUIAssist(root, p.result, p.plan, referenceSequenceId, {
+      applyDeferred: (seqId, pls) => require("./src/generator").applyDeferredEffects(seqId, pls), onProgress: prog, chooseWords, watch, resume, runJob,
                                                                      resumeInfo: { productionDir: S.dir, songId: p.songId, planId: (p.plan && p.plan.planId) || p.planId } });
     refreshUnfinished();
     const stopped = p.result.uiAssist.find((u) => /^stopped/.test(u.detail || ""));
