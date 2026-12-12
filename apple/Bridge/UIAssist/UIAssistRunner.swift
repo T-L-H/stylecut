@@ -703,6 +703,7 @@ final class UIAssistRunner: ObservableObject {
         // Run 13: after a drag the pointer rests on "fx Opacity" and hides it from the text reader, so every later
         // read failed. Park the pointer off the labels (in Effect Controls' own timeline, right of them) first.
         var park: UIPoint?
+        var collapsed = false
         func readRows() async -> (mask: CGRect, opacity: CGRect)? {
             for i in 0..<6 {
                 if i > 0 { try? await Task.sleep(nanoseconds: 1_500_000_000) }
@@ -713,6 +714,14 @@ final class UIAssistRunner: ObservableObject {
                 if let shot = await captureScreen(), let r = rows(shot) {
                     park = UIPoint(x: r.mask.maxX + 250, y: r.mask.minY - 30)
                     return r
+                } else if !collapsed, let shot = await captureScreen(),
+                          let motion = Self.allText(in: shot).first(where: { $0.text.split(separator: " ").contains("fx") && $0.text.hasSuffix("Motion") }) {
+                    // Live 2026-12-12: Motion was twirled open (its parameters fill the panel) and the Opacity effect
+                    // row sat below the bottom of Effect Controls. Twirl Motion closed (its arrow, left of "fx").
+                    collapsed = true
+                    let x = motion.text.hasPrefix("fx") ? motion.rect.minX - 12 : motion.rect.minX + 4
+                    Input.click(at: UIPoint(x: x, y: motion.rect.midY))
+                    try? await Task.sleep(nanoseconds: 600_000_000)
                 }
             }
             return nil
