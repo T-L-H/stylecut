@@ -1413,3 +1413,12 @@ the word underneath) are left alone and no longer count as misses.
   Measured through the frame's edges such a word looks as wide as the frame, so the fit thought it was done.
 - Fix: while a word touches a side of the frame it is made smaller in steps (measured each time), then centred.
 - YEAH at 12.8 s looks split ("YEA" / "H"): it is the creator's glitch at the end (the whole frame is sliced).
+
+## Run 22 (2026-12-11): complete, hands-off, 77 min, every word whole
+
+- All 56 steps, no stop, no crash, no question; 75 clips placed, 0 failed. Masks 3/3, speeds 5/5 (fifth run in a row).
+- 15 words ran off a side of the frame and were made smaller until whole (HOMELESS, SLEEPING, CALLING, HAPPENS, RATHER,
+  COUCHES, EATING, CARDS, YOU, DON'T among them). Checked each in Premiere: every word shows whole and centred, and
+  the three performers show in every shot checked.
+- 42 of 56 steps are "unverified" only because the stylised font cannot be read back from the screen; the watcher
+  still judged each one from the picture.
