@@ -859,10 +859,21 @@ def starter_plan(params, progress=None, cancel=None):
                 "sourceInSec": round(src_in, 6), "speed": 1, "disabled": False, "timeScale": 1.0, "text": None,
                 "components": [], "warnings": []}
         pls.append({**base, "trackKind": "video", "trackIndex": len([p for p in pls if p["trackKind"] == "video"])})
-        if not any(p["trackKind"] == "audio" for p in pls):
-            pls.append({**base, "slotId": f"start-{i}-audio", "trackKind": "audio", "trackIndex": 0})
+        if not any(p["trackKind"] == "audio" and p["role"] == "performance" for p in pls):
+            # the take's own sound (iPhone mic) under the song, muted by the panel: there to check sync by ear
+            pls.append({**base, "slotId": f"start-{i}-audio", "trackKind": "audio", "trackIndex": 1})
     if not pls:
         raise ValueError(f"No takes of {song['name']} have arrived on the Mac yet.")
+    # the song itself on A1, the part that was recorded to, starting at 0 like the takes
+    sa = prod.asset_or_none(song.get("audioAssetId"))
+    if sa and s1 > s0:
+        pls.insert(0, {"slotId": "start-song", "name": Path(sa["relativePath"]).name, "role": "song_audio", "sequenceId": None,
+                       "nestedSequenceId": None, "assetId": sa["assetId"], "takeId": None, "mediaPath": sa["relativePath"],
+                       "reuseProjectItemId": None, "startSec": 0.0, "endSec": round(s1 - s0, 6), "sourceInSec": round(s0, 6),
+                       "speed": 1, "disabled": False, "timeScale": 1.0, "text": None, "components": [], "warnings": [],
+                       "trackKind": "audio", "trackIndex": 0})
+    else:
+        missing.append("the song file")
     return {"plan": {"planId": new_id(), "targetSongId": song["songId"], "sequenceName": f"{song['name']} master",
                      "placements": pls, "transitions": [], "nests": [], "warnings": [], "aspectRatio": None},
             "missing": missing}

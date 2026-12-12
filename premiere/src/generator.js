@@ -1415,6 +1415,11 @@ async function startMaster(productionDir, plan, { onProgress } = {}) {
   const live = new Live(seqId, report, liveOpts);
   await buildSequence(live, plan, plan.placements, { report, progress, phase, clones: new Map(), productionDir,
                                                      label: plan.sequenceName, ref: null, refId: null });
+  // only the song plays: every audio track but A1 (the take's own sound) is muted
+  await soft(async () => live.run("muting take audio", async ({ seq: sq }) => {
+    const n = await sq.getAudioTrackCount();
+    for (let k = 1; k < n; k++) await soft(async () => (await sq.getAudioTrack(k)).setMute(true));
+  }), null);
   await soft(async () => live.run("opening the master", async ({ proj: pj, seq: sq }) => {
     if (typeof pj.openSequence === "function") await pj.openSequence(sq);
     await pj.setActiveSequence(sq);
