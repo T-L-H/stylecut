@@ -34,3 +34,13 @@ def test_ai_gaps_without_citations_are_dropped():
             return {"summary": "ok", "extraGaps": [{"say": "real", "basedOn": ["w0"]}, {"say": "made up", "basedOn": ["zz"]}]}
     r = learnaudit.ai_pass([], ["a warning"], P())
     assert r["aiUsed"] and [g["say"] for g in r["extraGaps"]] == ["real"]
+
+
+def test_fresh_save_counts_as_learned():
+    blue = {"referenceSongId": "ref", "warnings": ["Transitions and Object Masks were read from the saved project file; x"],
+            "unsupported": [], "nests": [], "slots": []}
+    kw = dict(lyrics_doc=None, techniques=None, session_snapshots=None, reused_items=None)
+    fresh = {i["id"]: i for i in learnaudit.checks(blue, _prod(), project_saved_ago_sec=30, **kw)}
+    old = {i["id"]: i for i in learnaudit.checks(blue, _prod(), project_saved_ago_sec=3600, **kw)}
+    assert fresh["saved"]["status"] == "learned"
+    assert old["saved"]["status"] == "partial" and "60 min ago" in old["saved"]["say"]

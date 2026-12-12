@@ -799,7 +799,8 @@ const actions = {
     prog(0.97, "Checking what I learned and what is missing");
     try {
       S.audit = await b.run("learn_audit", { productionDir: S.dir, blueprintPath: r.blueprintPath,
-        sessionId: S.reference.sessionId || undefined, reusedItems: S.reference.reusedItems || [] });
+        sessionId: S.reference.sessionId || undefined, reusedItems: S.reference.reusedItems || [],
+        projectPath: proj.path || undefined });
     } catch (e) { console.warn("learn audit skipped:", e && e.message); }
   }),
   "tech-approve": (el) => updateTechnique(el.dataset.id, { userApproved: true, rejected: false }),
@@ -976,6 +977,14 @@ Object.assign(actions, {
   "send-approval": (el) => sendForApproval(S.plans.filter((x) => x.songId === el.dataset.song)),
   "send-approval-all": () => sendForApproval(S.plans.filter((x) => x.result && (!x.approval || x.approval.startsWith("Not sent") || x.approval.startsWith("Needs changes")))),
   "ui-assist": (el) => uiAssistTask(S.plans.find((x) => x.songId === el.dataset.song)),
+  // every made song in turn; each run keeps its finished steps, so pressing it again carries on
+  "ui-assist-all": async () => {
+    for (const p of S.plans.filter((x) => x.result && (x.result.uiAssist || []).some((u) => !["verified", "skipped"].includes(u.status)))) {
+      S.lastTaskEnd = 0;   // not a double click: the next song follows on purpose
+      await uiAssistTask(p);
+      if (p.result.uiAssist.some((u) => /^stopped/.test(u.detail || ""))) break;
+    }
+  },
   "carry-on": () => carryOn(),
   "stop-ui-assist": async () => {
     const root = S.settings.root || deriveRoot(S.dir);

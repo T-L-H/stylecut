@@ -414,7 +414,11 @@ def analyze_reference(params, progress=None, cancel=None):
         blue["warnings"].append(f"{n_text} text layer(s) found but the reference song has no lyrics; add lyrics so "
                                 "StyleCut can tell which text follows the song.")
     elif n_text:
-        blue["warnings"].append(f"{n_text} text layer(s): {lyric_text} follow the lyrics, {n_text - lyric_text} are fixed or the title.")
+        unread = sum(1 for s in blue["slots"] if s["role"] == "text" and (s.get("text") or {}).get("readable") is False)
+        blue["warnings"].append(f"{n_text} text layer(s): {lyric_text} follow the lyrics, "
+                                f"{n_text - lyric_text - unread} are fixed or the title"
+                                + (f", {unread} can't be read through Premiere's API (their words are read off the "
+                                   "screen when making the other songs)" if unread else "") + ".")
     blue["warnings"] = tech["warnings"] + blue["warnings"]
     bp_path = meta / "Blueprints" / blue["blueprintId"] / f"v{blue['version']}.json"
     atomic_write_json(bp_path, blue)
@@ -1952,6 +1956,14 @@ def fix_from_note(params, progress=None, cancel=None):
 REGISTRY["fix_from_note"] = fix_from_note
 
 
+def _saved_ago(path: str | None) -> float | None:
+    import time
+    try:
+        return max(0.0, time.time() - Path(path).stat().st_mtime) if path else None
+    except OSError:
+        return None
+
+
 def learn_audit(params, progress=None, cancel=None):
     """params: productionDir, blueprintPath [, sessionId, reusedItems, phone=True]. The tool's own check of what it
     learned from the master and what is missing (learnaudit.py), written to Metadata/LearnAudit.json; open gaps the
@@ -1975,7 +1987,8 @@ def learn_audit(params, progress=None, cancel=None):
     provider = provider_from_config(load_config(root))
     res = learnaudit.audit(blue, prod, lyrics_doc=load_lyrics(prod_dir, blue["referenceSongId"]),
                            techniques=(learned or {}).get("techniques"), session_snapshots=snaps,
-                           reused_items=params.get("reusedItems"), provider=provider)
+                           reused_items=params.get("reusedItems"), provider=provider,
+                           project_saved_ago_sec=_saved_ago(params.get("projectPath")))
     atomic_write_json(prod_dir / "Metadata" / "LearnAudit.json", res)
     res["phoneItems"] = learnaudit.phone_items(root, prod_dir, res) if params.get("phone", True) else []
     return res

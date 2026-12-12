@@ -75,15 +75,20 @@ function steps(S) {
                                      : [{ action: "ls-start", label: "Record how I edit first" }] });
   out.push(teach);
 
-  // 3 ─ replicate
+  // 3 ─ replicate (then the Premiere steps the API can't do: the Bridge types the words, redoes masks; live
+  // 2026-12-12 these sat "pending" behind a button in the advanced view)
+  const assistLeft = (S.plans || []).reduce((n, p) => n + ((p.result && p.result.uiAssist) || [])
+    .filter((u) => !["verified", "skipped"].includes(u.status)).length, 0);
   out.push({ id: "replicate", title: "Make the other songs",
-    state: !S.blueprint ? "todo" : made.length === targets.length && targets.length ? "done" : "current",
+    state: !S.blueprint ? "todo" : made.length === targets.length && targets.length && !assistLeft ? "done" : "current",
     detail: !S.blueprint ? "One new, editable sequence per song. Your master is never changed."
       : made.length ? `${made.length} of ${targets.length} song${targets.length === 1 ? "" : "s"} made`
+        + (assistLeft ? ` · ${assistLeft} step${assistLeft === 1 ? "" : "s"} left in Premiere (words, masks): StyleCut Bridge clicks them for you, hands off the Mac meanwhile` : "")
       : `${targets.length} song${targets.length === 1 ? "" : "s"} to make`,
     modePicker: Boolean(S.blueprint),
     primary: S.blueprint && targets.length && made.length < targets.length
-      ? { action: "replicate-all", label: `Make ${targets.length - made.length} song${targets.length - made.length === 1 ? "" : "s"}` } : null,
+      ? { action: "replicate-all", label: `Make ${targets.length - made.length} song${targets.length - made.length === 1 ? "" : "s"}` }
+      : assistLeft ? { action: "ui-assist-all", label: `Finish in Premiere (${assistLeft} steps)` } : null,
     secondary: !S.blueprint || !targets.length ? []
       : [...(made.length ? [{ action: "replicate-all", label: "Make again" }] : []), { action: "mode-compare", label: "Compare on phone" }] });
 

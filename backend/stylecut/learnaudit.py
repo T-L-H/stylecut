@@ -19,12 +19,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+def _ago(sec: float) -> str:
+    m = int(sec // 60)
+    return f"{m} min ago" if m < 120 else f"{m // 60} h ago"
+
+
 def _item(iid, area, status, say, fix="none", detail=None):
     return {"id": iid, "area": area, "status": status, "say": say, "fix": fix, "detail": detail}
 
 
 def checks(blue: dict, production, *, lyrics_doc: dict | None, techniques: list[dict] | None,
-           session_snapshots: list[dict] | None, reused_items: list[dict] | None) -> list[dict]:
+           session_snapshots: list[dict] | None, reused_items: list[dict] | None,
+           project_saved_ago_sec: float | None = None) -> list[dict]:
     slots = blue.get("slots") or []
     warn = " ".join(blue.get("warnings") or [])
     by_role = defaultdict(list)
@@ -112,9 +118,14 @@ def checks(blue: dict, production, *, lyrics_doc: dict | None, techniques: list[
                          f"{len(masks)} clip(s) use an Object Mask: I redo it step by step in Premiere on each song, "
                          "and ask if I can't.", "phone"))
     if "Transitions and Object Masks were read from the saved project file" in warn:
-        out.append(_item("saved", "effects", "partial",
-                         "Transitions and masks come from the saved project: anything since your last save is missing.",
-                         "you", "Press Cmd+S, then Learn again."))
+        if project_saved_ago_sec is not None and project_saved_ago_sec <= 300:
+            out.append(_item("saved", "effects", "learned",
+                             "Read transitions and masks from your project, saved just before this Learn.", "auto"))
+        else:
+            ago = "" if project_saved_ago_sec is None else f" (last saved {_ago(project_saved_ago_sec)})"
+            out.append(_item("saved", "effects", "partial",
+                             f"Transitions and masks come from the saved project{ago}: anything since then is missing.",
+                             "you", "Press Cmd+S, then Learn again."))
     unsup = Counter(u["property"] for u in blue.get("unsupported") or [] if u.get("property") not in ("Text.Source Text", "object_mask"))
     if unsup:
         top = ", ".join(f"{p} ({n})" for p, n in unsup.most_common(4))
@@ -193,9 +204,10 @@ def ai_pass(items: list[dict], warnings: list[str], provider) -> dict:
 
 
 def audit(blue: dict, production, *, lyrics_doc=None, techniques=None, session_snapshots=None, reused_items=None,
-          provider=None) -> dict:
+          provider=None, project_saved_ago_sec=None) -> dict:
     items = checks(blue, production, lyrics_doc=lyrics_doc, techniques=techniques,
-                   session_snapshots=session_snapshots, reused_items=reused_items)
+                   session_snapshots=session_snapshots, reused_items=reused_items,
+                   project_saved_ago_sec=project_saved_ago_sec)
     ai = ai_pass(items, blue.get("warnings") or [], provider) if provider is not None else \
         {"aiUsed": False, "status": "no model", "summary": None, "extraGaps": []}
     counts = Counter(i["status"] for i in items)
