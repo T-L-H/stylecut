@@ -163,6 +163,7 @@ async function loadProduction(dir) {
   S.techniques = (await storage.exists(tp)) ? (await storage.readJson(tp)).techniques : [];
   const rp = meta("Reference.json");
   S.reference = (await storage.exists(rp)) ? await storage.readJson(rp) : null;
+  if (S.reference && !S.reference.sequenceId) S.reference = null;   // "Teach a new master" left it empty
   if (S.reference && S.reference.blueprintPath && (await storage.exists(S.reference.blueprintPath))) {
     S.blueprint = await storage.readJson(S.reference.blueprintPath);
     if (S.reference.profilePath) S.profile = await storage.readJson(S.reference.profilePath);
@@ -658,6 +659,15 @@ const actions = {
     });
   },
   "ls-skip": () => task("Skip recording", () => saveReference({ recordSkipped: true })),
+  // Start teaching from a different edit (a new style, a test master). The old master's files stay (its blueprint,
+  // decisions and made songs); its Reference.json is kept next to it as Reference.before-<time>.json.
+  async "new-master"() {
+    await task("New master", async () => {
+      if (S.reference && S.reference.sequenceId) await storage.writeJson(meta(`Reference.before-${Date.now()}.json`), S.reference);
+      await storage.writeJson(meta("Reference.json"), {});
+      S.reference = null; S.blueprint = null; S.profile = null; S.analysis = null;
+    });
+  },
   "ls-pause": () => task("Pause", () => S.session.pause()),
   "ls-resume": () => task("Resume", () => S.session.resume()),
   "ls-stop": () => task("Stop", async () => {

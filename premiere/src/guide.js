@@ -49,7 +49,7 @@ function steps(S) {
   else if (S.blueprint) Object.assign(teach, { state: "done",
     detail: `Learned from "${S.blueprint.referenceSequenceName}"` + (S.decisionCounts ? ` · ${S.decisionCounts.cut || 0} cuts, ${S.decisionCounts.look || 0} looks` : ""),
     secondary: [...(S.decisionRecord ? [{ advanced: "decisions", label: reviewLabel(S.decisionRecord) }] : []),
-                { action: "analyze", label: "Learn again" }] });
+                { action: "analyze", label: "Learn again" }, { action: "new-master", label: "Teach a new master" }] });
   else if (!S.reference) Object.assign(teach, { state: imported ? "current" : "todo",
     detail: "Edit one song by hand, open it in the timeline, pick its song, then:",
     songPicker: true, primary: { action: "set-reference", label: "Use open sequence as master" } });
