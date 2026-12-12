@@ -72,7 +72,10 @@ class Backend {
     const jobId = await this.submit(type, params);
     for (;;) {
       if (signal && signal.aborted) { await this.cancel(jobId); throw new Error("Cancelled"); }
-      const j = await this.status(jobId);
+      let j;
+      // live (2026-12-12): the file transport can be read mid-write ("Unterminated string in JSON"): read it again
+      try { j = await this.status(jobId); }
+      catch (e) { if (e instanceof SyntaxError) { await new Promise((res) => setTimeout(res, 150)); continue; } throw e; }
       if (onProgress && typeof j.progress === "number") onProgress(j.progress);
       if (j.state === "succeeded") return j.result;
       if (j.state === "failed") throw new Error(j.error ? j.error.message : "Job failed");

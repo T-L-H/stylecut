@@ -755,6 +755,14 @@ const actions = {
       const m = await b.run("analyze_music", { productionDir: S.dir, songId: S.reference.songId }, (p) => prog(p * 0.4));
       S.music[S.reference.songId] = m.analysis;
     }
+    // The master's own words (Whisper on its vocals, on this Mac) so text layers can be matched to the lyric sung
+    // at their time; kept when the creator already gave lyrics (live 2026-12-12: the master song had none)
+    if (!S.lyrics[S.reference.songId]) {
+      prog(0.42, `Listening to the words of ${songName(S.reference.songId)}`);
+      try { await b.run("transcribe_song", { productionDir: S.dir, songId: S.reference.songId });
+            S.lyrics[S.reference.songId] = await storage.readJson(meta("Lyrics", `${S.reference.songId}.json`)); }
+      catch (e) { console.warn("transcription skipped:", e && e.message); }
+    }
     const r = await b.run("analyze_reference", {
       productionDir: S.dir, songId: S.reference.songId, sessionId: S.reference.sessionId || undefined,
       reusedItems: S.reference.reusedItems || [],
