@@ -652,10 +652,11 @@ test("nested sequences (the user's one-take style): every nest is copied, rebuil
 
 test("phone: Carry on redoes the steps not reached; Let Claude fix it also the failed ones; steps go to Claude when ready", async () => {
   const ua = require("../src/uiassist");
-  const steps = () => ({ uiAssist: [{ status: "verified" }, { status: "failed", detail: "x" }, { status: "unverified" }, { status: "skipped" }, { status: "pending" }] });
-  assert.deepStrictEqual(ua.prepareCarryOn(steps()).uiAssist.map((u) => u.status), ["verified", "failed", "unverified", "pending", "pending"]);
+  const steps = () => ({ uiAssist: [{ status: "verified" }, { status: "failed", detail: "x" }, { status: "unverified" }, { status: "skipped" }, { status: "pending" },
+    { status: "unverified", noOwnWord: true }] });
+  assert.deepStrictEqual(ua.prepareCarryOn(steps()).uiAssist.map((u) => u.status), ["verified", "failed", "unverified", "pending", "pending", "unverified"]);
   const fixed = ua.prepareClaudeFix(steps()).uiAssist;
-  assert.deepStrictEqual(fixed.map((u) => u.status), ["verified", "pending", "pending", "pending", "pending"]);
+  assert.deepStrictEqual(fixed.map((u) => u.status), ["verified", "pending", "pending", "pending", "pending", "verified"], "a transition layer is not redone");
   assert.strictEqual(fixed[1].detail, undefined);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sc-hands-"));
   fs.mkdirSync(path.join(root, ".backend", "uiassist"), { recursive: true });

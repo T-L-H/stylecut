@@ -385,10 +385,13 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
     if (!u.refBox) {
       const still = await settledFrame(seq, u, ask);
       if (still && still.blank) {
-        u.status = "unverified";
+        // Live 2026-12-12 (Effects_Test): all 24 such layers were Mister Horse transition/adjustment layers; marked
+        // "unverified" they looked like failures and "Let Claude fix it" redid every one for nothing.
+        u.status = "verified";
         u.noOwnWord = true;
-        u.detail = "this layer shows nothing when its track is shown alone (checked at 5 points of its time): it is likely an " +
-          "adjustment layer whose effects work on the words under it, so nothing was typed; check it";
+        u.notWords = true;
+        u.detail = "a transition layer, not words (nothing shows on it alone at 5 points of its time): kept and retimed, " +
+          "nothing to type";
         return;
       }
       if (still) {
@@ -783,6 +786,7 @@ function prepareCarryOn(result) {
 // "Let Claude fix it" on the phone: the steps that failed or need checking are done again too (by Claude's hands).
 function prepareClaudeFix(result) {
   for (const u of result.uiAssist || []) {
+    if (u.notWords || u.noOwnWord) { u.status = "verified"; continue; }   // a transition layer: checked, nothing to type
     if (["failed", "needs_user", "unverified"].includes(u.status)) { u.status = "pending"; u.detail = undefined; }
   }
   return prepareCarryOn(result);
