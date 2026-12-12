@@ -665,8 +665,11 @@ final class UIAssistRunner: ObservableObject {
     /// Clicks the "Effect Controls" tab so its rows are on screen (the StyleCut panel shares its tab group);
     /// returns a fresh capture after the click, nil when the tab was not found.
     private func showEffectControls(app: NSRunningApplication, shot: Shot? = nil) async -> Shot? {
-        var current = shot
-        if current == nil { current = await captureScreen() }
+        // Live 2026-12-12: another app (Claude) came in front after the step started; Effect Controls was then
+        // looked for in that app's window. Bring Premiere back first, and capture afresh if it had to move.
+        var current = Input.isFrontmost(app) ? shot : nil
+        guard await Input.bringToFront(app) else { return nil }
+        if current == nil { try? await Task.sleep(nanoseconds: 400_000_000); current = await captureScreen() }
         guard let s = current, Input.isFrontmost(app),
               let ec = Self.findText(in: s.image, matching: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("Effect Controls") })
         else { return nil }
@@ -706,6 +709,7 @@ final class UIAssistRunner: ObservableObject {
                 // before the rows are known: the right edge of the screen (Premiere's audio meters), off every label
                 let fallback = NSScreen.main.map { UIPoint(x: $0.frame.width - 30, y: $0.frame.height / 2) }
                 if let p = park ?? (i > 0 ? fallback : nil) { Input.hover(at: p); try? await Task.sleep(nanoseconds: 300_000_000) }
+                guard await Input.bringToFront(app) else { continue }
                 if let shot = await captureScreen(), let r = rows(shot) {
                     park = UIPoint(x: r.mask.maxX + 250, y: r.mask.minY - 30)
                     return r
