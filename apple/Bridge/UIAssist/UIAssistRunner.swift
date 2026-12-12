@@ -410,10 +410,105 @@ final class UIAssistRunner: ObservableObject {
         case .setSpeed: r = await setSpeed(req)
         case .setText: r = await setText(req)
         case .replay: r = await replay(req)
+        case .computer:
+            r = await computer(req, app: app)
+            r.frontApp = NSWorkspace.shared.frontmostApplication?.localizedName
+            return r
         }
         r.frontApp = NSWorkspace.shared.frontmostApplication?.localizedName
         r.monitor = monitorView
         r.afterImage = await watcherCapture(app, name: req.requestId)
+        return r
+    }
+
+    // ---- computer: Claude's own clicks for a step (backend stepagent.py drives the computer toolset) ----
+
+    /// The whole display at one pixel per screen point, so Claude's coordinates are screen points as they are.
+    private func pointShot(name: String, region: [Double]? = nil) async -> String? {
+        guard let shot = await captureScreen() else { return nil }
+        var img = shot.image
+        var w = Int(shot.frame.width), h = Int(shot.frame.height)
+        if let r = region, r.count == 4 {
+            let sx = Double(img.width) / shot.frame.width, sy = Double(img.height) / shot.frame.height
+            let box = CGRect(x: r[0] * sx, y: r[1] * sy, width: (r[2] - r[0]) * sx, height: (r[3] - r[1]) * sy)
+            guard let c = img.cropping(to: box.integral) else { return nil }
+            img = c
+            // a zoom comes back sharp: up to 1400 px on its long edge
+            let f = min(1400.0 / Double(max(c.width, c.height)), 4.0)
+            w = Int(Double(c.width) * f); h = Int(Double(c.height) * f)
+        }
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage().flatMap { saveDebug($0, name: name) }
+    }
+
+    private func computer(_ req: UIAssistRequest, app: NSRunningApplication) async -> UIAssistResult {
+        var out: [String] = []
+        let ops = req.ops ?? []
+        for (i, op) in ops.enumerated() {
+            let p = op.coordinate.map { UIPoint(x: $0[0], y: $0[1]) }
+            func mods(_ m: String?) -> CGEventFlags {
+                var f = CGEventFlags()
+                for k in (m ?? "").lowercased().split(separator: "+") {
+                    switch k { case "shift": f.insert(.maskShift); case "ctrl": f.insert(.maskControl)
+                    case "alt": f.insert(.maskAlternate); case "super", "cmd": f.insert(.maskCommand); default: break }
+                }
+                return f
+            }
+            let needsFront = !["screenshot", "zoom", "cursor_position", "wait"].contains(op.name)
+            if needsFront && !Input.isFrontmost(app) {
+                if await !Input.bringToFront(app) || !Input.isFrontmost(app) {
+                    out.append("error:Premiere Pro is not in front (\(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?") is); nothing was clicked")
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
+            switch op.name {
+            case "screenshot", "zoom":
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard let path = await pointShot(name: "\(req.requestId)-\(i)", region: op.name == "zoom" ? op.region : nil) else {
+                    out.append("error:could not take a screenshot (Screen Recording permission?)"); break
+                }
+                out.append("image:" + path)
+                continue
+            case "left_click", "right_click":
+                let at = p ?? Input.cursor()
+                let f = mods(op.text)
+                if op.name == "left_click" && f.isEmpty { Input.click(at: at) } else { Input.clickWith(at: at, flags: f, right: op.name == "right_click") }
+            case "double_click": Input.multiClick(at: p ?? Input.cursor(), count: 2)
+            case "triple_click": Input.multiClick(at: p ?? Input.cursor(), count: 3)
+            case "left_click_drag":
+                if let a = op.startCoordinate, let b = op.coordinate { Input.drag(from: UIPoint(x: a[0], y: a[1]), to: UIPoint(x: b[0], y: b[1])) }
+            case "mouse_move": if let p { Input.hover(at: p) }
+            case "left_mouse_down": Input.button(down: true, at: Input.cursor())
+            case "left_mouse_up": Input.button(down: false, at: Input.cursor())
+            case "cursor_position":
+                let c = Input.cursor(); out.append("X=\(Int(c.x)), Y=\(Int(c.y))"); continue
+            case "scroll":
+                if let p { Input.move(to: p); usleep(80_000) }
+                Input.scroll(direction: op.scrollDirection ?? "down", amount: max(1, min(op.scrollAmount ?? 3, 30)), flags: mods(op.text))
+            case "type": Input.typeText(op.text ?? "")
+            case "key":
+                let spec = ComputerOp.normalizeKeys(op.text ?? "")
+                guard let last = spec.split(separator: "+").last, Input.keyCodes[String(last)] != nil else {
+                    out.append("error:unknown key \(op.text ?? "")"); break
+                }
+                for _ in 0..<max(1, min(op.repeat ?? 1, 30)) { Input.pressShortcut(spec); usleep(60_000) }
+            case "wait":
+                try? await Task.sleep(nanoseconds: UInt64(max(0, min(op.duration ?? 1, 30)) * 1_000_000_000))
+            default:
+                out.append("error:\(op.name) is not used"); break
+            }
+            if out.count > i { break }   // an error was recorded for this op
+            out.append("OK")
+            try? await Task.sleep(nanoseconds: 350_000_000)   // let Premiere draw before the next action
+        }
+        let failed = out.last?.hasPrefix("error:") ?? false
+        var r = UIAssistResult(requestId: req.requestId, status: failed ? .failed : .done,
+                               detail: failed ? String(out.last!.dropFirst(6)) : "did \(out.count) action(s)")
+        r.opResults = out
         return r
     }
 
@@ -1522,6 +1617,43 @@ enum Input {
         for d in stride(from: 12.0, through: 0.0, by: -3.0) { move(to: UIPoint(x: p.x - d, y: p.y - d)); usleep(30_000) }
     }
 
+    static func cursor() -> UIPoint {
+        let l = CGEvent(source: nil)?.location ?? .zero   // top-left origin, screen points
+        return UIPoint(x: l.x, y: l.y)
+    }
+
+    /// A click holding modifier keys (shift/cmd/...) or a right click.
+    static func clickWith(at p: UIPoint, flags: CGEventFlags, right: Bool) {
+        let pt = CGPoint(x: p.x, y: p.y)
+        let src = CGEventSource(stateID: .combinedSessionState)
+        let (down, up, btn): (CGEventType, CGEventType, CGMouseButton) = right ? (.rightMouseDown, .rightMouseUp, .right) : (.leftMouseDown, .leftMouseUp, .left)
+        for (t, f) in [(CGEventType.mouseMoved, CGEventFlags()), (down, flags), (up, flags)] {
+            let e = CGEvent(mouseEventSource: src, mouseType: t, mouseCursorPosition: pt, mouseButton: btn)
+            e?.flags = f
+            if t != .mouseMoved { e?.setIntegerValueField(.mouseEventClickState, value: 1) }
+            e?.post(tap: .cghidEventTap)
+            usleep(t == down ? 140_000 : 80_000)
+        }
+    }
+
+    static func button(down: Bool, at p: UIPoint) {
+        let e = CGEvent(mouseEventSource: CGEventSource(stateID: .combinedSessionState), mouseType: down ? .leftMouseDown : .leftMouseUp,
+                        mouseCursorPosition: CGPoint(x: p.x, y: p.y), mouseButton: .left)
+        e?.flags = []
+        e?.setIntegerValueField(.mouseEventClickState, value: 1)
+        e?.post(tap: .cghidEventTap)
+    }
+
+    static func scroll(direction: String, amount: Int, flags: CGEventFlags = []) {
+        let (dy, dx): (Int32, Int32) = switch direction { case "up": (1, 0); case "left": (0, 1); case "right": (0, -1); default: (-1, 0) }
+        for _ in 0..<amount {
+            let e = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: dy * 3, wheel2: dx * 3, wheel3: 0)
+            e?.flags = flags
+            e?.post(tap: .cghidEventTap)
+            usleep(40_000)
+        }
+    }
+
     static func move(to p: UIPoint) {
         let e = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: p.x, y: p.y), mouseButton: .left)
         e?.flags = []
@@ -1645,7 +1777,7 @@ enum Input {
         "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
         "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45,
         "m": 46, "return": 36, "tab": 48, "space": 49, "escape": 53,
-        "delete": 117, "backspace": 51, "left": 123, "right": 124, "down": 125, "up": 126, "home": 115, "end": 119,
+        "delete": 117, "backspace": 51, "pageup": 116, "pagedown": 121, "f1": 122, "f2": 120, "left": 123, "right": 124, "down": 125, "up": 126, "home": 115, "end": 119,
         "=": 24, "-": 27, ".": 47, ",": 43, "\\": 42, "/": 44, "[": 33, "]": 30, ";": 41, "'": 39,
         "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25, "0": 29,
     ]

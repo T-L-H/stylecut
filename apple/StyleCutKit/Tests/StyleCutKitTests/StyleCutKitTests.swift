@@ -588,3 +588,37 @@ final class APNsTests: XCTestCase {
         XCTAssertEqual(APNs.url(token: "ab", sandbox: true).host, "api.sandbox.push.apple.com")
     }
 }
+
+final class ComputerOpTests: XCTestCase {
+    func testClaudesKeysAreMappedAndUnsafeOnesRefused() {
+        XCTAssertEqual(ComputerOp.normalizeKeys("super+z"), "cmd+z")
+        XCTAssertEqual(ComputerOp.normalizeKeys("Page_Down"), "pagedown")
+        XCTAssertEqual(ComputerOp.normalizeKeys("Return"), "return")
+        XCTAssertNil(ComputerOp(name: "key", text: "Return").refusalReason())
+        XCTAssertNil(ComputerOp(name: "key", text: "Tab", repeat: 3).refusalReason())
+        for k in ["Escape", "esc", "super+q", "cmd+w", "cmd+s", "ctrl+Escape", "super+Tab"] {
+            XCTAssertNotNil(ComputerOp(name: "key", text: k).refusalReason(), k)
+        }
+    }
+
+    func testTypingClickingAndUnknownActions() {
+        XCTAssertNil(ComputerOp(name: "type", text: "Why can't I get a clue?").refusalReason())
+        XCTAssertNotNil(ComputerOp(name: "type", text: "two\nlines").refusalReason())
+        XCTAssertNil(ComputerOp(name: "left_click", coordinate: [100, 200]).refusalReason())
+        XCTAssertNil(ComputerOp(name: "left_click", coordinate: [100, 200], text: "shift").refusalReason())
+        XCTAssertNotNil(ComputerOp(name: "left_click_drag", coordinate: [1, 2]).refusalReason())
+        XCTAssertNotNil(ComputerOp(name: "hold_key", text: "a", duration: 5).refusalReason())
+        XCTAssertNotNil(ComputerOp(name: "zoom", region: [10, 10, 5, 5]).refusalReason())
+    }
+
+    func testAComputerRequestIsCheckedOpByOp() throws {
+        let json = #"{"requestId":"r","action":"computer","sequenceId":"a","referenceSequenceId":"b","slotId":"s","atSec":0,"trackIndex":0,"frameWidth":1080,"frameHeight":1920,"ops":[{"name":"screenshot"},{"name":"key","text":"Escape"}]}"#
+        let req = try JSONDecoder().decode(UIAssistRequest.self, from: Data(json.utf8))
+        XCTAssertEqual(req.ops?.count, 2)
+        XCTAssertEqual(req.refusalReason(), "key Escape is never pressed")
+        var ok = req; ok.ops = [ComputerOp(name: "screenshot")]
+        XCTAssertNil(ok.refusalReason())
+        ok.sequenceId = "b"
+        XCTAssertNotNil(ok.refusalReason())
+    }
+}

@@ -129,6 +129,8 @@ def observe(root: Path, now: float, procs: dict) -> dict:
                    "statusIsOld": _status_is_old(hb.get("status"), waiting),
                    "screenAgeSec": round(now - screen.stat().st_mtime, 1) if screen.exists() else None},
         "inbox": inbox,
+        "agentQueued": sorted(f.stem for f in (ua / "agent-inbox").glob("*.json")) if (ua / "agent-inbox").exists() else [],
+        "agentActing": _read(ua / "agent-acting.json"),
         "run": {"state": run.get("state"), "step": run.get("step"), "steps": run.get("steps"), "action": run.get("action"),
                 "slotId": run.get("slotId"), "atSec": run.get("atSec"), "runId": run.get("runId"), "paused": bool(run.get("paused")),
                 "updatedAgeSec": round(now - run_upd, 1) if run_upd else None,
@@ -168,8 +170,9 @@ def signals(obs: dict) -> list[dict]:
         add("queue_stuck", f"{len(obs['inbox'])} request(s) waiting, oldest {oldest:.0f} s, Bridge idle", "stop")
     w = run["waitingFor"]
     if w and not run["answered"]:
-        queued = any(f["requestId"] == w for f in obs["inbox"])
-        acting_on = (br["acting"] or {}).get("requestId") == w
+        queued = any(f["requestId"] == w for f in obs["inbox"]) or w in obs.get("agentQueued", ())
+        # Claude's step agent works on the panel's request under its own sub-requests (stepagent.py)
+        acting_on = (br["acting"] or {}).get("requestId") == w or (obs.get("agentActing") or {}).get("requestId") == w
         if not queued and not acting_on and (run["waitingSec"] or 0) > 30 and procs.get("bridge"):
             add("request_lost", f"the panel waits for {w[:8]} ({run['action']}) for {run['waitingSec']:.0f} s but the "
                                 f"Bridge neither has it queued nor is working on it", "stop")

@@ -429,3 +429,12 @@ def test_a_mask_retry_in_flight_is_not_stopped_for_the_earlier_try(tmp_path):
     sup(tmp_path, provider=ai).tick()
     assert not (ua / "control.json").exists() or not json.loads((ua / "control.json").read_text()).get("stop")
     assert "statusIsOld" in ai.calls[0]["user"]
+
+
+def test_a_step_claude_is_working_on_is_not_lost(tmp_path):
+    run = {**RUNNING, "waitingFor": "r9", "waitingSince": iso(NOW - 60), "waitMs": 120000}
+    ua = setup(tmp_path, run=run, hb=ALIVE)
+    (ua / "agent-acting.json").write_text(json.dumps({"requestId": "r9", "since": iso(NOW - 50), "turn": 3}))
+    st = sup(tmp_path).tick()
+    assert "request_lost" not in st["acted"]
+    assert not (ua / "control.json").exists() or "skip" not in json.loads((ua / "control.json").read_text())

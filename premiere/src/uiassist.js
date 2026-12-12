@@ -39,6 +39,19 @@ async function motionValues(item) {
 // The Bridge's latest answer: its picture of Premiere after the step and the app in front go to the watcher.
 let lastBridge = null;
 
+// Claude's hands (backend stepagent.py): while the agent says it is ready, every step goes to it instead of straight to
+// the Bridge; Claude runs the Bridge's routine as a tool, checks the screen and clicks to fix. It takes longer per step.
+const agentIds = new Set();
+async function agentReady(root) {
+  const a = await safe(() => storage.readJson(storage.join(root, ".backend", "uiassist", "agent.json")), null);
+  return !!(a && a.ready && Date.now() - Date.parse(a.updatedAt) < 30000);
+}
+async function sendToBridge(root, req) {
+  const toAgent = !req.lookOnly && (await agentReady(root));
+  if (toAgent) agentIds.add(req.requestId);
+  await storage.writeJson(storage.join(root, ".backend", "uiassist", toAgent ? "agent-inbox" : "inbox", `${req.requestId}.json`), req);
+}
+
 // The supervisor (backend, docs/SUPERVISOR.md) watches every run from outside Premiere. The panel tells it where the
 // run is (.backend/uiassist/run.json) and obeys its .backend/uiassist/control.json: {"skip": <requestId>, "reason"}
 // stops waiting for that request (e.g. the Bridge lost it), so one lost step no longer holds the run for its timeout.
@@ -82,8 +95,10 @@ function stopWatcher(root, since, outer, everyMs = 1000) {
 }
 
 async function waitForResult(outboxPath, timeoutMs, signal) {
-  const end = Date.now() + timeoutMs;
   const id = String(outboxPath).split("/").pop().replace(/\.json$/, "");
+  const viaAgent = agentIds.has(id);
+  if (viaAgent) timeoutMs = Math.max(3 * timeoutMs, 600000);   // Claude looks, runs the routine, checks and fixes
+  const end = Date.now() + timeoutMs;
   const root = String(outboxPath).includes("/.backend/") ? String(outboxPath).split("/.backend/")[0] : null;
   if (root && runState) await journal(root, { waitingFor: id, waitingSince: new Date().toISOString(), waitMs: timeoutMs });
   let n = 0;
@@ -92,7 +107,7 @@ async function waitForResult(outboxPath, timeoutMs, signal) {
       // Run 19 (ROCVK): on a stop the panel stopped waiting and put the hidden tracks back while the Bridge was still
       // typing a word; its clicks and its closing "v" (Selection tool) landed in another word, and the Type tool was
       // left on for the next run. A request the Bridge has not taken is withdrawn; one it is doing is waited for.
-      const inbox = root && storage.join(root, ".backend", "uiassist", "inbox", `${id}.json`);
+      const inbox = root && storage.join(root, ".backend", "uiassist", viaAgent ? "agent-inbox" : "inbox", `${id}.json`);
       if (inbox && (await storage.exists(inbox))) {
         await safe(() => storage.remove(inbox), null);
         if (!(await storage.exists(outboxPath))) return { status: "failed", detail: "cancelled" };
@@ -358,7 +373,7 @@ function wordFactorRaw(ref, b, m, aspect, fill) {
 async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null) {
   const ask = async (text) => {
     const requestId = uuid();
-    await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${requestId}.json`), { ...base, requestId, text });
+    await sendToBridge(root, { ...base, requestId, text });
     return waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), 120000, signal);
   };
   const restore = await soloTrack(seq, u.trackIndex);
@@ -626,8 +641,7 @@ async function replayStep(root, seq, u, req, signal) {
   };
   const before = await trackState();
   const requestId = uuid();
-  await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${requestId}.json`),
-    { ...req, requestId, action: "replay", steps: u.steps || [] });
+  await sendToBridge(root, { ...req, requestId, action: "replay", steps: u.steps || [] });
   const res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), 180000, signal);
   u.bridgeStatus = res.status;
   u.stepsDone = res.stepsDone;
@@ -948,7 +962,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
         await new Promise((r) => setTimeout(r, 1200));
       }
     }
-    await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${requestId}.json`), req);
+    await sendToBridge(root, req);
     let res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), waitMs, signal);
     if (res.status === "needs_user" && /not available/i.test(res.detail || "")) {
       // live: the first step right after opening a sequence found the clip unselected; select it again and ask once more
@@ -957,7 +971,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
       if (again) ppro.TrackItemSelection.createEmptySelection((sel) => { sel.addItem(again, true); seq.setSelection(sel); });
       await new Promise((r) => setTimeout(r, 800));
       const retryId = uuid();
-      await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${retryId}.json`), { ...req, requestId: retryId });
+      await sendToBridge(root, { ...req, requestId: retryId });
       res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${retryId}.json`), 120000, signal);
     }
     // live: a capture once missed the Program tab label ("not visible") on the one frame where the performer was lit;
@@ -974,7 +988,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
         await seq.setPlayerPosition(P.secs(frameSec));
         await new Promise((r) => setTimeout(r, 1200));
         const tryId = uuid();
-        await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${tryId}.json`), { ...req, requestId: tryId });
+        await sendToBridge(root, { ...req, requestId: tryId });
         res = await waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${tryId}.json`), waitMs, signal);
         if (!retryFrame(res)) break;
       }
@@ -1120,7 +1134,7 @@ async function assignMasks(root, proj, list, refs, referenceSequenceId, signal) 
         await new Promise((r) => setTimeout(r, 800));
         const id = uuid();
         const frame = await seq.getFrameSize();   // required by the Bridge's request format (run 11: without it, unreadable)
-        await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${id}.json`), {
+        await sendToBridge(root, {
           requestId: id, action: "object_mask", assignOnly: true, assignTo: u.assignTo, sequenceId: seqId,
           referenceSequenceId, slotId: u.slotId, atSec: u.atSec, trackIndex: u.trackIndex, sequenceName: seq.name,
           frameWidth: frame.width, frameHeight: frame.height });
@@ -1185,7 +1199,7 @@ async function maskAtPoint(root, ctx, point, signal) {
   if (ctx.tracking) { req.tracking = ctx.tracking; req.projectPath = proj.path; req.clipSec = ctx.endSec - ctx.atSec; }
   if (ctx.assignTo) req.assignTo = ctx.assignTo;
   const waitMs = req.tracking ? Math.min(1800, Math.max(180, req.clipSec * 25)) * 1000 + 120000 : 120000;
-  await storage.writeJson(storage.join(root, ".backend", "uiassist", "inbox", `${requestId}.json`), req);
+  await sendToBridge(root, req);
   return waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), waitMs, signal);
 }
 

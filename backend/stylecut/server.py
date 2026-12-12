@@ -227,5 +227,8 @@ def serve(root: Path | None = None, port: int = 47820, workers: int = 2, file_qu
     if supervise and os.environ.get("STYLECUT_SUPERVISOR", "1") != "0":
         from .supervisor import Supervisor
         Supervisor(root).start()   # watches every UI Assist run (docs/SUPERVISOR.md)
+    if os.environ.get("STYLECUT_HANDS", "1") != "0":
+        from .stepagent import StepAgent
+        StepAgent(root).start()    # Claude does every UI Assist step (stepagent.py)
     log.info("StyleCut backend listening on 127.0.0.1:%s (info: %s)", actual, info)
     return httpd, manager, fq

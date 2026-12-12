@@ -49,7 +49,7 @@ public enum ProgramMonitorGeometry {
 
 /// Panel → Bridge request, written to <root>/.backend/uiassist/inbox/<requestId>.json.
 public struct UIAssistRequest: Codable, Equatable, Sendable {
-    public enum Action: String, Codable, Sendable { case objectMask = "object_mask", setSpeed = "set_speed", setText = "set_text", replay }
+    public enum Action: String, Codable, Sendable { case objectMask = "object_mask", setSpeed = "set_speed", setText = "set_text", replay, computer }
     public var requestId: String
     public var action: Action
     public var sequenceId: String           // the generated sequence; must never be the reference
@@ -89,6 +89,8 @@ public struct UIAssistRequest: Codable, Equatable, Sendable {
     /// object_mask: only look (no key, no click): report the person found on the frame being shown and how much of the
     /// picture they fill, so the panel can choose the frame to mask on, as an editor scrubs to where the subject is clear.
     public var lookOnly: Bool?
+    /// computer: Claude's own clicks and keys for this step (the computer toolset's members), run in order on Premiere.
+    public var ops: [ComputerOp]?
 
     public init(requestId: String, action: Action, sequenceId: String, referenceSequenceId: String, slotId: String,
                 atSec: Double, trackIndex: Int, subject: UIPoint? = nil, sourceWidth: Double? = nil, sourceHeight: Double? = nil,
@@ -115,6 +117,11 @@ public struct UIAssistRequest: Codable, Equatable, Sendable {
         }
         if let t = tracking, MaskTracking.buttonIndex(t) == nil { return "unknown tracking direction" }
         if let p = clickNorm, !(0...1).contains(p.x) || !(0...1).contains(p.y) { return "tap point outside the picture" }
+        if action == .computer {
+            guard let ops, !ops.isEmpty else { return "no actions to do" }
+            if ops.count > 30 { return "too many actions at once" }
+            if let why = ops.lazy.compactMap({ $0.refusalReason() }).first { return why }
+        }
         return nil
     }
 }
@@ -153,6 +160,9 @@ public struct UIAssistResult: Codable, Equatable, Sendable {
     public var trackSec: Double?
     public var trackDataBytes: Int?
     public var onPersonShare: Double?
+    /// computer: one entry per op, in order: "OK", "image:<png path>", text (cursor_position), or "error:<why>";
+    /// the Bridge stops at the first error.
+    public var opResults: [String]?
     /// true: measured against Vision's person detection; false: only against the foreground subject (which the red
     /// mask overlay itself can pull towards it), so a person should confirm.
     public var onPersonDetected: Bool?
@@ -201,6 +211,76 @@ public enum WordFit {
         guard maxX >= 0, Double(count) / Double(width * height) < 0.9 else { return nil }
         return UIRect(x: Double(minX) / Double(width), y: Double(minY) / Double(height),
                       width: Double(maxX - minX + 1) / Double(width), height: Double(maxY - minY + 1) / Double(height))
+    }
+}
+
+/// One action of Claude's computer toolset (screenshot, left_click, type, key, scroll, zoom, ...), as the backend's
+/// step agent passes it on. Coordinates are screen points (the screenshots the Bridge returns are one pixel per point).
+public struct ComputerOp: Codable, Equatable, Sendable {
+    public var name: String
+    public var coordinate: [Double]?
+    public var startCoordinate: [Double]?
+    public var text: String?
+    public var scrollDirection: String?
+    public var scrollAmount: Int?
+    public var `repeat`: Int?
+    public var duration: Double?
+    public var region: [Double]?
+
+    public init(name: String, coordinate: [Double]? = nil, startCoordinate: [Double]? = nil, text: String? = nil,
+                scrollDirection: String? = nil, scrollAmount: Int? = nil, repeat r: Int? = nil, duration: Double? = nil,
+                region: [Double]? = nil) {
+        self.name = name; self.coordinate = coordinate; self.startCoordinate = startCoordinate; self.text = text
+        self.scrollDirection = scrollDirection; self.scrollAmount = scrollAmount; self.repeat = r; self.duration = duration
+        self.region = region
+    }
+
+    public static let members: Set<String> = ["screenshot", "zoom", "left_click", "right_click", "double_click", "triple_click",
+                                              "left_click_drag", "mouse_move", "left_mouse_down", "left_mouse_up",
+                                              "cursor_position", "scroll", "type", "key", "wait"]
+
+    /// Claude names keys like xdotool ("Return", "ctrl+s", "super+z", "Page_Down"); the Bridge's shortcut names are
+    /// "return", "cmd+z", "pagedown".
+    public static func normalizeKeys(_ spec: String) -> String {
+        let alias = ["super": "cmd", "command": "cmd", "meta": "cmd", "control": "ctrl", "option": "alt", "opt": "alt",
+                     "enter": "return", "kp_enter": "return", "esc": "escape", "page_up": "pageup", "page_down": "pagedown",
+                     "prior": "pageup", "next": "pagedown", "back_space": "backspace", "backspace": "backspace",
+                     "minus": "-", "equal": "=", "period": ".", "comma": ",", "slash": "/", "space": "space"]
+        return spec.lowercased().split(separator: "+").map { k in alias[String(k)] ?? String(k) }.joined(separator: "+")
+    }
+
+    public func refusalReason() -> String? {
+        guard Self.members.contains(name) else { return "action \(name) is not used" }
+        func point(_ p: [Double]?) -> Bool { p.map { $0.count == 2 && $0.allSatisfy { $0 >= 0 && $0 < 10000 } } ?? false }
+        switch name {
+        case "left_click", "right_click", "double_click", "triple_click", "scroll":
+            if coordinate != nil && !point(coordinate) { return "\(name) outside the screen" }
+            if let m = text, !m.isEmpty, m.lowercased().split(separator: "+").contains(where: { !["shift", "ctrl", "alt", "super", "cmd"].contains(String($0)) }) {
+                return "\(name) with modifier \(m) is not used"
+            }
+        case "left_click_drag":
+            if !point(coordinate) || !point(startCoordinate) { return "drag without a start and an end point" }
+        case "mouse_move":
+            if !point(coordinate) { return "mouse_move without a point" }
+        case "zoom":
+            guard let r = region, r.count == 4, r[2] > r[0], r[3] > r[1] else { return "zoom without a region" }
+        case "type":
+            guard let t = text, !t.isEmpty, t.count <= 300 else { return "type with no text or too much text" }
+            if t.contains(where: { $0.isNewline }) { return "typed text must be one line (press Return with key)" }
+        case "key":
+            guard let k = text, !k.isEmpty else { return "key without a key" }
+            let n = Self.normalizeKeys(k)
+            // Esc switches the Bridge's UI assist off; the others close, quit, save, export or minimise.
+            if n.split(separator: "+").contains("escape") || ReplayStep.unsafeKeys.contains(n)
+                || ["cmd+e", "cmd+shift+e", "cmd+alt+escape", "cmd+h", "cmd+tab", "cmd+space", "cmd+n", "cmd+o"].contains(n) {
+                return "key \(k) is never pressed"
+            }
+            if let r = `repeat`, r < 1 || r > 30 { return "key repeat out of range" }
+        case "wait":
+            if let d = duration, d < 0 || d > 30 { return "wait longer than 30 s" }
+        default: break
+        }
+        return nil
     }
 }
 
