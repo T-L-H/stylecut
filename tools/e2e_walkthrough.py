@@ -85,15 +85,17 @@ def _song_parts(doc):
     return out
 
 
-def cells_check(d, doc, song_indexes):
-    """Every song in song_indexes × every angle has a kept take that arrived, with video and the mic track."""
+def cells_check(d, doc, song_indexes, angle_indexes=None):
+    """Every song in song_indexes × every angle (or those in angle_indexes) has a kept take that arrived, with video
+    and the mic track."""
     assets, songs, angles = _assets(doc), doc.get("songs", []), doc.get("angles", [])
     if len(songs) <= max(song_indexes) or not angles:
         return {"ok": False, "detail": f"{len(songs)} songs, {len(angles)} setups: not enough to check"}
     parts, missing, bad, good = _song_parts(doc), [], [], []
+    use = [angles[j] for j in angle_indexes if j < len(angles)] if angle_indexes is not None else angles
     for i in song_indexes:
         s = songs[i]
-        for a in angles:
+        for a in use:
             takes = [t for t in doc.get("takes", []) if t.get("songId") == s["songId"] and t.get("angleId") == a["angleId"]
                      and t.get("status") != "rejected"]
             arrived = [assets.get(t.get("assetId")) for t in takes]
@@ -130,9 +132,13 @@ def check_setup(name):
                       f"{len(angles)} camera setups", "folder": str(d)}
 
 
-def check_song1(name):
+def check_setup1(name):
+    """The Record tab goes song by song on camera setup 1, then asks to move the camera (live Full Test, 2026-12-12:
+    the old step text said song 1 on both angles first, which the app does not do)."""
     d, doc = production(name)
-    return cells_check(d, doc, [0]) if d else {"ok": False, "detail": "no production"}
+    if not d:
+        return {"ok": False, "detail": "no production"}
+    return cells_check(d, doc, list(range(len(doc.get("songs", [])))), [0])
 
 
 def check_song2(name):
@@ -262,14 +268,15 @@ STEPS = [
                 "2 camera angles, b-roll: Yes, 2 songs (audio files), and pick a short part of each song (about "
                 "30 s keeps the test quick). Come back here (Show) and tap “Looks right”. The Mac checks the songs "
                 "and angles arrived."),
-    dict(id="song1", title="3 · Record song 1 on both angles", check=check_song1,
-         detail="AirPods in. Record tab: song 1 on angle 1, then move the camera when it tells you and record song 1 "
-                "on angle 2. Keep both takes and wait until they say sent. Looks right = the countdown, song playback "
-                "and moving to the next angle all made sense. The Mac checks both takes: video, your mic, length."),
-    dict(id="song2", title="4 · Song 2, with one re-record", check=check_song2,
-         detail="Record song 2 on both angles. Then open Takes, tap one of the song 2 takes and use Re-record: it "
-                "takes you back to Record on that song and angle. Record it again and keep it. Looks right = "
-                "Re-record took you to the right place. The Mac checks all 4 song/angle takes arrived."),
+    dict(id="song1", title="3 · Record every song on setup 1", check=check_setup1,
+         detail="AirPods in. Record tab: record each song on camera setup 1 (the app goes song by song). Keep each "
+                "take and wait until it says sent. Looks right = the countdown, song playback and going to the next "
+                "song all made sense. The Mac checks each take: video, your mic, length."),
+    dict(id="song2", title="4 · Setup 2, with one re-record", check=check_song2,
+         detail="Move the camera when the app tells you, then record each song on setup 2. Then open Takes, tap one "
+                "of the song 2 takes and use Re-record: it takes you back to Record on that song and angle. Record "
+                "it again and keep it. Looks right = moving the camera and Re-record made sense. The Mac checks all "
+                "4 song/angle takes arrived."),
     dict(id="broll", title="5 · Record b-roll", check=check_broll,
          detail="Record tab: tap the song name and pick “B-roll (no music)” (or Progress → B-roll → Record). Film "
                 "about 10 s of anything, stop, keep it. No music should play. The Mac checks it arrived in "

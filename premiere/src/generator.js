@@ -396,7 +396,10 @@ async function batchEdit(live, label, collect) {
   return failures;
 }
 
-const subclipName = (seqName, i, pl) => `${seqName} · ${String(i + 1).padStart(3, "0")} ${pl.name || pl.slotId}`;
+// Named after the file it plays in this song (live Full Test, 2026-12-12: song 2's clips were labelled with the master's
+// file names, "movinoug_Wide_T1", though they played dance takes); the master's name only when the file is unknown.
+const subclipName = (seqName, i, pl) => `${seqName} · ${String(i + 1).padStart(3, "0")} ${
+  (pl.mediaPath && String(pl.mediaPath).split(/[\\/]/).pop()) || pl.name || pl.slotId}`;
 
 // Source ranges are cut as subclips (soft boundaries: the editor can still extend the clips, and their in points read
 // in take time) instead of setting each take's own in/out before every placement. Placements then never edit the

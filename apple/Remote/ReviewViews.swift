@@ -81,7 +81,9 @@ struct ReviewRow: View {
             .frame(width: 44, height: 60).clipShape(RoundedRectangle(cornerRadius: 6)).background(Color.black.opacity(0.3))
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title).font(.headline).lineLimit(2)
-                if let s = item.sequenceName { Text(s).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                // which shoot and which edit/song (live Full Test: dozens of "Is this what you sing?" rows looked alike)
+                let sub = [item.productionName, item.sequenceName].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                if !sub.isEmpty { Text(sub).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
             }
         }
     }
@@ -393,7 +395,7 @@ struct WalkthroughGuide: View {
 
     var step: ReviewItem? {
         // the Bridge keeps each item's context on the Mac, so walkthrough steps are known by their id
-        client.reviewItems.filter { $0.itemId.hasPrefix("walkthrough-") && ($0.state ?? "open") == "open" }
+        client.reviewItems.filter { ($0.itemId.hasPrefix("walkthrough-") || $0.itemId.hasPrefix("e2e-")) && ($0.state ?? "open") == "open" }
             .sorted { $0.createdAt < $1.createdAt }.first
     }
 

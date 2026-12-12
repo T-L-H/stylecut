@@ -116,11 +116,12 @@ pre { white-space: pre-wrap; font-size: 11px; color: var(--muted); }
 
 /* step 1: the phone's productions, one tappable row each */
 .picks { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 4px; max-height: 320px; overflow-y: auto; }
-.pick { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; width: 100%; box-sizing: border-box;
+.pick { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; flex-shrink: 0; text-align: left; width: 100%; box-sizing: border-box;
   padding: 9px 11px; background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-sm); color: var(--text); cursor: pointer; }
 .pick:hover { border-color: var(--accent); }
 .pick.on { border-color: var(--accent); background: var(--accent-soft); }
 .pick-name { font-weight: 600; }
+.pick > span { display: block; flex-shrink: 0; line-height: 1.35; }
 
 /* The guided test's current step (src/testCard.js): same card as on the phone. */
 .test-card { background: var(--accent-soft); border: 1px solid var(--accent); border-radius: var(--r); padding: 10px 12px; margin: 8px 12px 0; }

@@ -1071,13 +1071,17 @@ struct TakesView: View {
         }
         .sheet(item: $open) { t in TakeDetail(takeId: t.takeId).presentationDetents([.large]) }
         .sheet(item: $openBroll) { a in
-            VStack(spacing: 16) {
-                Text("B-roll").font(.headline).padding(.top)
-                if let p = model.current, let u = model.fileURL(for: a, in: p) { PreviewPlayer(url: u) }
-                else { Text("This clip is no longer on this iPhone (it is on the Mac).").foregroundStyle(.secondary) }
-                Text(TakeWords.transfer(a.transferState)).font(.subheadline).foregroundStyle(.secondary)
-                Spacer()
-            }.padding().presentationDetents([.large])
+            NavigationStack {
+                VStack(spacing: 16) {
+                    if let p = model.current, let u = model.fileURL(for: a, in: p) { PreviewPlayer(url: u) }
+                    else { Text("This clip is no longer on this iPhone (it is on the Mac).").foregroundStyle(.secondary) }
+                    Text(TakeWords.transfer(a.transferState)).font(.subheadline).foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding()
+                .navigationTitle("B-roll").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { openBroll = nil } } }
+            }.presentationDetents([.large])
         }
     }
     func angleIndex(_ t: Take) -> Int { model.current?.manifest.angles.firstIndex { $0.angleId == t.angleId } ?? 0 }

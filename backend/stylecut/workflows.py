@@ -492,10 +492,18 @@ def plan_generation(params, progress=None, cancel=None):
                 h = (va or {}).get("height") or (a.get("video") or {}).get("height")
                 act["sourceSize"] = [w, h] if w and h else None
         p["mapping"] = m
+        # A song where nothing but its own audio could be placed is not "made" (live, 2026-12-12: an empty sequence
+        # was reported as done). The panel skips building it and says why.
+        if not any(pl.get("role") not in ("song_audio", "audio") for pl in p["placements"]):
+            p["empty"] = True
+            p["confidence"] = "manual_review"
+            p["warnings"].insert(0, "Nothing from your master could be placed in this song, so it was not made. "
+                                    "On the phone, pick which part of the song you recorded, then make it again.")
         path = prod_dir / "Metadata" / "Plans" / f"{p['planId']}.json"
         atomic_write_json(path, p)
         results.append({"songId": song_id, "planPath": str(path), "planId": p["planId"],
-                        "confidence": p["confidence"], "mappingSummary": m["summary"], "warnings": p["warnings"]})
+                        "confidence": p["confidence"], "mappingSummary": m["summary"], "warnings": p["warnings"],
+                        "empty": bool(p.get("empty"))})
         if progress:
             progress((n + 1) / len(targets))
     return {"plans": results, "decisionRecordPath": str(record_path)}
@@ -899,7 +907,9 @@ def record_generation(params, progress=None, cancel=None):
     res = params["result"]
     rec = {"generatedId": res.get("generatedId"), "planId": params["planId"], "targetSongId": plan_doc["targetSongId"],
            "sequenceId": res.get("sequenceId"), "sequenceName": res.get("sequenceName"), "createdAt": now_iso(),
-           "status": res.get("status", "partial"), "report": res.get("report", {})}
+           "status": res.get("status", "partial"), "report": res.get("report", {}),
+           # the panel's whole result, so it can show the made song again after a reload (src/restorePlans.js)
+           "result": {k: v for k, v in res.items() if k != "report"}}
     path = prod_dir / "Metadata" / "Generated" / f"{params['planId']}.json"
     atomic_write_json(path, rec)
     song = prod.song(plan_doc["targetSongId"])
@@ -1315,7 +1325,7 @@ def placement_questions(params, progress=None, cancel=None):
     song_in = float(blue.get("songInSec") or 0.0)
     lead = float(blue.get("songStartSec") or 0.0)
     length = max((s["end"]["absSec"] for s in blue["slots"] if (s.get("end") or {}).get("absSec") is not None), default=0.0)
-    start = float(song.get("startAtSec") if song.get("startAtSec") is not None else song_in)
+    start = (plan.song_start_point(song) if plan.song_start_point(song) is not None else song_in)
     end = start + length - lead
     seq0 = lead - start
     music_doc = load_music(prod_dir, song_id) or {}
@@ -1436,7 +1446,7 @@ def placement_preview(params, progress=None, cancel=None):
     lead = float(blue.get("songStartSec") or 0.0)
     length = max((sl["end"]["absSec"] for sl in blue["slots"] if (sl.get("end") or {}).get("absSec") is not None), default=0.0)
     song = prod.song(song_id)
-    start = float(song.get("startAtSec") if song.get("startAtSec") is not None else song_in)
+    start = (plan.song_start_point(song) if plan.song_start_point(song) is not None else song_in)
     dur = max(1.0, length - lead)
     media_dir = Path(params["mediaDir"])
     ref_song = blue["referenceSongId"]
@@ -1688,7 +1698,7 @@ def _word_events(prod_dir: Path, prod: Production, blue: dict, song_id: str) -> 
     ref_sung = wordplan.sung_words(load_lyrics(prod_dir, ref_id), song_in, song_in + length - lead)
     rules = wordplan.learn(layers, ref_sung, load_music(prod_dir, ref_id), song_in, trans)
     song = prod.song(song_id)
-    start = float(song.get("startAtSec") if song.get("startAtSec") is not None else song_in)
+    start = (plan.song_start_point(song) if plan.song_start_point(song) is not None else song_in)
     end = start + length - lead
     tgt_sung = wordplan.sung_words(load_lyrics(prod_dir, song_id), start, end)
     from . import placements

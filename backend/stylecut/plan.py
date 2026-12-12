@@ -59,6 +59,19 @@ def map_song_time(ref: dict | None, tgt: dict | None, anchor: dict) -> tuple[flo
     return s, "absolute", "low"
 
 
+
+def song_start_point(song: dict) -> float | None:
+    """Where this song's made sequence starts in the song: the creator's chosen start ("startAtSec"), else the start
+    of the part they recorded on the phone ("recordStartSec"/"recordEndSec", Kit ProductionStore; a part that starts
+    at 0 stores no start). Live finding (2026-12-12, Full Test): with only a recorded part, clips were matched by
+    section across the whole song, the two songs shared no section names, and song 2 came out empty. The footage only
+    covers the recorded part, so that part is where the song starts. None = no start point (match by sections)."""
+    if song.get("startAtSec") is not None:
+        return float(song["startAtSec"])
+    if song.get("recordStartSec") is not None or song.get("recordEndSec") is not None:
+        return float(song.get("recordStartSec") or 0.0)
+    return None
+
 def build_plan(blueprint: dict, mapping: dict, production: Production, target_song_id: str,
                ref_music: dict | None, tgt_music: dict | None, *, aspect_ratio: dict | None = None,
                fps: float | None = None, fill_unmatched_sections: bool = False, name_suffix: str = "",
@@ -82,7 +95,7 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
     # The creator chose where this song starts (song "startAtSec"): the master's song time moves over by the same
     # offset (the master's own song in-point lands there) instead of following sections; Adaptive still lands each
     # cut and word on this song's own hits and beats (anchors) from there.
-    start_at = target.get("startAtSec")
+    start_at = song_start_point(target)
     if start_at is not None:
         fill_unmatched_sections = False
         shift = float(start_at) - float(blueprint.get("songInSec") or 0.0)
@@ -545,6 +558,10 @@ def words_from_scratch(p: dict, blueprint: dict, words: dict) -> dict:
     calls for, each one a copy of the creator's layer the rules picked as its template (slotId "<template>~<n>" for
     a second use), at this song's times. Fixed layers keep their place and their words. Non-word placements stay."""
     if (words.get("rules") or {}).get("rule") != "sung_words":
+        # a master with no words on screen has nothing to match (live Full Test, 2026-12-12: "no on-screen word could
+        # be matched" was shown for an edit without any text)
+        if not any(s.get("role") == "text" for s in blueprint.get("slots") or []):
+            return p
         p["warnings"].append("Words: " + ((words.get("rules") or {}).get("why") or "rules unclear") +
                              "; the master's words were kept and retimed.")
         return p

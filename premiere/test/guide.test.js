@@ -27,10 +27,13 @@ test("an open production can be switched, and switching can be cancelled", () =>
 test("production not imported: import first", () => {
   assert.deepStrictEqual(cur({ prod, settings: {}, plans: [] }), [["footage", "import"]]);
 });
-test("teach: master → reused → learn, and a running session offers stop", () => {
+test("teach: master → record → reused → learn, and a running session offers stop", () => {
   const S = base();
   assert.deepStrictEqual(cur(S), [["teach", "set-reference"]]);
   S.reference = { sequenceName: "M", songId: "s1" };
+  assert.deepStrictEqual(cur(S), [["teach", "ls-start"]]);
+  assert.strictEqual(steps(S)[1].secondary[0].action, "ls-skip");
+  S.reference.recordSkipped = true;
   assert.deepStrictEqual(cur(S), [["teach", "reuse-mark"]]);
   S.reference.reusedConfirmed = true;
   assert.deepStrictEqual(cur(S), [["teach", "analyze"]]);

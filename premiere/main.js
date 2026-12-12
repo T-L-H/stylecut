@@ -171,6 +171,28 @@ async function loadProduction(dir) {
     const ap = meta("LearningSessions", S.reference.sessionId, "analysis.json");
     S.analysis = (await storage.exists(ap)) ? await storage.readJson(ap) : null;
   }
+  // the songs already made and their phone approvals (src/restorePlans.js), so a reload doesn't offer "Make" again
+  if (S.blueprint) S.plans = await readMadeSongs().catch(() => []);
+}
+
+async function readMadeSongs() {
+  const { restorePlans } = require("./src/restorePlans");
+  const readAll = async (dir) => {
+    const out = [];
+    for (const f of (await storage.exists(dir)) ? await storage.list(dir) : []) {
+      if (String(f).endsWith(".json")) { try { out.push(await storage.readJson(storage.join(dir, f))); } catch (e) { /* mid-write */ } }
+    }
+    return out;
+  };
+  const generated = await readAll(meta("Generated"));
+  const plans = {};
+  for (const g of generated) {
+    const pp = meta("Plans", `${g.planId}.json`);
+    if (await storage.exists(pp)) plans[g.planId] = await storage.readJson(pp);
+  }
+  const root = S.settings.root || deriveRoot(S.dir);
+  const items = root ? await readAll(require("./src/review").paths(root).items) : [];
+  return restorePlans(generated, plans, items);
 }
 
 async function saveReference(patch) {
@@ -619,7 +641,7 @@ const actions = {
       if (!songId) throw new Error("Choose the song this reference is for.");
       await P.setProps(proj, seq, { "stylecut.role": "reference", "stylecut.songId": songId });
       const sameSeq = S.reference && S.reference.sequenceId === seq.guid.toString();
-      await saveReference({ sequenceId: seq.guid.toString(), sequenceName: seq.name, songId, sessionId: null,
+      await saveReference({ sequenceId: seq.guid.toString(), sequenceName: seq.name, songId, sessionId: null, recordSkipped: false,
                             reusedItems: sameSeq ? S.reference.reusedItems || [] : [],
                             reusedConfirmed: sameSeq ? Boolean(S.reference.reusedConfirmed) : false,
                             productionId: S.prod.production.productionId });
@@ -635,6 +657,7 @@ const actions = {
       await saveReference({ sessionId: sess.sessionId });
     });
   },
+  "ls-skip": () => task("Skip recording", () => saveReference({ recordSkipped: true })),
   "ls-pause": () => task("Pause", () => S.session.pause()),
   "ls-resume": () => task("Resume", () => S.session.resume()),
   "ls-stop": () => task("Stop", async () => {
@@ -720,7 +743,9 @@ const actions = {
       ...(p.plan ? p.plan.warnings.map((w) => `${songName(p.songId)}: ${w}`) : []),
       ...(p.result ? p.result.failed.map((f) => `${songName(p.songId)}: ${f.name || f.slotId} — ${f.error}`) : []),
     ]);
-    toast(`${res.length} song(s) made${S.lastWarnings.length ? ` · ${S.lastWarnings.length} thing(s) to check` : ""}`);
+    const empty = S.plans.filter((p) => p.plan && p.plan.empty);
+    if (empty.length && !res.length) throw new Error(`Nothing from your master could be placed in ${empty.map((p) => songName(p.songId)).join(", ")}. On the phone, pick which part of the song you recorded, then make it again.`);
+    toast(`${res.length} song${res.length === 1 ? "" : "s"} made${empty.length ? ` · ${empty.length} could not be made` : ""}${S.lastWarnings.length ? ` · ${S.lastWarnings.length} thing(s) to check` : ""}`);
     refreshUnfinished().catch(() => null);
   }),
   "tour-next": () => { S.tour = S.tour + 1 >= TOUR.length ? null : S.tour + 1; if (S.tour === null) tourDone(); render(); },
@@ -776,7 +801,9 @@ const actions = {
 async function tourDone() { S.settings = await storage.saveSettings({ tutorialSeen: true }); }
 
 async function generateAll(prog) {
-    const ready = S.plans.filter((p) => p.plan);
+    // an empty plan (backend plan_generation: nothing but audio could be placed) is not built: its warning says why
+    for (const p of S.plans) if (p.plan && p.plan.empty) p.result = null;
+    const ready = S.plans.filter((p) => p.plan && !p.plan.empty);
     let i = 0;
     for (const p of ready) {
       const res = await generate(S.dir, p.plan, S.blueprint, { open: true,
@@ -1131,6 +1158,7 @@ document.addEventListener("change", (ev) => {
 });
 
 (async function init() {
+  require("./src/review").setProductionName(() => S.prod && S.prod.production && S.prod.production.name);
   S.settings = await storage.loadSettings();
   if (S.settings.productionDir) {
     try { await loadProduction(S.settings.productionDir); } catch (e) { toast(`Could not reopen production: ${e.message}`, true); }

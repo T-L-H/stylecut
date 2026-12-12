@@ -93,3 +93,13 @@ def test_a_new_word_uses_the_creators_layer_of_a_similar_length():
     t = r["templateText"]
     got = {e["text"]: t[e["template"]] for e in out["events"] if e["kind"] == "word"}
     assert len(got["HOMELESS"]) >= 4 and len(got["A"]) <= 2
+
+
+def test_no_words_warning_without_words_in_the_master():
+    """Live Full Test (2026-12-12): an edit with no text on screen got "no on-screen word could be matched"."""
+    from stylecut import plan
+    p = {"placements": [], "warnings": []}
+    ask = {"rules": {"rule": "ask", "why": "no on-screen word could be matched to a sung word"}, "events": []}
+    assert plan.words_from_scratch(p, {"slots": [{"slotId": "v", "role": "performance"}]}, ask)["warnings"] == []
+    p2 = plan.words_from_scratch({"placements": [], "warnings": []}, {"slots": [{"slotId": "t", "role": "text"}]}, ask)
+    assert p2["warnings"] and p2["warnings"][0].startswith("Words: no on-screen word")

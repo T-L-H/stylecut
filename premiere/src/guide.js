@@ -56,6 +56,10 @@ function steps(S) {
   else if (recording) Object.assign(teach, { state: "current", recording: true,
     detail: "Recording how you edit. Work as usual in Premiere, then stop.",
     primary: { action: "ls-stop", label: "Stop recording" } });
+  else if (!S.reference.sessionId && !S.reference.recordSkipped) Object.assign(teach, { state: "current",
+    detail: `Master: "${S.reference.sequenceName}". Start recording, then edit it the way you normally would.`,
+    primary: { action: "ls-start", label: "Start recording my edit" },
+    secondary: [{ action: "ls-skip", label: "I already edited it" }] });
   else if (!S.reference.reusedConfirmed) Object.assign(teach, { state: "current",
     detail: "Select any clips that appear unchanged in every song (intro, logo, overlay), then mark them.",
     primary: { action: "reuse-mark", label: "Mark selected as reused" },
@@ -70,7 +74,8 @@ function steps(S) {
   out.push({ id: "replicate", title: "Make the other songs",
     state: !S.blueprint ? "todo" : made.length === targets.length && targets.length ? "done" : "current",
     detail: !S.blueprint ? "One new, editable sequence per song. Your master is never changed."
-      : made.length ? `${made.length} of ${targets.length} songs made` : `${targets.length} songs to make`,
+      : made.length ? `${made.length} of ${targets.length} song${targets.length === 1 ? "" : "s"} made`
+      : `${targets.length} song${targets.length === 1 ? "" : "s"} to make`,
     modePicker: Boolean(S.blueprint),
     primary: S.blueprint && targets.length && made.length < targets.length
       ? { action: "replicate-all", label: `Make ${targets.length - made.length} song${targets.length - made.length === 1 ? "" : "s"}` } : null,

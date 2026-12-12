@@ -35,6 +35,9 @@ final class Recorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AV
     }
 
     func configure(position: AVCaptureDevice.Position, width: Int, height: Int, fps: Double) throws {
+        #if targetEnvironment(simulator)
+        if SimCamera.available { frameRate = 30; return }   // the simulator has no camera: see SimCamera
+        #endif
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         session.automaticallyConfiguresApplicationAudioSession = false   // AudioSessionManager owns it
@@ -77,6 +80,12 @@ final class Recorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AV
 
     /// `songFormat`: the format the app plays in (adds the "Song" track); nil = performance only.
     func start(to url: URL, songFormat fmt: AVAudioFormat? = nil, songShiftSec shift: Double = 0) throws {
+        #if targetEnvironment(simulator)
+        if SimCamera.available {
+            outputURL = url; recording = true; firstFrameHostTime = HostClock.now() + 0.033
+            return
+        }
+        #endif
         try? FileManager.default.removeItem(at: url)
         let w = try AVAssetWriter(outputURL: url, fileType: .mov)
         let vs = videoOut.recommendedVideoSettingsForAssetWriter(writingTo: .mov)
@@ -157,6 +166,14 @@ final class Recorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AV
     }
 
     func stop(_ done: @escaping (Result<URL, Error>) -> Void) {
+        #if targetEnvironment(simulator)
+        if SimCamera.available, recording, let url = outputURL, let t0 = firstFrameHostTime {
+            recording = false
+            let seconds = max(1, HostClock.now() - t0)
+            Task { done(await SimCamera.write(seconds: seconds, to: url)) }
+            return
+        }
+        #endif
         queue.async {
             guard self.recording, let w = self.writer else { return done(.failure(RecorderError.cannotWrite("not recording"))) }
             self.recording = false
@@ -183,3 +200,37 @@ final class Recorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AV
         }
     }
 }
+
+#if targetEnvironment(simulator)
+/// Test-only stand-in for the camera in the iOS Simulator (it has none): a take is cut from real footage placed in the
+/// app's Documents/SimCamera folder (one file per camera angle, used in turn), as long as the take ran, with its mic
+/// track. Song timing still comes from the real scheduled playback clocks. Never built for a real iPhone.
+enum SimCamera {
+    static var folder: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("SimCamera") }
+    static var sources: [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+            .filter { ["mov", "mp4", "m4v"].contains($0.pathExtension.lowercased()) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+    static var available: Bool { !sources.isEmpty }
+
+    static func write(seconds: Double, to url: URL) async -> Result<URL, Error> {
+        let all = sources
+        guard !all.isEmpty else { return .failure(Recorder.RecorderError.noCamera) }
+        let n = UserDefaults.standard.integer(forKey: "simCameraNext")
+        UserDefaults.standard.set(n + 1, forKey: "simCameraNext")
+        let asset = AVURLAsset(url: all[n % all.count])
+        let total = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? seconds
+        let range = CMTimeRange(start: .zero, duration: CMTime(seconds: min(seconds, max(1, total)), preferredTimescale: 600))
+        guard let ex = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
+            return .failure(Recorder.RecorderError.cannotWrite("no export session"))
+        }
+        try? FileManager.default.removeItem(at: url)
+        ex.timeRange = range
+        ex.outputURL = url
+        ex.outputFileType = .mov
+        await ex.export()
+        return ex.status == .completed ? .success(url) : .failure(ex.error ?? Recorder.RecorderError.cannotWrite("export failed"))
+    }
+}
+#endif

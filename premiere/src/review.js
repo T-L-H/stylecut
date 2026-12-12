@@ -13,6 +13,12 @@ function paths(root) {
 // kind: "confirm" | "tap_subject" | "choose" | "watch_edit" | "review_decisions" | "place_on_song". Returns the itemId.
 // focus: the part of Premiere the question is about ("timeline" | "monitor" | "panel" | "effects"); the phone's live
 // mirror lights it up. place_on_song: `timeline` {audio, fromSec, toSec, beats, mode "points"|"words", marks, snapOffsetSec}.
+// The open production's name, stamped on every question so the phone can say which shoot it is about (live Full Test,
+// 2026-12-12: 73 open questions on the phone, none saying which production they came from). main.js sets it once.
+let productionName = () => null;
+function setProductionName(fn) { productionName = typeof fn === "function" ? fn : () => null; }
+function stampedName() { try { return productionName() || null; } catch (e) { return null; } }
+
 async function ask(root, { itemId = null, kind, title, detail = null, sequenceName = null, image = null, video = null, options = null, context = null, entries = null, timeline = null, focus = null }) {
   itemId = itemId || uuid();
   // asked again under the same id ("Decide later", "like this?" again): an earlier answer must not answer it
@@ -21,6 +27,7 @@ async function ask(root, { itemId = null, kind, title, detail = null, sequenceNa
     itemId, kind, title, detail, sequenceName, image, video, options, context, ...(entries ? { entries } : {}),
     ...(timeline ? { timeline } : {}),
     ...(focus ? { focus } : {}),
+    ...(stampedName() ? { productionName: stampedName() } : {}),
     state: "open", createdAt: new Date().toISOString(),
   });
   return itemId;
@@ -62,4 +69,4 @@ async function withdrawWhere(root, pred, outcome = "no longer applies") {
   return n;
 }
 
-module.exports = { ask, close, answered, readItem, paths, withdrawWhere };
+module.exports = { ask, close, answered, readItem, paths, withdrawWhere, setProductionName };

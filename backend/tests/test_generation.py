@@ -650,3 +650,31 @@ def test_learning_again_keeps_slot_ids(world):
     assert second["version"] == first["version"] + 1
     fresh = bp.build_blueprint(again, p, s1["songId"], music)   # no previous: the new refs
     assert any(s["slotId"].startswith("clip-new") for s in fresh["slots"])
+
+
+def test_recorded_part_is_the_start_point(world):
+    """Live Full Test (2026-12-12): the phone recorded only 0-30 s of each song (recordEndSec, no startAtSec), the two
+    songs shared no section names, and every clip was "left out": song 2 came out as an empty sequence. A recorded
+    part is where the song starts, like startAtSec."""
+    p, songs, angles, takes, intro = world
+    s1, s2, _ = songs
+    seq = reference_sequence(p, songs, angles, intro)
+    ref_music = music_analysis(120, [("verse", 4), ("chorus", 4), ("verse", 4)])
+    blue = bp.build_blueprint(seq, p, s1["songId"], ref_music)
+    tgt_music = music_analysis(80, [("intro", 4), ("B", 8), ("C", 6), ("bridge", 8)])
+    m = mapping.auto_map(blue, p, s2["songId"])
+    song = p.song(s2["songId"])
+    assert plan.song_start_point(song) is None
+    without = plan.build_plan(blue, m, p, s2["songId"], ref_music, tgt_music, mode="adaptive")
+    assert not [x for x in without["placements"] if x["role"] == "performance"]
+    song["recordEndSec"] = 30.0
+    assert plan.song_start_point(song) == 0.0
+    song["recordStartSec"] = 12.0
+    assert plan.song_start_point(song) == 12.0
+    song["startAtSec"] = 5.0
+    assert plan.song_start_point(song) == 5.0     # the creator's own start wins
+    del song["startAtSec"], song["recordStartSec"]
+    made = plan.build_plan(blue, m, p, s2["songId"], ref_music, tgt_music, mode="adaptive")
+    perf_in = [x for x in made["placements"] if x["role"] == "performance"]
+    assert len(perf_in) == len([s for s in blue["slots"] if s["role"] == "performance"])
+    del song["recordEndSec"]
