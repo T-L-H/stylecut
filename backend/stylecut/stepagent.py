@@ -43,7 +43,7 @@ log = logging.getLogger("stylecut.stepagent")
 
 HANDS_MODEL = "claude-opus-5-5"     # the hands: Claude clicks every step (Sonnet keeps watching in the supervisor)
 MAX_TURNS = 25                      # model calls per step before it is handed back as failed
-BRIDGE_TIMEOUT = {"object_mask": 420, "set_text": 150, "set_speed": 120, "replay": 240, "computer": 120}
+BRIDGE_TIMEOUT = {"object_mask": 420, "set_text": 150, "set_speed": 120, "replay": 240, "computer": 120, "fix": 900}
 NOT_EXECUTED = "Not executed: an earlier computer action in this turn failed."
 PASSTHROUGH_KEYS = ("text", "clickNorm", "tracking", "assignOnly", "assignTo", "speed")
 
@@ -153,7 +153,10 @@ def goal(req: dict) -> str:
     """The step in plain words, from the request the panel made."""
     a, v, at = req.get("action"), int(req.get("trackIndex", 0)) + 1, float(req.get("atSec", 0))
     seq = req.get("sequenceName") or req.get("sequenceId")
-    where = f'the clip on V{v} at {at:.2f} s of the sequence "{seq}"'
+    track = f"A{v} (an audio track)" if req.get("trackKind") == "audio" else f"V{v}"
+    named = f' ("{req["clipName"]}")' if req.get("clipName") else ""
+    # Live 2026-12-12: a sound on A5 was described as "V5"; Claude found V5 empty and stopped.
+    where = f'the clip{named} on {track} at {at:.2f} s of the sequence "{seq}"'
     if a == "object_mask" and req.get("assignOnly"):
         return f"Move the newest Object Mask of {where} from Effect Controls › Unassigned Masks onto its Opacity effect."
     if a == "object_mask":
@@ -168,7 +171,16 @@ def goal(req: dict) -> str:
         return (f'Replace the words of the text graphic in {where} with exactly: "{req.get("text")}". The panel hid the '
                 "other video tracks, so the word is drawn alone on black in the Program Monitor.")
     if a == "set_speed":
-        return f"Set the speed of {where} to {float(req.get('speed') or 0) * 100:.0f}% (Clip › Speed/Duration…)."
+        return (f"Set the speed of {where} to {float(req.get('speed') or 0) * 100:.0f}% (Clip › Speed/Duration…). The panel "
+                "selected that clip; check in the Timeline that only it is selected before opening the dialog, and never "
+                "change the speed of any other clip (the long clip on V1 must keep 100%).")
+    if a == "fix":
+        return (f'The creator watched the finished sequence "{seq}" on the phone and asked for this change: '
+                f'"{req.get("note") or ""}". Make that change in Premiere, on this sequence only (open it from the Timeline '
+                "tabs if it is not in front). There is no StyleCut routine for this: do not call script_move. Change only "
+                "what the note asks for, the way the creator's master does it. Look first, then check the result in the "
+                "Program Monitor. If the note is unclear or needs something only the creator can do, call step_done with "
+                "needs_user and say in one plain line what to ask them.")
     if a == "replay":
         steps = "; ".join(s.get("why") or json.dumps({k: s[k] for k in ("do", "path", "keys", "text") if s.get(k)})
                           for s in (req.get("steps") or []))
@@ -318,6 +330,9 @@ class StepAgent:
     def handle(self, req: dict) -> dict:
         if is_measurement(req):
             return self.passthrough(req)
+        if req.get("action") == "fix" and not ((self.plan and self.plan.usable()) or self.client is not None):
+            return {"requestId": req["requestId"], "status": "needs_user",
+                    "detail": "Claude is not set up to make fixes (sign in to your Claude plan or add API credits); make it by hand"}
         earlier = None
         if self.plan and self.plan.usable():
             try:
@@ -384,6 +399,9 @@ class StepAgent:
                 if name == "step_done":
                     finished = inp
                     results.append({"type": "tool_result", "tool_use_id": _get(b, "id"), "content": "ok"})
+                elif name == "script_move" and req.get("action") == "fix":
+                    results.append({"type": "tool_result", "tool_use_id": _get(b, "id"), "is_error": True,
+                                    "content": "there is no StyleCut routine for a fix; use the computer tools"})
                 elif name == "script_move":
                     moves += 1
                     atomic_write_json(self.ua / "agent-acting.json", {"requestId": rid, "since": _iso(t0),

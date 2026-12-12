@@ -262,3 +262,25 @@ def test_handsmcp_maps_its_tools_to_the_bridges_safe_actions():
     assert handsmcp.to_op("click", {"coordinate": [1, 2], "button": "right"})["name"] == "right_click"
     assert handsmcp.to_op("drag", {"start": [1, 2], "end": [3, 4]}) == {"name": "left_click_drag", "startCoordinate": [1, 2], "coordinate": [3, 4]}
     assert handsmcp.to_op("wait", {"seconds": 2}) == {"name": "wait", "duration": 2.0}
+
+
+def test_goal_names_audio_track_and_clip():
+    from stylecut.stepagent import goal
+    g = goal({"action": "set_speed", "trackIndex": 4, "trackKind": "audio", "atSec": 0.03, "speed": 0.6,
+              "clipName": "Swoosh 04 - 02.wav", "sequenceName": "S"})
+    assert "A5 (an audio track)" in g and "Swoosh 04 - 02.wav" in g and "60%" in g and "V5" not in g
+
+
+def test_fix_goal_carries_the_phone_note():
+    from stylecut.stepagent import goal
+    g = goal({"action": "fix", "note": "make the words bigger", "sequenceName": "Song B - StyleCut"})
+    assert "make the words bigger" in g and "Song B - StyleCut" in g and "do not call script_move" in g
+
+
+def test_fix_without_claude_asks_the_creator(tmp_path, monkeypatch):
+    monkeypatch.setenv("STYLECUT_HANDS_PLAN", "0")
+    from stylecut.stepagent import StepAgent
+    a = StepAgent(tmp_path)
+    a.client, a.plan = None, None
+    r = a.handle({"requestId": "r1", "action": "fix", "note": "x"})
+    assert r["status"] == "needs_user" and "by hand" in r["detail"]

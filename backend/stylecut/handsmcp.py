@@ -127,6 +127,8 @@ class Hands:
             self.state["done"] = {"status": args.get("status"), "detail": args.get("detail") or ""}
             self.save()
             return [{"type": "text", "text": "ok: step finished"}], False
+        if name == "script_move" and self.req.get("action") == "fix":
+            return [{"type": "text", "text": "error: there is no StyleCut routine for a fix; use the other tools"}], True
         if name == "script_move":
             patch = {k: v for k, v in args.items() if k in PASSTHROUGH_KEYS}
             if patch.get("tracking") == "none":

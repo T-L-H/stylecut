@@ -9,7 +9,7 @@ const exporter = require("./exporter");
 const { uuid } = require("./util");
 
 // Asks the phone to watch `sequenceId`. Returns { itemId, preview } or throws with the reason.
-async function askForApproval(root, { sequenceId, productionDir, songName = null, referenceSequenceIds = [], previewPreset = null, exportOpts = {}, runJob = null }) {
+async function askForApproval(root, { sequenceId, productionDir, songName = null, referenceSequenceIds = [], previewPreset = null, exportOpts = {}, runJob = null, detail = null }) {
   if (referenceSequenceIds.includes(sequenceId)) throw new Error("Refusing: that is a reference sequence");
   const proj = await P.project();
   const seq = await P.sequenceById(proj, sequenceId);
@@ -21,7 +21,7 @@ async function askForApproval(root, { sequenceId, productionDir, songName = null
   const video = r.path.slice(r.path.lastIndexOf("/") + 1);
   await review.ask(root, {
     itemId, kind: "watch_edit", title: `Watch ${songName || seq.name}`,
-    detail: "Approve to export it to the production's Exports folder, or say what should change.",
+    detail: detail || "Approve to export it to the production's Exports folder, or say what should change.",
     sequenceName: seq.name, video,
     context: { for: "watch_edit", sequenceId, sequenceName: seq.name, productionDir, referenceSequenceIds, previewBytes: r.bytes },
   });

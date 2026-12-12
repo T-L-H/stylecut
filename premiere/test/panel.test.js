@@ -666,4 +666,16 @@ test("phone: Carry on redoes the steps not reached; Let Claude fix it also the f
   assert.strictEqual(await ua.agentReady(root), true);
   fs.writeFileSync(agentFile, JSON.stringify({ ready: true, updatedAt: new Date(Date.now() - 60000).toISOString() }));
   assert.strictEqual(await ua.agentReady(root), false, "a stale heartbeat means the agent is down");
+  const off = await ua.askClaudeFix(root, { sequenceId: "s", sequenceName: "S", note: "bigger words" });
+  assert.strictEqual(off.status, "needs_user", "no Claude: the fix is left to the creator");
+  fs.writeFileSync(agentFile, JSON.stringify({ ready: true, updatedAt: new Date().toISOString() }));
+  const pending = ua.askClaudeFix(root, { sequenceId: "s", sequenceName: "S", note: "bigger words" });
+  await new Promise((r) => setTimeout(r, 300));
+  const inbox = path.join(root, ".backend", "uiassist", "agent-inbox");
+  const [f] = fs.readdirSync(inbox);
+  const req = JSON.parse(fs.readFileSync(path.join(inbox, f), "utf8"));
+  assert.strictEqual(req.action, "fix"); assert.strictEqual(req.note, "bigger words");
+  fs.mkdirSync(path.join(root, ".backend", "uiassist", "outbox"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".backend", "uiassist", "outbox", f), JSON.stringify({ requestId: req.requestId, status: "done" }));
+  assert.strictEqual((await pending).status, "done");
 });

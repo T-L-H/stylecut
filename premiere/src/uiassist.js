@@ -901,7 +901,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
       scalePercent: typeof m.scale === "number" ? m.scale : 100, positionPx,
       frameWidth: frame.width, frameHeight: frame.height,
       speed: u.action === "set_speed" ? u.speed : undefined,
-      sequenceName: seq.name,
+      sequenceName: seq.name, trackKind: kind, clipName: u.name || null,
     };
     if (u.action === "object_mask" && u.tracking) {
       // Track the new mask as the master edit did (Tracker ◀▶ / ▶ / ◀); the Bridge watches "<project> Masks/" for the data.
@@ -1319,4 +1319,13 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
   return lines;
 }
 
-module.exports = { runUIAssist, requestStop, unfinishedRun, prepareCarryOn, prepareClaudeFix, agentReady, handleAnswers, maskAtPoint, pendingResume, _internal: { responded, stopWatcher, maskPhaseMissing, maskAlreadyMade, centreMove, wordBoxOk, sameBox, settledFrame, rankMaskFrames, wordFactor } };
+// A fix the creator asked for on the phone after watching a finished song ("make the words bigger"): Claude makes it
+// in Premiere (backend StepAgent, action "fix"). Returns the Bridge-shaped result; needs_user when Claude is off.
+async function askClaudeFix(root, { sequenceId, sequenceName, note, referenceSequenceId = "none", signal = null }) {
+  if (!(await agentReady(root))) return { status: "needs_user", detail: "Claude's hands are not on: make the fix by hand" };
+  const requestId = uuid();
+  await sendToBridge(root, { requestId, action: "fix", sequenceId, sequenceName, referenceSequenceId, note, atSec: 0, trackIndex: 0 });
+  return waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), 900000, signal);
+}
+
+module.exports = { runUIAssist, requestStop, unfinishedRun, prepareCarryOn, prepareClaudeFix, agentReady, askClaudeFix, handleAnswers, maskAtPoint, pendingResume, _internal: { responded, stopWatcher, maskPhaseMissing, maskAlreadyMade, centreMove, wordBoxOk, sameBox, settledFrame, rankMaskFrames, wordFactor } };

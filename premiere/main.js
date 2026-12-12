@@ -1007,6 +1007,8 @@ Object.assign(actions, {
       S.lastTaskEnd = 0;   // not a double click: the next song follows on purpose
       await uiAssistTask(p);
       if (p.result.uiAssist.some((u) => /^stopped/.test(u.detail || ""))) break;
+      S.lastTaskEnd = 0;
+      await phoneCheckSong(p);
     }
   },
   "carry-on": () => carryOn(),
@@ -1389,8 +1391,62 @@ async function phoneContinue(root) {
   p.result = claude ? ua.prepareClaudeFix(last.result) : prepareCarryOn(last.result);
   S.unfinished = null;
   toast(claude ? "From your phone: Claude is fixing the steps left." : "From your phone: carrying on.");
-  uiAssistTask(p, { resume: true, referenceSequenceId: last.referenceSequenceId });
+  uiAssistTask(p, { resume: true, referenceSequenceId: last.referenceSequenceId }).then(() => {
+    if (p.result.uiAssist.some((u) => /^stopped/.test(u.detail || ""))) return;
+    S.lastTaskEnd = 0;
+    return phoneCheckSong(p);
+  });
   return true;
+}
+
+// A finished song goes to the phone before the next one starts (the creator, 2026-12-12: "when one edit is done, show
+// the phone the edit in case fixes are needed before the next one starts"). Approve exports it; "Needs changes" with a
+// note has Claude make the fix and sends a new preview (3 rounds at most). Off with settings.phoneCheckEachSong=false.
+function phoneCheckSong(p) {
+  if (!p || !p.result || S.settings.phoneCheckEachSong === false) return Promise.resolve();
+  return task("Check on phone", async (prog) => {
+    const { askForApproval, handleWatchAnswer } = require("./src/approval");
+    const review = require("./src/review");
+    const root = S.settings.root || deriveRoot(S.dir);
+    const name = songName(p.songId);
+    const refs = [S.reference && S.reference.sequenceId].filter(Boolean);
+    const runJob = async (n, params) => (await backend()).run(n, params);
+    for (let round = 1; round <= 3; round++) {
+      prog(0.05, `Exporting a preview of ${name} for your phone`);
+      const { itemId } = await askForApproval(root, { sequenceId: p.result.sequenceId, productionDir: S.dir, songName: name,
+        referenceSequenceIds: refs, runJob,
+        detail: (round > 1 ? "Claude made your fix. " : "This song is done. ") + "Approve to export it, or tap Needs changes " +
+          "and say what to fix: Claude makes the fix and sends it again. The next song waits for you." });
+      p.approval = "Waiting on your phone";
+      prog(0.3, `Waiting on your phone: approve ${name} or say what to fix (the next song waits)`);
+      const af = storage.join(review.paths(root).answers, `${itemId}.json`);
+      const until = Date.now() + 3 * 3600 * 1000;
+      while (!(await storage.exists(af))) {
+        if (S.stopping || Date.now() > until) { p.approval = "Waiting on your phone"; return; }
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+      let answer;
+      try { answer = await storage.readJson(af); } catch (e) { await new Promise((r) => setTimeout(r, 1000)); answer = await storage.readJson(af); }
+      const item = await review.readItem(root, itemId);
+      prog(0.5, answer.choice === "approve" ? `Exporting ${name}` : `Reading your answer on ${name}`);
+      const line = await handleWatchAnswer(root, item, answer, { runJob });
+      toast(line);
+      if (answer.choice === "approve") { p.approval = line.includes("exported to") ? "Approved · exported" : "Approved · export failed"; return; }
+      if (answer.choice !== "changes" || !(answer.note || "").trim()) { p.approval = `Phone: ${answer.choice}`; return; }
+      prog(0.6, `Claude is making your fix on ${name}: “${answer.note}”`);
+      const proj = await P.project();
+      const seq = await P.sequenceById(proj, p.result.sequenceId);
+      if (seq) { if (typeof proj.openSequence === "function") await proj.openSequence(seq).catch(() => null); await proj.setActiveSequence(seq); }
+      const r = await require("./src/uiassist").askClaudeFix(root, { sequenceId: p.result.sequenceId, sequenceName: p.result.sequenceName,
+        note: answer.note, referenceSequenceId: refs[0] || "none" });
+      if (r.status !== "done") {
+        p.approval = `Needs changes: ${answer.note} (Claude: ${r.detail || r.status})`;
+        toast(`Claude could not make the fix on ${name}: ${r.detail || r.status}`, true);
+        return;
+      }
+    }
+    p.approval = "Needs changes: 3 rounds of fixes done, check it yourself";
+  });
 }
 
 // No run on: "Watch timeline" from the phone exports the last run's timeline (no pause needed), and the editor's typed
