@@ -29,7 +29,7 @@ struct ReviewEntrySection: View {
             }
         } footer: {
             Text(client.isPaired ? (client.connected ? "Connected to \(client.macName ?? "your Mac")" : client.status)
-                                 : "Pair with your Mac (open a production › Mac › Pair) to get questions here.")
+                                 : "Pair with your Mac (Mac section above) to get questions here.")
         }
         .fullScreenCover(isPresented: $live) { LiveView(client: client) }
     }

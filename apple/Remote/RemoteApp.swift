@@ -67,6 +67,7 @@ struct RootView: View {
     var stack: some View {
         NavigationStack(path: $path) {
             List {
+                if let c = model.client { MacSection(client: c) }
                 if let c = model.client { ReviewEntrySection(client: c) }
                 if model.productions.isEmpty {
                     Section {
@@ -159,7 +160,6 @@ struct ProductionView: View {
             }.tabItem { Label("Record", systemImage: "record.circle") }.tag("record")
             MatrixView().tabItem { Label("Progress", systemImage: "square.grid.3x3") }.tag("progress")
             TakesView().tabItem { Label("Takes", systemImage: "film") }.tag("takes")
-            TransfersView().tabItem { Label("Mac", systemImage: "desktopcomputer") }.tag("mac")
         }
         }
         .navigationTitle(model.current?.manifest.production.name ?? "")
@@ -1032,6 +1032,7 @@ struct TakesView: View {
                 Text("Every take you kept, by song, then your b-roll. Tap one to watch it, make it your pick for that setup, or set it aside.")
                     .font(.subheadline).foregroundStyle(.secondary)
             }
+            if let c = model.client { SendToMacSection(client: c) }
             if takes.filter({ !$0.isCalibration }).isEmpty {
                 Text("No takes yet. Record one on the Record tab.").foregroundStyle(.secondary)
             }
@@ -1212,41 +1213,37 @@ struct SharedSheet: View {
 
 // MARK: Mac connection
 
-struct TransfersView: View {
-    @EnvironmentObject var model: RemoteModel
-    var body: some View {
-        if let c = model.client { TransfersList(client: c) } else { Text("Starting…") }
-    }
-}
-
-struct TransfersList: View {
+/// Home screen: the Mac connection, for every production (pairing is per iPhone, not per production).
+struct MacSection: View {
     @EnvironmentObject var model: RemoteModel
     @ObservedObject var client: TransferClient
     @State private var scanning = false
-    @State private var exportURL: URL?
+    var waiting: Int {
+        model.productions.flatMap { $0.manifest.assets }
+            .filter { $0.kind != "song_audio" && ["queued", "failed", "on_device"].contains($0.transferState ?? "") }.count
+    }
     var body: some View {
-        List {
-            Section("Mac") {
-                Text(client.status)
-                Button("Pair with Mac (scan QR)") { scanning = true }
-                Button("Send to Mac now") { client.start(); Task { await client.sync() } }
-                Button("Export package for AirDrop…") {
-                    do { if let p = model.current { exportURL = try PackageExporter.export(p, model: model) } }
-                    catch { model.lastError = "Export failed: \(error.localizedDescription)" }
+        Section {
+            HStack(spacing: 10) {
+                Image(systemName: "desktopcomputer").foregroundStyle(client.connected ? Theme.ok : .secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(client.isPaired ? (client.macName ?? "Your Mac") : "No Mac paired yet").font(.headline)
+                    Text(client.isPaired ? (client.connected ? "Connected" : client.status) : "Pair once; takes then go over by themselves")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                if let u = exportURL { ShareLink(item: u) { Label("Share \(u.lastPathComponent)", systemImage: "square.and.arrow.up") } }
-            }
-            Section("Files") {
-                ForEach(model.current?.manifest.assets.filter { $0.kind != "song_audio" } ?? []) { a in
-                    HStack {
-                        Text(a.originalFilename).lineLimit(1)
-                        Spacer()
-                        if let p = client.progress[a.assetId], p < 1 { ProgressView(value: p).frame(width: 80) }
-                        Text(a.transferState ?? "").font(.caption)
-                    }
+                Spacer()
+                if client.isPaired && waiting > 0 {
+                    Text("\(waiting) to send").font(.caption.bold()).padding(.horizontal, 8).padding(.vertical, 2)
+                        .background(Capsule().fill(.orange))
                 }
             }
-        }
+            if client.isPaired {
+                Button { client.start(); client.requestSync() } label: { Label("Send to Mac now", systemImage: "arrow.up.circle") }
+            }
+            Button { scanning = true } label: {
+                Label(client.isPaired ? "Pair again (scan QR)" : "Pair with Mac (scan QR)", systemImage: "qrcode.viewfinder")
+            }
+        } header: { Text("Mac") }
         .onAppear { client.start() }
         .sheet(isPresented: $scanning) {
             QRScannerView { code in
@@ -1254,6 +1251,44 @@ struct TransfersList: View {
                 scanning = false
             }
         }
+    }
+}
+
+/// Takes tab: what has reached the Mac, and a button to send the rest now. Takes also go by themselves right
+/// after "Keep" while the phone is connected.
+struct SendToMacSection: View {
+    @EnvironmentObject var model: RemoteModel
+    @ObservedObject var client: TransferClient
+    @State private var exportURL: URL?
+    var files: [MediaAsset] { (model.current?.manifest.assets ?? []).filter { $0.kind != "song_audio" } }
+    var body: some View {
+        let sent = files.filter { $0.transferState == "verified" }.count
+        let moving = files.compactMap { client.progress[$0.assetId] }.filter { $0 < 1 }
+        Section {
+            HStack {
+                Image(systemName: sent == files.count && !files.isEmpty ? "checkmark.circle.fill" : "arrow.up.circle")
+                    .foregroundStyle(sent == files.count && !files.isEmpty ? Theme.ok : Theme.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(files.isEmpty ? "Nothing to send yet" : "\(sent) of \(files.count) on the Mac").font(.headline)
+                    Text(!client.isPaired ? "Pair with your Mac on the Productions screen first"
+                         : client.connected ? (moving.isEmpty ? "Takes go over by themselves after Keep" : "Sending…")
+                         : client.status)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if let p = moving.first { ProgressView(value: p).frame(width: 70) }
+            }
+            if client.isPaired && sent < files.count {
+                Button { client.start(); client.requestSync() } label: {
+                    Label("Send to Mac now", systemImage: "arrow.up.circle.fill").frame(maxWidth: .infinity)
+                }.buttonStyle(PrimaryButtonStyle())
+            }
+            Button("No connection? Export for AirDrop…") {
+                do { if let p = model.current { exportURL = try PackageExporter.export(p, model: model) } }
+                catch { model.lastError = "Export failed: \(error.localizedDescription)" }
+            }.font(.subheadline)
+            if let u = exportURL { ShareLink(item: u) { Label("Share \(u.lastPathComponent)", systemImage: "square.and.arrow.up") } }
+        } header: { Text("Mac") }
     }
 }
 

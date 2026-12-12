@@ -253,8 +253,8 @@ STEPS = [
                 "gets woken up to help."),
     dict(id="pair", title="2 · Connect your iPhone", check=check_paired,
          detail="On the Mac, open the StyleCut Bridge window (its icon is in the Dock or the menu bar) and click "
-                "“Pair iPhone”: a QR code appears. On the iPhone, open StyleCut Remote › Settings (gear) › Pair with "
-                "Mac and point the camera at the code. The grey line under “Questions from Premiere” should then say "
+                "“Pair iPhone”: a QR code appears. On the iPhone, on the Productions screen, Mac section › “Pair with "
+                "Mac (scan QR)” and point the camera at the code. The grey line under “Questions from Premiere” should then say "
                 "“Connected to MacBook Pro (2)” and this card shows up on the phone. Answer it from the phone."),
     dict(id="setup", title=f"3 · Set up “{PROD}”", check=check_setup3,
          detail=f"On the phone: Productions › +. Name it exactly “{PROD}”. 2 camera setups, b-roll: Yes, 3 songs "
@@ -271,8 +271,9 @@ STEPS = [
          detail="Record tab: tap the song name and pick “B-roll (no music)”. Film about 10 s of anything (the room, "
                 "your hands, the street). Stop, keep it."),
     dict(id="takes", title="7 · Pick your takes",
-         detail="Takes tab: for each song and setup, make your best take the pick (if there's only one, it already "
-                "is). Tap “Looks right” when done."),
+         detail="Takes tab: the Mac box at the top says how many takes reached the Mac (they go by themselves after "
+                "Keep; “Send to Mac now” if some are waiting). For each song and setup, make your best take the pick "
+                "(if there's only one, it already is). Tap “Looks right” when done."),
     dict(id="filed", title="8 · On the Mac", check=check_filed,
          detail=f"Nothing to do: the Mac checks that every take arrived and is filed under Songs/<song>/<setup>. Tap "
                 "“Looks right”."),
