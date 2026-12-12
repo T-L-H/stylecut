@@ -181,8 +181,13 @@ def check_paired(name):
     pid = subprocess.run(["pgrep", "-f", "StyleCutBridge.app"], capture_output=True, text=True).stdout.split()
     if not pid:
         return {"ok": False, "detail": "StyleCut Bridge isn't running on the Mac"}
-    out = subprocess.run(["lsof", "-nP", "-a", "-p", pid[0], "-i"], capture_output=True, text=True).stdout
-    phones = [l for l in out.splitlines() if "ESTABLISHED" in l and "[::1]" not in l and "127.0.0.1" not in l]
+    # the listening port from lsof; the phone's socket itself only shows in netstat (live: lsof missed a
+    # link-local IPv6 connection the phone reported as "Connected")
+    out = subprocess.run(["lsof", "-nP", "-a", "-p", pid[0], "-iTCP", "-sTCP:LISTEN"], capture_output=True, text=True).stdout
+    ports = {l.rsplit(":", 1)[-1].split()[0] for l in out.splitlines() if "LISTEN" in l}
+    net = subprocess.run(["netstat", "-an", "-p", "tcp"], capture_output=True, text=True).stdout
+    phones = [l for l in net.splitlines() if "ESTABLISHED" in l and any(f".{p} " in l for p in ports)
+              and "127.0.0.1" not in l and "::1." not in l]
     return {"ok": bool(phones), "detail": f"{len(phones)} iPhone connection(s) to the Mac" if phones
             else "no iPhone connected to the Mac yet (pair again: Bridge › Pair iPhone, scan in the app)"}
 
