@@ -21,6 +21,7 @@ Files (all under <root>/.backend/):
 from __future__ import annotations
 
 import json
+import re
 import logging
 import os
 import shutil
@@ -91,6 +92,13 @@ def default_procs() -> dict:
 
 # ------------------------------------------------------------------ what a person watching would notice
 
+def _status_is_old(status, waiting) -> bool:
+    """The Bridge's status names a request ("object_mask 5140ed14: needs_user …") other than the one the panel
+    waits for: that try is over and the panel has moved on (e.g. a mask retried on another frame)."""
+    m = re.search(r"\b([0-9a-f]{8})\b", status or "")
+    return bool(m and waiting and not str(waiting).startswith(m.group(1)))
+
+
 def observe(root: Path, now: float, procs: dict) -> dict:
     ua = root / ".backend" / "uiassist"
     hb = _read(ua / "bridge.json") or {}
@@ -118,6 +126,7 @@ def observe(root: Path, now: float, procs: dict) -> dict:
         "now": _iso(now), "procs": procs,
         "bridge": {"heartbeatAgeSec": round(now - hb_at, 1) if hb_at else None, "acting": hb.get("acting"),
                    "frontApp": hb.get("frontApp"), "enabled": hb.get("enabled"), "status": hb.get("status"),
+                   "statusIsOld": _status_is_old(hb.get("status"), waiting),
                    "screenAgeSec": round(now - screen.stat().st_mtime, 1) if screen.exists() else None},
         "inbox": inbox,
         "run": {"state": run.get("state"), "step": run.get("step"), "steps": run.get("steps"), "action": run.get("action"),
@@ -213,7 +222,8 @@ LOOK_SYSTEM = (
     "answer AND the run has not moved to a new step for 5 minutes (stepAgeSec). A run that keeps advancing is never "
     "stopped for an unanswered question: unverified words are for the editor to check later. While a word step runs "
     "the panel hides the other video tracks on purpose (crossed-out eyes, a black monitor around one word): normal. "
-    "Finished steps are kept; the editor carries on later. "
+    "Finished steps are kept; the editor carries on later. A mask needs_user in bridge.status with statusIsOld true "
+    "belongs to an earlier try: the panel is already retrying that mask on another frame, so wait for it. "
     "Asking is welcome: the editor answers on the phone and the "
     "answers teach you. When you ask, write one short plain question and 2-4 short options. lesson: one sentence worth "
     "remembering for later runs, or empty. You never change the editor's edit, never suggest other effects or styles, "
@@ -691,6 +701,12 @@ class Supervisor(threading.Thread):
             self.requeue(run["waitingFor"])
         elif a == "skip_step" and run["waitingFor"]:
             self.skip(run["waitingFor"], look["diagnosis"] or "the AI judged this step cannot work now")
+        elif a == "stop_run" and run.get("action") == "object_mask" and obs.get("bridge", {}).get("statusIsOld"):
+            # live 2026-12-12: mask try 1 ended needs_user, the panel at once retried on another frame (which made the
+            # mask), but the AI read the old needs_user and stopped the run in between. A failed last try stops the
+            # run in the panel itself (maskPhaseMissing), so a mask stop waits for the try now running.
+            self.note("action", "kept going: the 'no mask' status was from an earlier try; the panel is retrying the mask")
+            return
         elif a == "stop_run":
             # run 17: stopped for an unanswered question about unverified words while the run was advancing fine.
             # Stop on its own only on a mask step or when the run has not moved for 5 minutes.

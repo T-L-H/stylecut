@@ -414,3 +414,18 @@ def test_questions_about_an_earlier_run_are_withdrawn(tmp_path):
     sup(tmp_path).tick()
     assert json.loads((items / "sup-old.json").read_text())["state"] == "withdrawn"
     assert json.loads((items / "sup-now.json").read_text())["state"] == "open"
+
+
+def test_a_mask_retry_in_flight_is_not_stopped_for_the_earlier_try(tmp_path):
+    # live 2026-12-12: try 1 (5140ed14) ended needs_user; the panel retried on another frame (e430e449, which made the
+    # mask) but the AI read the old status and stopped the run in between
+    ua = setup(tmp_path, run={**RUNNING, "runId": "r", "action": "object_mask", "waitingFor": "e430e449-aaaa",
+                              "waitingSince": iso(NOW - 30), "waitMs": 445000},
+               hb={**ALIVE, "acting": {"requestId": "e430e449-aaaa", "since": iso(NOW - 30)},
+                   "status": "object_mask 5140ed14: needs_user — clicked 5× but no new Object Mask appeared"},
+               taken=[("e430e449-aaaa.json", good_req("e430e449-aaaa", action="object_mask"))])
+    ai = FakeAI({"situation": "mask ended with no mask", "diagnosis": "lost", "action": "stop_run",
+                 "question": "", "options": [], "lesson": "", "confidence": 0.95})
+    sup(tmp_path, provider=ai).tick()
+    assert not (ua / "control.json").exists() or not json.loads((ua / "control.json").read_text()).get("stop")
+    assert "statusIsOld" in ai.calls[0]["user"]
