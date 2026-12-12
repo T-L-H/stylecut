@@ -787,6 +787,9 @@ function prepareCarryOn(result) {
 function prepareClaudeFix(result) {
   for (const u of result.uiAssist || []) {
     if (u.notWords || u.noOwnWord) { u.status = "verified"; continue; }   // a transition layer: checked, nothing to type
+    // a mask that exists but is not on Opacity yet is only moved (the run's carried pass); made again it would be a
+    // second mask on the clip
+    if (maskAlreadyMade(u) && u.assignTo && !u.assigned) continue;
     if (["failed", "needs_user", "unverified"].includes(u.status)) { u.status = "pending"; u.detail = undefined; }
   }
   return prepareCarryOn(result);
@@ -1045,8 +1048,13 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
         if (u.status === "verified" && !(u.tracked && onPerson && u.onPersonDetected)) u.status = "unverified";
         if (u.tracked && !(onPerson && u.onPersonDetected)) u.review = true;
       }
-      if (u.assignTo && res.maskSeen) u.assignPending = true;   // moved onto Opacity after the last mask (assignMasks)
+      if (u.assignTo && res.maskSeen && res.maskAssigned === true) u.assigned = true;   // Claude already put it on Opacity
+      else if (u.assignTo && res.maskSeen) u.assignPending = true;   // moved onto Opacity after the last mask (assignMasks)
       u.maskMade = res.maskSeen === true;
+      // Claude looked at Effect Controls and the Program Monitor and checked each part (backend stepagent checked_facts):
+      // made, tracked when asked, on Opacity when asked. The Bridge's outline measure may be missing (it did the clicks).
+      if (res.checkedBy === "claude" && res.status === "done" && res.maskSeen && (!u.tracking || u.tracking === "none" || res.tracked)
+          && (!u.assignTo || u.assigned)) { u.status = "verified"; u.review = false; }
     } else if (u.action === "object_mask" && !res.clickedAt && res.status !== "done") {
       u.status = "unverified";  // the Bridge clicked nothing (no person found, Premiere not in front, …)
     } else if (res.status === "done" || res.status === "needs_user") {

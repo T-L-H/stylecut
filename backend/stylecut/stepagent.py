@@ -58,7 +58,8 @@ the screen shows it cannot work (for example a dialog is open). It returns what 
 - the computer tools: screenshot, zoom, clicks, drags, scroll, type, key, wait. Coordinates are pixels of the latest full \
 screenshot, which are the screen's points. Use them to check the result and to fix what the routine missed (a wrong tab \
 in front, a panel scrolled away, a twirl closed, a word not replaced, a mask not on Opacity), or to do the step yourself.
-- step_done: call it once at the end with what happened.
+- step_done: call it once at the end with what happened. For mask steps also say what you checked on screen: \
+maskMade, maskOnOpacity, tracked (yes/no); not_checked for other steps.
 
 Rules, always:
 - Never press Escape (it switches StyleCut's assist off), never quit, close, save, export or switch apps; those keys \
@@ -104,8 +105,12 @@ STEP_DONE = {
         "properties": {
             "status": {"type": "string", "enum": ["done", "failed", "needs_user"]},
             "detail": {"type": "string", "description": "one plain sentence on what you did and saw"},
+            **{k: {"type": "string", "enum": ["yes", "no", "not_checked"], "description": d} for k, d in (
+                ("maskMade", "mask steps: an Object Mask for this clip is in Effect Controls (else not_checked)"),
+                ("maskOnOpacity", "mask steps: that mask sits under the clip's Opacity, not Unassigned Masks (else not_checked)"),
+                ("tracked", "mask steps: the mask was tracked through the clip (else not_checked)"))},
         },
-        "required": ["status", "detail"],
+        "required": ["status", "detail", "maskMade", "maskOnOpacity", "tracked"],
         "additionalProperties": False,
     },
 }
@@ -186,6 +191,19 @@ def goal(req: dict) -> str:
                           for s in (req.get("steps") or []))
         return f"Repeat what the creator did on {where}: {steps}."
     return f"Do the {a} step on {where}."
+
+
+def checked_facts(done: dict) -> dict:
+    """Claude's own checks at step_done, in the fields the panel reads from the Bridge's routine. Live 2026-12-12: Claude
+    made and assigned both masks, said so in words, and the panel (reading only maskSeen/maskAssigned) stopped the run."""
+    out = {}
+    for k, field in (("maskMade", "maskSeen"), ("maskOnOpacity", "maskAssigned"), ("tracked", "tracked")):
+        v = (done or {}).get(k)
+        if v in ("yes", "no"):
+            out[field] = v == "yes"
+    if out:
+        out["checkedBy"] = "claude"
+    return out
 
 
 class Bridge:
@@ -423,7 +441,7 @@ class StepAgent:
                                     "content": f"unknown tool {name}"})
             if finished:
                 status = finished.get("status") if finished.get("status") in ("done", "failed", "needs_user") else "failed"
-                out = {**(last_script or {}), "status": status, "detail": finished.get("detail") or status,
+                out = {**(last_script or {}), **checked_facts(finished), "status": status, "detail": finished.get("detail") or status,
                        "agent": {"used": True, "billing": "api", "turns": turn + 1, "scriptMoves": moves, "clicks": clicks,
                                  "scriptStatus": (last_script or {}).get("status")}}
                 if clicks:   # Claude changed the screen after the routine: its measurements may be out of date
@@ -610,7 +628,7 @@ class PlanHands:
         said = f"{res.get('result') or ''} {err}"[-600:]
         done = state.get("done")
         if done and done.get("status") in ("done", "failed", "needs_user"):
-            return {**(state.get("script") or {}), "status": done["status"], "detail": done.get("detail") or done["status"],
+            return {**(state.get("script") or {}), **checked_facts(done), "status": done["status"], "detail": done.get("detail") or done["status"],
                     "agent": {"used": True, "billing": "plan", "turns": res.get("num_turns"),
                               "sec": round(self.clock() - started, 1), "actions": len(state.get("actions") or []),
                               "scriptStatus": (state.get("script") or {}).get("status")}}

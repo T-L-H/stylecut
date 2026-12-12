@@ -658,6 +658,8 @@ test("phone: Carry on redoes the steps not reached; Let Claude fix it also the f
   const fixed = ua.prepareClaudeFix(steps()).uiAssist;
   assert.deepStrictEqual(fixed.map((u) => u.status), ["verified", "pending", "pending", "pending", "pending", "verified"], "a transition layer is not redone");
   assert.strictEqual(fixed[1].detail, undefined);
+  const made = ua.prepareClaudeFix({ uiAssist: [{ action: "object_mask", status: "unverified", maskMade: true, assignTo: "opacity" }] }).uiAssist;
+  assert.strictEqual(made[0].status, "unverified", "a made mask is only moved onto Opacity, never made twice");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sc-hands-"));
   fs.mkdirSync(path.join(root, ".backend", "uiassist"), { recursive: true });
   const agentFile = path.join(root, ".backend", "uiassist", "agent.json");

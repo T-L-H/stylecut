@@ -66,7 +66,11 @@ TOOLS = [
     {"name": "step_done", "description": "Finish this step: done (result checked on screen), failed, or needs_user "
                                          "(only the creator can unblock it; say how in detail).",
      "inputSchema": {"type": "object", "properties": {
-         "status": {"type": "string", "enum": ["done", "failed", "needs_user"]}, "detail": {"type": "string"}},
+         "status": {"type": "string", "enum": ["done", "failed", "needs_user"]}, "detail": {"type": "string"},
+         **{k: {"type": "string", "enum": ["yes", "no", "not_checked"],
+                "description": f"mask steps, checked on screen: {d}; not_checked otherwise"} for k, d in (
+             ("maskMade", "an Object Mask for this clip is in Effect Controls"),
+             ("maskOnOpacity", "it sits under Opacity, not Unassigned Masks"), ("tracked", "it was tracked through the clip"))}},
          "required": ["status", "detail"]}},
 ]
 
@@ -124,7 +128,8 @@ class Hands:
     def call(self, name: str, args: dict) -> tuple[list, bool]:
         """Returns (MCP content, isError)."""
         if name == "step_done":
-            self.state["done"] = {"status": args.get("status"), "detail": args.get("detail") or ""}
+            self.state["done"] = {"status": args.get("status"), "detail": args.get("detail") or "",
+                                  **{k: args[k] for k in ("maskMade", "maskOnOpacity", "tracked") if k in args}}
             self.save()
             return [{"type": "text", "text": "ok: step finished"}], False
         if name == "script_move" and self.req.get("action") == "fix":

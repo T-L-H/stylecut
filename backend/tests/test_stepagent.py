@@ -284,3 +284,10 @@ def test_fix_without_claude_asks_the_creator(tmp_path, monkeypatch):
     a.client, a.plan = None, None
     r = a.handle({"requestId": "r1", "action": "fix", "note": "x"})
     assert r["status"] == "needs_user" and "by hand" in r["detail"]
+
+
+def test_claudes_checks_become_the_panels_fields():
+    from stylecut.stepagent import checked_facts
+    assert checked_facts({"status": "done", "maskMade": "yes", "maskOnOpacity": "no", "tracked": "yes"}) == \
+        {"maskSeen": True, "maskAssigned": False, "tracked": True, "checkedBy": "claude"}
+    assert checked_facts({"status": "done", "maskMade": "not_checked"}) == {}
