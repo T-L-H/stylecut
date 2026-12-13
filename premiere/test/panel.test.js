@@ -681,3 +681,10 @@ test("phone: Carry on redoes the steps not reached; Let Claude fix it also the f
   fs.writeFileSync(path.join(root, ".backend", "uiassist", "outbox", f), JSON.stringify({ requestId: req.requestId, status: "done" }));
   assert.strictEqual((await pending).status, "done");
 });
+
+test("Opacity's two Blend Mode settings: only the creator's choice is copied", () => {
+  const { sameNameSkips } = require("../src/generator");
+  const skip = sameNameSkips([{ index: 0, displayName: "Opacity", value: 100 }, { index: 1, displayName: "Blend Mode", value: 18 },
+                              { index: 2, displayName: "Blend Mode", value: 0 }]);
+  assert.deepStrictEqual([...skip], [2]);
+});

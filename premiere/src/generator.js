@@ -681,7 +681,10 @@ async function rebuildEffects(live, allJobs, report, progress) {
         if (c.failed || c.idx == null) continue;
         const comp = chain.getComponentAtIndex(c.idx);
         const n = comp.getParamCount();
+        // only Opacity: Lumetri has separate settings that share a name (Saturation in Basic and in Creative)
+        const twins = c.saved.matchName === "AE.ADBE Opacity" ? sameNameSkips(c.saved.params || []) : new Set();
         for (const sp of c.saved.params || []) {
+          if (twins.has(sp.index)) continue;
           const label = `${effectLabel(c.saved)}.${sp.displayName || sp.index}`;
           if (sp.index >= n) { entries.push({ key: `${j.key}|${label}|skip`, skip: "parameter missing on target", j, label, make: () => [] }); continue; }
           if (sp.readable === false) { entries.push({ key: `${j.key}|${label}|skip`, skip: "value was not readable on the reference", j, label, make: () => [] }); continue; }
@@ -805,6 +808,27 @@ async function textParams(item) {
 
 // The text param to replace: the one whose words are the reference's (templates often have several text fields,
 // e.g. title, artist, time); else the first.
+// Settings listed twice under one name are one setting in Premiere (Opacity › "Blend Mode" twice: 18 then 0). Copying
+// both by position wrote 0 last and reset the creator's Hard Mix to Normal (live 2026-12-12, back to u: the dancers
+// lost their color accents). Of each same-named group only the one holding a choice is copied (the first that is
+// not 0 / empty / unkeyed, else the first). Returns the indexes to skip.
+function sameNameSkips(params) {
+  const groups = new Map();
+  for (const sp of params) {
+    if (!sp.displayName) continue;
+    if (!groups.has(sp.displayName)) groups.set(sp.displayName, []);
+    groups.get(sp.displayName).push(sp);
+  }
+  const skip = new Set();
+  const chosen = (sp) => (sp.keyframes && sp.keyframes.length) || (sp.value !== 0 && sp.value !== null && sp.value !== undefined && sp.value !== false);
+  for (const g of groups.values()) {
+    if (g.length < 2) continue;
+    const keep = g.find(chosen) || g[0];
+    for (const sp of g) if (sp !== keep) skip.add(sp.index);
+  }
+  return skip;
+}
+
 const pickText = (params, original) => params.find((p) => original != null && p.text === original) || params[0] || null;
 
 async function placeTextLayers(live, texts, kept, plan, report) {
@@ -1489,5 +1513,5 @@ async function addSong(productionDir, seqId, songPl) {
   return { track };
 }
 
-module.exports = { generate, startMaster, addSong, applyDeferredEffects, placeRange, keyframeTime, warpOffset, toValue, Report, Live, itemCovering, trace, batchEdit,
+module.exports = { sameNameSkips, generate, startMaster, addSong, applyDeferredEffects, placeRange, keyframeTime, warpOffset, toValue, Report, Live, itemCovering, trace, batchEdit,
   _internal: { cloneReference, keepTextLayers, emptySequence, setAspect, placeMedia, placeNests, rebuildEffects, placeTextLayers } };
