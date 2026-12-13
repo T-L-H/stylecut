@@ -21,3 +21,9 @@ def test_same_template_lines_are_lyrics():
     sl = [mk("lyric_line"), mk("static"), mk("static", name="Title"), mk("static", reuse={"timing": "fixed"})]
     assert lyric_siblings(sl) == 1
     assert [x["text"]["kind"] for x in sl] == ["lyric_line", "lyric_line", "static", "static"]
+
+
+def test_premiere_messages_are_not_master_words():
+    from stylecut.workflows import PREMIERE_UI_TEXT
+    assert PREMIERE_UI_TEXT.search("aving Project: Full Test.prpr")
+    assert not PREMIERE_UI_TEXT.search("WHAT'S GOING ON ON THE FLOOR??")

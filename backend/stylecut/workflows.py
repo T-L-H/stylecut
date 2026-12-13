@@ -543,6 +543,9 @@ def _with_master_words(prod_dir: Path, blue: dict) -> dict:
     return {**blue, "slots": slots}
 
 
+PREMIERE_UI_TEXT = re.compile(r"\.prpr|saving project|auto-?sav|rendering|conforming|indexing|premiere pro", re.I)
+
+
 def master_word(params, progress=None, cancel=None):
     """params: productionDir, planPath, slotId, seen (the words StyleCut Bridge read on screen in the made song, which
     still shows the master's words at that point). Saves them as the master's words for that layer (later songs need
@@ -552,6 +555,9 @@ def master_word(params, progress=None, cancel=None):
     seen = " ".join(str(params.get("seen") or "").split())
     if not seen:
         raise ValueError("no words were read on screen")
+    if PREMIERE_UI_TEXT.search(seen):
+        # Live 2026-12-12 (Effects_Test): "aving Project: Full Test.prpr" was stored as the master's words of a layer
+        raise ValueError(f"what was read is Premiere's own message, not the master's words: {seen[:60]}")
     place = next((x for x in pl["placements"] if x["slotId"] == params["slotId"]), None)
     if not place or place["role"] != "text":
         raise ValueError("that layer is not a text layer of this plan")
