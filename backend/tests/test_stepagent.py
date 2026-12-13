@@ -291,3 +291,11 @@ def test_claudes_checks_become_the_panels_fields():
     assert checked_facts({"status": "done", "maskMade": "yes", "maskOnOpacity": "no", "tracked": "yes"}) == \
         {"maskSeen": True, "maskAssigned": False, "tracked": True, "checkedBy": "claude"}
     assert checked_facts({"status": "done", "maskMade": "not_checked"}) == {}
+
+
+def test_master_font_is_kept_and_given_to_later_lines():
+    from stylecut.stepagent import checked_facts, goal
+    assert checked_facts({"masterFont": " Vampire Wars Italic, 100 "})["masterFont"] == "Vampire Wars Italic, 100"
+    g = goal({"action": "set_text", "template": True, "text": "x", "original": "y", "atSec": 1, "trackIndex": 1,
+              "masterFont": "Vampire Wars Italic, 100"})
+    assert "Vampire Wars Italic, 100" in g and "script_move" in g

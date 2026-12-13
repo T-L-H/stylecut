@@ -70,7 +70,9 @@ TOOLS = [
          **{k: {"type": "string", "enum": ["yes", "no", "not_checked"],
                 "description": f"mask steps, checked on screen: {d}; not_checked otherwise"} for k, d in (
              ("maskMade", "an Object Mask for this clip is in Effect Controls"),
-             ("maskOnOpacity", "it sits under Opacity, not Unassigned Masks"), ("tracked", "it was tracked through the clip"))}},
+             ("maskOnOpacity", "it sits under Opacity, not Unassigned Masks"), ("tracked", "it was tracked through the clip"))},
+         "masterFont": {"type": "string", "description": "template word steps: the master's font as Premiere names it, "
+                        "with style and size (e.g. 'Vampire Wars Italic, 100'), once you have seen it"}},
          "required": ["status", "detail"]}},
 ]
 
@@ -129,7 +131,7 @@ class Hands:
         """Returns (MCP content, isError)."""
         if name == "step_done":
             self.state["done"] = {"status": args.get("status"), "detail": args.get("detail") or "",
-                                  **{k: args[k] for k in ("maskMade", "maskOnOpacity", "tracked") if k in args}}
+                                  **{k: args[k] for k in ("maskMade", "maskOnOpacity", "tracked", "masterFont") if k in args}}
             self.save()
             return [{"type": "text", "text": "ok: step finished"}], False
         if name == "script_move" and (self.req.get("action") == "fix" or self.req.get("template")):

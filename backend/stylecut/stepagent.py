@@ -109,8 +109,10 @@ STEP_DONE = {
                 ("maskMade", "mask steps: an Object Mask for this clip is in Effect Controls (else not_checked)"),
                 ("maskOnOpacity", "mask steps: that mask sits under the clip's Opacity, not Unassigned Masks (else not_checked)"),
                 ("tracked", "mask steps: the mask was tracked through the clip (else not_checked)"))},
+            "masterFont": {"type": "string", "description": "template word steps: the master's font as Premiere names "
+                           "it, with style and size (e.g. 'Vampire Wars Italic, 100'), once you have seen it; else empty"},
         },
-        "required": ["status", "detail", "maskMade", "maskOnOpacity", "tracked"],
+        "required": ["status", "detail", "maskMade", "maskOnOpacity", "tracked", "masterFont"],
         "additionalProperties": False,
     },
 }
@@ -177,7 +179,10 @@ def goal(req: dict) -> str:
                 f'"{req.get("original") or ""}". Replace them with exactly: "{req.get("text")}" in the template\'s own text '
                 "field (select the clip, then Properties or Essential Graphics › Edit), keep its line breaks short like "
                 "the master's, and check the Program Monitor shows the new words. Keep the master's font and style: "
-                "the creator saw a plain font after the words were retyped (2026-12-12). If the font shown is not the "
+                "the creator saw a plain font after the words were retyped (2026-12-12). " +
+                (f'The master\'s font is {req["masterFont"]} (seen on an earlier line): set exactly that font, style '
+                 "and size if the field shows another, without looking up the master again. Do not call script_move."
+                 if req.get("masterFont") else "") + "If the font shown is not the "
                 "one the master's matching layer uses" + (f' (the reference sequence "{req["referenceSequenceName"]}", '
                 "viewing only: never change it)" if req.get("referenceSequenceName") else " (viewing only: never change the master)") +
                 ", set the same font, weight and size. Do not call script_move.")
@@ -212,6 +217,8 @@ def checked_facts(done: dict) -> dict:
             out[field] = v == "yes"
     if out:
         out["checkedBy"] = "claude"
+    if ((done or {}).get("masterFont") or "").strip():
+        out["masterFont"] = done["masterFont"].strip()
     return out
 
 
@@ -357,6 +364,22 @@ class StepAgent:
     def handle(self, req: dict) -> dict:
         if is_measurement(req):
             return self.passthrough(req)
+        if req.get("template"):
+            # The master's font, once Claude has seen it, is given to every later line (live 2026-12-12: a later line
+            # could not find the master in a filtered Project panel and was left in Arial).
+            fonts = _read(self.ua / "master-font.json") or {}
+            known = fonts.get(req.get("referenceSequenceId") or "master")
+            if known and not req.get("masterFont"):
+                req = {**req, "masterFont": known}
+            out = self._handle(req)
+            seen = (out or {}).get("masterFont")
+            if seen and seen != known:
+                fonts[req.get("referenceSequenceId") or "master"] = seen
+                atomic_write_json(self.ua / "master-font.json", fonts)
+            return out
+        return self._handle(req)
+
+    def _handle(self, req: dict) -> dict:
         if req.get("action") == "fix" and not ((self.plan and self.plan.usable()) or self.client is not None):
             return {"requestId": req["requestId"], "status": "needs_user",
                     "detail": "Claude is not set up to make fixes (sign in to your Claude plan or add API credits); make it by hand"}
