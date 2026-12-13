@@ -43,6 +43,7 @@ REQUIRED_FIELDS = ("requestId", "action", "sequenceId", "referenceSequenceId", "
                    "frameWidth", "frameHeight")
 ACTIONS = ["none", "wait", "restart_bridge", "requeue_step", "skip_step", "ask_user", "stop_run"]
 STOP_CONFIDENCE = 0.7       # the AI stops a run on its own only when at least this sure
+AGENT_STEP_LIMIT = 900     # s a Claude step may take before the supervisor may stop the run
 STALL_FOR_STOP = 300        # s on one step before a run that is not on a mask step may be stopped
 
 BRIDGE_APP_DEFAULT = Path.home() / "stylecut/apple/build/Build/Products/Debug/StyleCutBridge.app"
@@ -758,6 +759,14 @@ class Supervisor(threading.Thread):
             # Stop on its own only on a mask step or when the run has not moved for 5 minutes.
             step_age = obs.get("stepAgeSec")
             stuck = run.get("action") == "object_mask" or (step_age is not None and step_age >= STALL_FOR_STOP)
+            # Live 2026-12-12: stopped mid-typing while Claude was setting the master's font on a lyric line (a Claude
+            # step takes minutes). While Claude is acting on the step (agent-acting.json, under its 15 min limit)
+            # the run is moving: keep going.
+            acting = obs.get("agentActing") or {}
+            since = _parse(acting.get("since")) if acting else None
+            if since and time.time() - since < AGENT_STEP_LIMIT:
+                self.note("action", "kept going: Claude is still working on this step")
+                return
             if look["confidence"] >= STOP_CONFIDENCE and stuck:
                 self.stop_run(look["diagnosis"] or look["situation"] or "the AI judged going on pointless")
                 self.ask(f"stopped:{run.get('runId')}", "StyleCut stopped the run",
