@@ -1222,6 +1222,7 @@ async function askAboutMask(root, u, res, where) {
 
 // Makes an Object Mask where the user tapped on the phone (0…1 of the frame the Bridge showed), on that same frame,
 // and tracks it as planned. Returns the Bridge's result.
+const TAP_FRESH_MS = 20 * 60 * 1000;
 async function maskAtPoint(root, ctx, point, signal) {
   const proj = await P.project();
   if ((ctx.referenceSequenceIds || []).includes(ctx.sequenceId)) throw new Error("Refusing to act on the reference sequence");
@@ -1325,6 +1326,14 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
     }
     if (answer.choice === "skip") { await review.close(root, item.itemId, "handled", "skipped"); lines.push(`${what}: skipped on the phone`); continue; }
     if (ctx.for === "object_mask" && answer.choice === "point" && answer.point) {
+      // Live 2026-12-12: a tap answered at 01:47 was acted on at 03:04, after the song was remade and both masks were
+      // made by Claude: a second mask went on a dancer that already had one. A tap is used only while it is fresh.
+      const when = [answer.answeredAt, item.createdAt].map((t) => Date.parse(t || "")).find((t) => !Number.isNaN(t));
+      if (when != null && Date.now() - when > TAP_FRESH_MS) {
+        await review.close(root, item.itemId, "handled", "not used: answered too long ago (the song may have changed since)");
+        lines.push(`${what}: your tap was too old to use (nothing changed)`);
+        continue;
+      }
       let res;
       try { res = await maskAtPoint(root, ctx, answer.point, signal); }
       catch (e) { await review.close(root, item.itemId, "handled", `failed: ${e.message}`); lines.push(`${what}: ${e.message}`); continue; }
@@ -1358,7 +1367,7 @@ async function handleAnswers(root, { signal, runJob = null } = {}) {
 async function askClaudeFix(root, { sequenceId, sequenceName, note, referenceSequenceId = "none", signal = null }) {
   if (!(await agentReady(root))) return { status: "needs_user", detail: "Claude's hands are not on: make the fix by hand" };
   const requestId = uuid();
-  await sendToBridge(root, { requestId, action: "fix", sequenceId, sequenceName, referenceSequenceId, note, atSec: 0, trackIndex: 0 });
+  await sendToBridge(root, { requestId, action: "fix", slotId: "phone-fix", sequenceId, sequenceName, referenceSequenceId, note, atSec: 0, trackIndex: 0 });
   return waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), 900000, signal);
 }
 
