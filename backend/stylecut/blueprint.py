@@ -7,6 +7,7 @@ relates to the song (lip-sync lock), and its full readable effect stack.
 """
 from __future__ import annotations
 
+import re
 import statistics
 from collections import Counter, defaultdict
 from pathlib import PurePosixPath
@@ -466,13 +467,21 @@ def lyric_siblings(slots: list[dict]) -> int:
     transcript did not match their words (the master's song heard differently, a line cut short). Live 2026-12-12
     (Effects_Test): 6 of the 9 "Overshoot Position" lines on V2 were taken as fixed titles and kept the master's words
     in the new songs. A layer the creator marked "same in every song" (reuse) stays as it is. Returns how many changed."""
-    lyric = {(x.get("sequenceId"), x["trackIndex"], x.get("name")) for x in slots
-             if x["trackKind"] == "video" and (x.get("text") or {}).get("kind") == "lyric_line"}
+    # The creator, 2026-12-12 (movinoug): "Just dance lyrics can be changed to the actual lyrics": the purple
+    # "JUST DANCE!" layers (another template, same track as the lyric lines) are lyrics too. So a word layer on a
+    # lyric track is a lyric line whatever its template.
+    # A handle, link or credit (@artist, www.…) is never a lyric.
+    lines = [x for x in slots if x["trackKind"] == "video" and (x.get("text") or {}).get("kind") == "lyric_line"]
+    lyric = {(x.get("sequenceId"), x["trackIndex"], x.get("name")) for x in lines}
+    track = {(x.get("sequenceId"), x["trackIndex"]) for x in lines}
     n = 0
     for x in slots:
         t = x.get("text") or {}
+        words = (t.get("original") or "").strip()
         if (t.get("kind") == "static" and x.get("reuse") is None and x["trackKind"] == "video"
-                and (x.get("sequenceId"), x["trackIndex"], x.get("name")) in lyric):
+                and ((x.get("sequenceId"), x["trackIndex"], x.get("name")) in lyric
+                     or ((x.get("sequenceId"), x["trackIndex"]) in track and words
+                         and not re.match(r"^(@|#|www\.|https?:|©)", words, re.I)))):
             x["text"] = {**t, "kind": "lyric_line", "lyricSynced": False, "allCaps": (t.get("original") or "").isupper(),
                          "bySiblings": True}
             n += 1

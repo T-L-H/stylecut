@@ -18,9 +18,10 @@ def test_same_template_lines_are_lyrics():
     from stylecut.blueprint import lyric_siblings
     mk = lambda kind, name="Overshoot", reuse=None: {"sequenceId": "n", "trackKind": "video", "trackIndex": 1, "name": name,
                                                      "reuse": reuse, "text": {"kind": kind, "original": "Don't want to be"}}
-    sl = [mk("lyric_line"), mk("static"), mk("static", name="Title"), mk("static", reuse={"timing": "fixed"})]
-    assert lyric_siblings(sl) == 1
-    assert [x["text"]["kind"] for x in sl] == ["lyric_line", "lyric_line", "static", "static"]
+    other = mk("static", name="Title"); other["trackIndex"] = 4
+    sl = [mk("lyric_line"), mk("static"), mk("static", name="JUST DANCE template"), mk("static", reuse={"timing": "fixed"}), other]
+    assert lyric_siblings(sl) == 2
+    assert [x["text"]["kind"] for x in sl] == ["lyric_line", "lyric_line", "lyric_line", "static", "static"]
 
 
 def test_premiere_messages_are_not_master_words():
