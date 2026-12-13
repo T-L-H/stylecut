@@ -1094,7 +1094,9 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
       try {
         // Live 2026-12-12 (back to u): the dancers came out plain black and white with "effectsApplied" set, because
         // the report Premiere's rebuild returns was never read. Applied only when nothing failed or was left out.
-        const rep = await applyDeferred(u.sequenceId, [u.deferEffects]);
+        // Motion/Opacity/Time Remapping were set with the clip; copied again over the mask they reset the blend mode
+        const look = (u.deferEffects.components || []).filter((c) => !["AE.ADBE Motion", "AE.ADBE Opacity", "AE.ADBE Time Remapping"].includes(c.matchName));
+        const rep = await applyDeferred(u.sequenceId, [{ ...u.deferEffects, components: look }]);
         u.effectsReport = rep ? { failed: rep.failed || [], unsupported: rep.unsupported || [], warnings: (rep.warnings || []).slice(0, 10) } : null;
         const bad = rep ? [...(rep.failed || []), ...(rep.unsupported || [])] : [];
         u.effectsApplied = bad.length === 0;

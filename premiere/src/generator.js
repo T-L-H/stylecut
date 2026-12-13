@@ -1275,9 +1275,14 @@ async function placeNests(live, nestPls, clones, opts, report) {
 }
 
 // What applyDeferredEffects needs to find the clip again and rebuild its effects (plain JSON, kept in the report).
+// Motion, Opacity and Time Remapping are set when the clip is placed; only the look effects wait for the mask.
+// Live 2026-12-12 (Effects_Test): Opacity copied again after the mask (which sits inside Opacity, with its own
+// "Blend Mode") left the dancers' Hard Mix on Normal, so the color accents of the master were gone.
+const PLACED_WITH_CLIP = new Set(["AE.ADBE Motion", "AE.ADBE Opacity", "AE.ADBE Time Remapping"]);
 function deferredPl(pl, j) {
   return { slotId: pl.slotId, name: pl.name, trackKind: pl.trackKind, trackIndex: pl.trackIndex, startSec: pl.startSec,
-           endSec: j.expectEnd != null ? j.expectEnd : pl.endSec, components: pl.components, reframe: null };
+           endSec: j.expectEnd != null ? j.expectEnd : pl.endSec,
+           components: (pl.components || []).filter((c) => !PLACED_WITH_CLIP.has(c.matchName)), reframe: null };
 }
 
 // After UI Assist made a clip's Object Mask: its effects, held back by buildSequence.
@@ -1332,7 +1337,7 @@ async function buildSequence(live, plan, mine, ctx) {
   // first before the effects since it's harder to select and get a clean mask after the effects are added").
   // Only the look waits (Lumetri, Extract, Color Mixer...); Motion/Opacity and the reframe stay, so the Bridge clicks
   // the performer where the final framing puts them.
-  const LOOK_KEEP = new Set(["AE.ADBE Motion", "AE.ADBE Opacity", "AE.ADBE Time Remapping"]);
+  const LOOK_KEEP = PLACED_WITH_CLIP;
   const lookOf = (pl) => (pl.components || []).filter((c) => !LOOK_KEEP.has(c.matchName));
   const masked = (j) => (j.pl.uiAssist || []).some((a) => a.action === "object_mask") && lookOf(j.pl).length > 0;
   const now = all.map((j) => masked(j) ? { ...j, pl: { ...j.pl, components: (j.pl.components || []).filter((c) => LOOK_KEEP.has(c.matchName)) } } : j);
