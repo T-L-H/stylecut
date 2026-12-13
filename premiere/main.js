@@ -1402,8 +1402,21 @@ async function phoneContinue(root) {
 // A finished song goes to the phone before the next one starts (the creator, 2026-12-12: "when one edit is done, show
 // the phone the edit in case fixes are needed before the next one starts"). Approve exports it; "Needs changes" with a
 // note has Claude make the fix and sends a new preview (3 rounds at most). Off with settings.phoneCheckEachSong=false.
-function phoneCheckSong(p) {
-  if (!p || !p.result || S.settings.phoneCheckEachSong === false) return Promise.resolve();
+// Live 2026-12-12: a run stopped with both masks unmade was still sent as "This song is done" (the stop check read
+// another copy of the steps). A song goes to the phone only when nothing is left: no step stopped, pending, failed or
+// waiting on the creator, and every mask made; the last saved run is checked too.
+function songUnfinished(steps, lastRun) {
+  const open = (steps || []).filter((u) => ["pending", "running", "failed", "needs_user"].includes(u.status) ||
+    /^stopped/.test(u.detail || "") || (u.action === "object_mask" && u.status !== "verified"));
+  if (lastRun && lastRun.state === "stopped") return open.length || 1;
+  return open.length;
+}
+async function phoneCheckSong(p) {
+  if (!p || !p.result || S.settings.phoneCheckEachSong === false) return;
+  const last = await require("./src/watchTimeline").lastRun(S.settings.root || deriveRoot(S.dir)).catch(() => null);
+  const sameSeq = last && last.result && last.result.sequenceId === p.result.sequenceId ? last : null;
+  const left = songUnfinished(p.result.uiAssist, sameSeq);
+  if (left) { toast(`${songName(p.songId)} is not finished (${left} step(s) left): it goes to your phone once it is.`, true); return; }
   return task("Check on phone", async (prog) => {
     const { askForApproval, handleWatchAnswer } = require("./src/approval");
     const review = require("./src/review");
