@@ -1043,6 +1043,11 @@ async function placeTextLayers(live, texts, kept, plan, report) {
         report.warnings.push(`Text at ${t.pl.startSec.toFixed(2)}s: Premiere did not take the new words "${t.pl.text.text}"; ` +
           `the layer still shows the reference words. Type them in by hand (Properties → Templates).`);
         report.unsup(t.pl, "text", failed.get(t.key) || "MOGRT text write not applied by Premiere (verified by reading back)");
+        // Live 2026-12-12 (Effects_Test, back to u): three lyric lines kept the master's words and nothing typed them.
+        // UI assist (Claude's hands) types them in the template's own text field instead.
+        report.uiAssist.push({ slotId: t.pl.slotId, name: t.pl.name || "words", action: "set_text", text: t.pl.text.text,
+                               original: t.pl.text.original, template: true, atSec: t.pl.startSec, endSec: t.pl.endSec,
+                               trackIndex: t.loc.trackIndex, sequenceId: live.seqId, status: "pending" });
       }
     });
   }

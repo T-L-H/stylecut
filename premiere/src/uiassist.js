@@ -376,6 +376,14 @@ async function setTextStep(root, proj, seq, u, base, signal, chooseWords = null)
     await sendToBridge(root, { ...base, requestId, text });
     return waitForResult(storage.join(root, ".backend", "uiassist", "outbox", `${requestId}.json`), 120000, signal);
   };
+  if (u.template) {
+    // A template's words (Premiere refused the API write): Claude types them in the template's text field and checks
+    // the Program Monitor. The API cannot read them back, so Claude's check is the proof.
+    const r = await ask(u.text);
+    u.bridgeStatus = r.status; u.detail = r.detail;
+    u.status = r.status === "done" && r.agent && r.agent.used ? "verified" : r.status === "done" ? "unverified" : r.status;
+    return;
+  }
   const restore = await soloTrack(seq, u.trackIndex);
   const restoreBlend = await normalBlend(proj, await clipAt(seq, u.trackIndex, u.atSec + 0.01));
   try {
@@ -904,7 +912,8 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
       scalePercent: typeof m.scale === "number" ? m.scale : 100, positionPx,
       frameWidth: frame.width, frameHeight: frame.height,
       speed: u.action === "set_speed" ? u.speed : undefined,
-      sequenceName: seq.name, trackKind: kind, clipName: u.name || null,
+      sequenceName: seq.name, trackKind: kind, clipName: u.name || null, template: u.template || null,
+      original: u.original || null,
     };
     if (u.action === "object_mask" && u.tracking) {
       // Track the new mask as the master edit did (Tracker ◀▶ / ▶ / ◀); the Bridge watches "<project> Masks/" for the data.
@@ -1077,7 +1086,19 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
     // the clip's effects, held back so the mask was made on the plain picture (generator: deferEffects); added
     // whether or not the mask worked, so the edit looks right either way
     if (u.action === "object_mask" && u.deferEffects && !u.effectsApplied && applyDeferred) {
-      try { await applyDeferred(u.sequenceId, [u.deferEffects]); u.effectsApplied = true; }
+      try {
+        // Live 2026-12-12 (back to u): the dancers came out plain black and white with "effectsApplied" set, because
+        // the report Premiere's rebuild returns was never read. Applied only when nothing failed or was left out.
+        const rep = await applyDeferred(u.sequenceId, [u.deferEffects]);
+        u.effectsReport = rep ? { failed: rep.failed || [], unsupported: rep.unsupported || [], warnings: (rep.warnings || []).slice(0, 10) } : null;
+        const bad = rep ? [...(rep.failed || []), ...(rep.unsupported || [])] : [];
+        u.effectsApplied = bad.length === 0;
+        if (bad.length) {
+          u.detail = `${u.detail || ""} · ${bad.length} of its look effects did not take (` +
+            bad.slice(0, 3).map((b) => b.reason || b.property || JSON.stringify(b)).join("; ") + ")";
+          if (u.status === "verified") u.status = "unverified";
+        }
+      }
       catch (e) { u.detail = `${u.detail || ""} · its effects could not be added (${e.message}); add them by hand`.trim(); }
     }
     await checkpoint(root, proj, result, referenceSequenceId, resumeInfo);

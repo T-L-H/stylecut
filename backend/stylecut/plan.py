@@ -89,6 +89,10 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
     (movement.in_song). An edit anchored to a movement looks for it in the take it shows (text: in any take of
     this song); keyframes timed to a movement inside a clip follow it too (anchors.move_warp)."""
     target = production.song(target_song_id)
+    # blueprints learned before lyric_siblings existed: the same rule when planning
+    from .blueprint import lyric_siblings
+    blueprint = {**blueprint, "slots": [dict(x) for x in blueprint["slots"]]}
+    lyric_siblings(blueprint["slots"])
     rej_slots = (rejected or {}).get("slots") or {}
     modes = resolve_modes(mode, decision_modes)
     strict_cuts = modes["cut"] == "strict"
@@ -316,6 +320,7 @@ def build_plan(blueprint: dict, mapping: dict, production: Production, target_so
             p["decisionModes"] = {"cut": "fixed" if fixed else modes["cut"]}
             placements.append(p)
 
+    _whole_edit(placements, blueprint, fps)
     _close_gaps(placements, blueprint, fps, warnings)
 
     if strict_cuts and tgt_len and ref_music and ref_music.get("durationSec") and tgt_len > ref_music["durationSec"] + 0.5:
@@ -459,6 +464,37 @@ def _impact_sounds(placements: list[dict], blueprint: dict, ref_music: dict | No
 
 def _ordinal(n) -> str:
     return {0: "", 1: "second ", 2: "third ", 3: "fourth "}.get(n, f"{(n or 0) + 1}th ") if n is not None else ""
+
+
+def _whole_edit(placements: list[dict], blueprint: dict, fps: float | None) -> None:
+    """A clip that runs the master's whole edit (a background under everything) runs the whole made edit too, not from
+    the beat nearest its start. Live 2026-12-12 (Effects_Test, back to u): the reused background was moved 4.2 s in,
+    so the first seconds showed the dancers on black."""
+    frame = 1.0 / fps if fps else 0.04
+    by_seq: dict = {}
+    for sl in blueprint.get("slots") or []:
+        k = sl.get("sequenceId")
+        e = by_seq.setdefault(k, [None, None])
+        a, b = sl["start"]["absSec"], sl["end"]["absSec"]
+        e[0] = a if e[0] is None else min(e[0], a)
+        e[1] = b if e[1] is None else max(e[1], b)
+    made: dict = {}
+    for p in placements:
+        if p.get("role") == "performance" and p.get("trackKind") == "video":
+            e = made.setdefault(p.get("sequenceId"), [p["startSec"], p["endSec"]])
+            e[0], e[1] = min(e[0], p["startSec"]), max(e[1], p["endSec"])
+    for p in placements:
+        if p.get("trackKind") != "video" or p.get("role") not in ("reused", "shared", "unmapped", "adjustment_layer"):
+            continue
+        ref, span = by_seq.get(p.get("sequenceId")), made.get(p.get("sequenceId"))
+        if not ref or not span or p["refStartSec"] > ref[0] + frame or p["refEndSec"] < ref[1] - frame:
+            continue
+        if abs(p["startSec"] - span[0]) > frame or abs(p["endSec"] - span[1]) > frame:
+            moved = p["startSec"] - span[0]
+            p["sourceInSec"] = round(max(0.0, (p.get("sourceInSec") or 0.0) - max(0.0, moved)), 6)
+            p["startSec"], p["endSec"] = span[0], span[1]
+            p["mappingMethod"] = "whole_edit"
+            p.setdefault("warnings", []).append("runs the whole edit, like in the master")
 
 
 def _close_gaps(placements: list[dict], blueprint: dict, fps: float | None, warnings: list | None = None) -> None:

@@ -255,6 +255,7 @@ def build_blueprint(final_seq: dict, production: Production, ref_song_id: str, m
                     add_slots(child, child_off, nest_id, depth + 1)
 
     add_slots(final_seq, 0.0, top_id, 0)
+    lyric_siblings(slots)
     for n in nests:
         if n["hasObjectMask"] and not (pf.get(n["sequenceId"]) or {}).get("objectMaskClips"):
             unsupported.append({"property": "object_mask", "clipRef": None,
@@ -458,3 +459,22 @@ def _histogram(values: list[float]) -> dict:
         label = next((f"<={b}" for b in bins if v <= b + 1e-6), ">32")
         out[label] = out.get(label, 0) + 1
     return out
+
+
+def lyric_siblings(slots: list[dict]) -> int:
+    """Text layers made from the same template on the same track as lyric lines are lyric lines too, even when the
+    transcript did not match their words (the master's song heard differently, a line cut short). Live 2026-12-12
+    (Effects_Test): 6 of the 9 "Overshoot Position" lines on V2 were taken as fixed titles and kept the master's words
+    in the new songs. A layer the creator marked "same in every song" (reuse) stays as it is. Returns how many changed."""
+    lyric = {(x.get("sequenceId"), x["trackIndex"], x.get("name")) for x in slots
+             if x["trackKind"] == "video" and (x.get("text") or {}).get("kind") == "lyric_line"}
+    n = 0
+    for x in slots:
+        t = x.get("text") or {}
+        if (t.get("kind") == "static" and x.get("reuse") is None and x["trackKind"] == "video"
+                and (x.get("sequenceId"), x["trackIndex"], x.get("name")) in lyric):
+            x["text"] = {**t, "kind": "lyric_line", "lyricSynced": False, "allCaps": (t.get("original") or "").isupper(),
+                         "bySiblings": True}
+            n += 1
+    return n
+

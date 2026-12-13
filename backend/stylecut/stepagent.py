@@ -172,6 +172,11 @@ def goal(req: dict) -> str:
         if req.get("assignTo") == "opacity":
             g += ", then move it onto the clip's Opacity effect so the clip is cut out to the person"
         return g + ". Mask the clean picture: the clip's look effects are added afterwards by the panel."
+    if a == "set_text" and req.get("template"):
+        return (f'The text graphic in {where} is a motion graphics template that still shows the master\'s words '
+                f'"{req.get("original") or ""}". Replace them with exactly: "{req.get("text")}" in the template\'s own text '
+                "field (select the clip, then Properties or Essential Graphics › Edit), keep its line breaks short like "
+                "the master's, and check the Program Monitor shows the new words. Do not call script_move.")
     if a == "set_text":
         return (f'Replace the words of the text graphic in {where} with exactly: "{req.get("text")}". The panel hid the '
                 "other video tracks, so the word is drawn alone on black in the Program Monitor.")
@@ -417,7 +422,7 @@ class StepAgent:
                 if name == "step_done":
                     finished = inp
                     results.append({"type": "tool_result", "tool_use_id": _get(b, "id"), "content": "ok"})
-                elif name == "script_move" and req.get("action") == "fix":
+                elif name == "script_move" and (req.get("action") == "fix" or req.get("template")):
                     results.append({"type": "tool_result", "tool_use_id": _get(b, "id"), "is_error": True,
                                     "content": "there is no StyleCut routine for a fix; use the computer tools"})
                 elif name == "script_move":
