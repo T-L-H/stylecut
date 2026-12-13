@@ -176,7 +176,11 @@ def goal(req: dict) -> str:
         return (f'The text graphic in {where} is a motion graphics template that still shows the master\'s words '
                 f'"{req.get("original") or ""}". Replace them with exactly: "{req.get("text")}" in the template\'s own text '
                 "field (select the clip, then Properties or Essential Graphics › Edit), keep its line breaks short like "
-                "the master's, and check the Program Monitor shows the new words. Do not call script_move.")
+                "the master's, and check the Program Monitor shows the new words. Keep the master's font and style: "
+                "the creator saw a plain font after the words were retyped (2026-12-12). If the font shown is not the "
+                "one the master's matching layer uses" + (f' (the reference sequence "{req["referenceSequenceName"]}", '
+                "viewing only: never change it)" if req.get("referenceSequenceName") else " (viewing only: never change the master)") +
+                ", set the same font, weight and size. Do not call script_move.")
     if a == "set_text":
         return (f'Replace the words of the text graphic in {where} with exactly: "{req.get("text")}". The panel hid the '
                 "other video tracks, so the word is drawn alone on black in the Program Monitor.")

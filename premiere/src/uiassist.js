@@ -918,6 +918,8 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
       speed: u.action === "set_speed" ? u.speed : undefined,
       sequenceName: seq.name, trackKind: kind, clipName: u.name || null, template: u.template || null,
       original: u.original || null,
+      referenceSequenceName: u.template && referenceSequenceId ? await safe(async () => {
+        const r = await P.sequenceById(proj, referenceSequenceId); return r ? r.name : null; }, null) : null,
     };
     if (u.action === "object_mask" && u.tracking) {
       // Track the new mask as the master edit did (Tracker ◀▶ / ▶ / ◀); the Bridge watches "<project> Masks/" for the data.
