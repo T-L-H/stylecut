@@ -898,6 +898,10 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
     await new Promise((r) => setTimeout(r, 500));
     const before = u.action === "object_mask" ? JSON.stringify((await readSequence(seq)).state.videoTracks[u.trackIndex]) : null;
     const hadMask = await safe(() => ppro.ObjectMaskUtils.hasObjectMask(seq), false);
+    // The mask is made on the clean picture (the creator: masks first, look after), and a blend mode is part of the
+    // look: live 2026-12-12 (Effects_Test remake), with the dancer on Hard Mix the Object Mask tool showed no
+    // highlight and made no mask in 8 clicks. Drawn Normal while the mask is made; the creator's blend comes back after.
+    const restoreMaskBlend = u.action === "object_mask" && !u.assignOnly ? await normalBlend(proj, clip) : null;
     const m = kind === "video" ? await motionValues(clip) : { position: null, scale: null };
     const normalised = Array.isArray(m.position) && Math.max(Math.abs(m.position[0]), Math.abs(m.position[1])) <= 1.5;
     const positionPx = Array.isArray(m.position)
@@ -1083,6 +1087,7 @@ async function runPass(root, result, plan, referenceSequenceId, { onProgress, si
     if (u.action === "object_mask" && (u.status !== "verified" || u.review) && askPhone) {
       await askAboutMask(root, u, res, { sequenceId: seqId, sequenceName: seq.name, frameSec, referenceSequenceIds: [...refs] });
     }
+    if (restoreMaskBlend) await safe(restoreMaskBlend, null);
     // the clip's effects, held back so the mask was made on the plain picture (generator: deferEffects); added
     // whether or not the mask worked, so the edit looks right either way
     if (u.action === "object_mask" && u.deferEffects && !u.effectsApplied && applyDeferred) {
